@@ -9,7 +9,7 @@ hostres is the host resource broker. It has three equal clients: faro (shuffler 
   - variants and production renders fall back to their legacy locks and send an alert;
   - the GPU is exclusive;
   - limits use `cpu.weight`, not `CPUQuota`;
-  - there is no preemption by killing work; the interactive class borrows tokens instead.
+  - no preemption; borrow/yield deferred (ADR §17).
 
   Raise any real problem in your step result `questions`, with evidence and an alternative.
 - Prefer adopting or borrowing a proven project over writing our own. Prior-art findings live in `docs/research/`.
@@ -22,4 +22,5 @@ hostres is the host resource broker. It has three equal clients: faro (shuffler 
 - Host access is read-only inspection only: no installs, no sudo, no systemctl, docker, or cgroup mutations.
 - `~/dev/shuffler`, `~/dev/video-studio`, and the variants bot are read-only references.
 - Write in English in the repo. Commit and push to `origin main` after every commit, and never force-push.
+- `make check` must pass before every commit.
 - Keep documents tight. An ADR should be about 250 lines or fewer.
