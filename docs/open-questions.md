@@ -1,4 +1,4 @@
-# Open questions (step 04)
+# Open questions (steps 04–05)
 
 Only decisions that remain for Dima. Each has a default that the design, contracts and DDL already apply, so a different answer is a small ADR amendment and, where noted, a contract minor version.
 
@@ -20,3 +20,11 @@ Settled at step 04 and removed from this list: studio human-awaited renders are 
 4. **Alert channel.** hostres writes events with a fixed `severity` and logs them to journald.
    **Default:** faro's `notify` subscribes to `/v1/events` from Ф3 and forwards `warning` and `alert` events (rate-limited per kind); daemon death goes through `OnFailure=automation-alert@%n` on `hostres.service`; clients in fallback use their existing alert path. Until Ф3, alerts are visible only in journald and `/v1/metrics`.
    *Alternative:* hostres sends to the alert channel itself (one more outbound dependency in the daemon).
+
+5. **GPU steps hold the GPU for the whole step (step 05, X-4).** Nested child leases are gone: a holder declares CPU, memory and GPU up front, and a nested need above the lease fails at once (exit 65). A studio `test.sh` run under faro therefore holds the GPU for the whole checks step, not just for the GPU group, and delays variants by that much.
+   **Default:** a repo-contract step that may touch the GPU declares `gpu=exclusive`; where the hold time hurts (seen in `/v1/metrics` interactive `gpu_held` wait), the GPU group becomes its own step.
+   *Alternative:* child leases that never wait: a GPU child under a parent without GPU is granted only if the GPU is free and not reserved, else it fails at once with a typed `retry_combined`, and the caller releases and resubmits one combined request. Cost: `parent_lease_id`, a sub-slice level, two end reasons and the retry loop in every client.
+
+6. **Slots mode fences a stale spawn more weakly (step 05, X-5).** In slots mode `hostres exec` denies a start after the lease ended, but a payload that confirmed and then outlives its session is invisible: the lease ends at once and its resources are granted again. Only `gpu_lock_delay_s` (15 s) protects the GPU.
+   **Default:** accept it. Slots mode serves Ф6 macOS command workers and cgroup-less hosts, where hostres is accounting rather than enforcement.
+   *Alternative:* a local ownership mark: `hostres exec` holds an flock on `$STATE_DIR/leases/<lease hex>.lock` for the payload's lifetime, and the daemon treats a held lock as "populated", so slots mode gets `draining` too. Cost: one probe port, plus draining semantics and tests in slots mode.
