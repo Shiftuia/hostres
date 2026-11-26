@@ -8,6 +8,7 @@
       "description": "UUIDv7 identity in canonical lowercase 8-4-4-4-12 form. Identity only: nothing orders by it.",
       "type": "string",
       "format": "uuid",
+      "x-format": "uuidv7",
       "minLength": 36,
       "maxLength": 36
     },
@@ -17,10 +18,12 @@
     "lease_seq": {
       "description": "Integer assigned by the single writer at enqueue; strictly increasing per host and never reused. It orders the queue inside a class and is the lease's fencing token (there is no separate fence field).",
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9223372036854775807,
+      "goJSONSchema": { "type": "int64" }
     },
-    "event_seq": { "description": "Integer assigned by the single writer; strictly increasing. SSE `id:`; with instance_id it forms the resume cursor.", "type": "integer", "minimum": 1 },
-    "switch_seq": { "description": "Integer assigned by the single writer to each switch row; the current value of a key is its row with the highest seq.", "type": "integer", "minimum": 1 },
+    "event_seq": { "description": "Integer assigned by the single writer; strictly increasing. SSE `id:`; with instance_id it forms the resume cursor.", "type": "integer", "minimum": 1, "maximum": 9223372036854775807, "goJSONSchema": { "type": "int64" } },
+    "switch_seq": { "description": "Integer assigned by the single writer to each switch row; the current value of a key is its row with the highest seq.", "type": "integer", "minimum": 1, "maximum": 9223372036854775807, "goJSONSchema": { "type": "int64" } },
     "instance_id": { "description": "UUIDv7 of one daemon start (daemon_starts.instance_id), new on every start. Every event carries the instance that wrote it. A DB restored from backup lacks the newer starts, so it answers cursor_unknown to a cursor from them.", "$ref": "#/$defs/uuid" },
     "secret": {
       "description": "Opaque bearer secret (session secret or tenant token). 128 random bits, sent back verbatim; the daemon compares SHA-256 digests and never parses it.",
@@ -30,7 +33,7 @@
     },
     "host_id": { "type": "string", "format": "hostname", "minLength": 1, "maxLength": 63 },
     "boot_id": { "description": "/proc/sys/kernel/random/boot_id.", "type": "string", "format": "uuid" },
-    "timestamp": { "description": "RFC 3339 UTC with milliseconds. Display and restart only; deadlines run on the monotonic clock (ADR-0001 §2).", "type": "string", "format": "date-time" },
+    "timestamp": { "description": "RFC 3339 UTC with milliseconds. Display and restart only; deadlines run on the monotonic clock (ADR-0001 §2).", "type": "string", "format": "date-time", "goJSONSchema": { "type": "string" } },
     "request_id": { "description": "Client idempotency key, unique per session. The same request_id in another session is a new, unrelated request; the daemon never links the two. Opaque: compared whole, never parsed, never used in a unit name or path.", "type": "string", "minLength": 1, "maxLength": 128 },
     "label": { "description": "Display label. Never parsed, never used in a decision.", "type": "string", "minLength": 1, "maxLength": 200 },
     "note": { "description": "Display-only operator note. Never parsed, never used in a decision.", "type": "string", "maxLength": 500 },

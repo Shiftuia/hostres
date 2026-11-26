@@ -1,41 +1,34 @@
 package contractv1
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 )
 
-const rfc3339Millis = "2006-01-02T15:04:05.000Z07:00"
+const canonicalTimestampLayout = "2006-01-02T15:04:05.000Z"
 
-// MarshalJSON formats Timestamp as RFC 3339 with millisecond precision (or nanosecond precision
-// when sub-millisecond digits are non-zero), matching contracts/v1/common.schema.json.
-func (t Timestamp) MarshalJSON() ([]byte, error) {
-	tt := time.Time(t)
-	layout := rfc3339Millis
-	if tt.Nanosecond()%1_000_000 != 0 {
-		layout = time.RFC3339Nano
-	}
-	return json.Marshal(tt.Format(layout))
+// FormatTimestamp formats a daemon-created timestamp in canonical RFC 3339 UTC milliseconds.
+func FormatTimestamp(t time.Time) Timestamp {
+	return Timestamp(t.UTC().Format(canonicalTimestampLayout))
 }
 
-// UnmarshalJSON decodes an RFC 3339 timestamp with an explicit offset, without regex (NFR-17).
-func (t *Timestamp) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
-		return errors.New("timestamp cannot be null")
-	}
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return err
-	}
+// String returns the exact RFC 3339 wire text of the timestamp.
+func (t Timestamp) String() string { return string(t) }
+
+// Time parses the timestamp wire text into a time.Time value.
+func (t Timestamp) Time() (time.Time, error) {
+	s := string(t)
 	if !isDateTime(s) {
-		return fmt.Errorf("invalid date-time %q", s)
+		return time.Time{}, fmt.Errorf("invalid date-time %q", s)
 	}
-	tt, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		return fmt.Errorf("invalid date-time %q: %w", s, err)
+	if len(s) > 20 && s[19] == '.' {
+		end := len(s) - 1
+		if s[end] != 'Z' {
+			end = len(s) - 6
+		}
+		if end-20 > 9 {
+			s = s[:29] + s[end:]
+		}
 	}
-	*t = Timestamp(tt)
-	return nil
+	return time.Parse(time.RFC3339Nano, s)
 }

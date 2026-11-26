@@ -20,12 +20,19 @@ import string
 import sys
 import urllib.parse
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError, validators
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 HEX = set(string.hexdigits.lower())
+HEX_ANY = set(string.hexdigits)
 HOST_CHARS = set(string.ascii_lowercase + string.digits + "-")
+URI_ALLOWED = set(
+    string.ascii_letters
+    + string.digits
+    + "-._~:/?#[]@!$&'()*+,;=%"
+)
+SCHEME_CHARS = set(string.ascii_letters + string.digits + "+-.")
 
 
 def is_date_time(value):
@@ -34,10 +41,28 @@ def is_date_time(value):
         return True
     if len(value) < 20 or value[10] != "T" or value[4] != "-" or value[7] != "-" or value[13] != ":" or value[16] != ":":
         return False
-    if not (value.endswith("Z") or value[-6] in "+-"):
+    for idx in (0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18):
+        if not ("0" <= value[idx] <= "9"):
+            return False
+    if value.endswith("Z"):
+        frac_end = len(value) - 1
+    elif len(value) >= 25 and value[-6] in "+-" and value[-3] == ":":
+        off_h = value[-5:-3]
+        off_m = value[-2:]
+        if not (off_h.isdigit() and off_m.isdigit()):
+            return False
+        if int(off_h) > 23 or int(off_m) > 59:
+            return False
+        frac_end = len(value) - 6
+    else:
         return False
+    if frac_end > 19:
+        if value[19] != "." or frac_end == 20:
+            return False
+        if not all("0" <= ch <= "9" for ch in value[20:frac_end]):
+            return False
     try:
-        datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        datetime.datetime.fromisoformat(value[:19] + "+00:00")
     except ValueError:
         return False
     return True
@@ -49,6 +74,12 @@ def is_uuid(value):
     if len(value) != 36 or any(value[i] != "-" for i in (8, 13, 18, 23)):
         return False
     return set(value.replace("-", "")) <= HEX
+
+
+def is_uuidv7(value):
+    if not isinstance(value, str):
+        return True
+    return is_uuid(value) and value[14] == "7" and value[19] in ("8", "9", "a", "b")
 
 
 def is_hostname(value):
@@ -65,16 +96,43 @@ def is_hostname(value):
 def is_uri(value):
     if not isinstance(value, str):
         return True
+    if not value or not set(value) <= URI_ALLOWED:
+        return False
+    i = 0
+    while i < len(value):
+        if value[i] == "%":
+            if i + 2 >= len(value) or value[i + 1] not in HEX_ANY or value[i + 2] not in HEX_ANY:
+                return False
+            i += 3
+        else:
+            i += 1
+    colon = value.find(":")
+    if colon <= 0 or value[0] not in string.ascii_letters:
+        return False
+    if not set(value[1:colon]) <= SCHEME_CHARS:
+        return False
     parts = urllib.parse.urlsplit(value)
-    return bool(parts.scheme) and parts.scheme[0] in string.ascii_letters and bool(parts.netloc or parts.path)
+    return bool(parts.scheme) and bool(parts.netloc or parts.path)
 
 
 FORMATS = FormatChecker(formats=())
 FORMATS.checks("date-time")(is_date_time)
 FORMATS.checks("uuid")(is_uuid)
+FORMATS.checks("uuidv7")(is_uuidv7)
 FORMATS.checks("hostname")(is_hostname)
 FORMATS.checks("uri")(is_uri)
-KNOWN_FORMATS = {"date-time", "uuid", "hostname", "uri"}
+KNOWN_FORMATS = {"date-time", "uuid", "uuidv7", "hostname", "uri"}
+
+
+def _validate_x_format(validator, x_format, instance, schema):
+    if isinstance(x_format, str) and validator.format_checker is not None:
+        try:
+            validator.format_checker.check(instance, x_format)
+        except Exception as exc:
+            yield ValidationError(f"{instance!r} is not a {x_format!r}: {exc}")
+
+
+ContractValidator = validators.extend(Draft202012Validator, {"x-format": _validate_x_format})
 
 args = [a for a in sys.argv[1:] if a != "-v"]
 verbose = "-v" in sys.argv[1:]
@@ -109,7 +167,7 @@ for path in sorted(schema_dir.glob("*.schema.json")):
     for where, key, value in walk(schema, "#"):
         if key in ("pattern", "patternProperties") and not where.endswith("/properties"):
             failures.append(f"{path.name}: forbidden keyword {key} at {where}")
-        if key == "format" and isinstance(value, str) and value not in KNOWN_FORMATS:
+        if key in ("format", "x-format") and isinstance(value, str) and value not in KNOWN_FORMATS:
             failures.append(f"{path.name}: format {value} at {where} has no checker")
     schemas[path.name] = schema
 
@@ -132,7 +190,7 @@ for sub in sorted(p for p in example_dir.iterdir() if p.is_dir()):
     if name not in schemas:
         failures.append(f"examples/{sub.name}: no schema {name}")
         continue
-    validator = Draft202012Validator(schemas[name], registry=registry, format_checker=FORMATS)
+    validator = ContractValidator(schemas[name], registry=registry, format_checker=FORMATS)
     for ex in sorted(sub.glob("*.json")):
         errors = sorted(validator.iter_errors(json.loads(ex.read_text())), key=lambda e: e.json_path)
         expect_invalid = ex.name.startswith("invalid-")

@@ -2,43 +2,11 @@
 
 package contractv1
 
-import "encoding/json"
-import "fmt"
-import "reflect"
-import "time"
-import "unicode/utf8"
-
 type ActiveLeaseState string
 
 const ActiveLeaseStateDraining ActiveLeaseState = "draining"
 const ActiveLeaseStateGranted ActiveLeaseState = "granted"
 const ActiveLeaseStateQueued ActiveLeaseState = "queued"
-
-var enumValues_ActiveLeaseState = []interface{}{
-	"queued",
-	"granted",
-	"draining",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ActiveLeaseState) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_ActiveLeaseState {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_ActiveLeaseState, v)
-	}
-	*j = ActiveLeaseState(v)
-	return nil
-}
 
 type Actor string
 
@@ -49,35 +17,6 @@ const ActorHq Actor = "hq"
 const ActorRandy Actor = "randy"
 const ActorSystem Actor = "system"
 
-var enumValues_Actor = []interface{}{
-	"dima",
-	"randy",
-	"faro",
-	"hq",
-	"cli",
-	"system",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Actor) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Actor {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Actor, v)
-	}
-	*j = Actor(v)
-	return nil
-}
-
 // /proc/sys/kernel/random/boot_id.
 type BootID string
 
@@ -85,31 +24,6 @@ type ChargedLeaseState string
 
 const ChargedLeaseStateDraining ChargedLeaseState = "draining"
 const ChargedLeaseStateGranted ChargedLeaseState = "granted"
-
-var enumValues_ChargedLeaseState = []interface{}{
-	"granted",
-	"draining",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ChargedLeaseState) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_ChargedLeaseState {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_ChargedLeaseState, v)
-	}
-	*j = ChargedLeaseState(v)
-	return nil
-}
 
 type Class string
 
@@ -130,96 +44,12 @@ type ClassMetrics struct {
 	TimedOut int `json:"timed_out"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ClassMetrics) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["charged"]; raw != nil && !ok {
-		return fmt.Errorf("field charged in ClassMetrics: required")
-	}
-	if _, ok := raw["granted"]; raw != nil && !ok {
-		return fmt.Errorf("field granted in ClassMetrics: required")
-	}
-	if _, ok := raw["queued"]; raw != nil && !ok {
-		return fmt.Errorf("field queued in ClassMetrics: required")
-	}
-	if _, ok := raw["timed_out"]; raw != nil && !ok {
-		return fmt.Errorf("field timed_out in ClassMetrics: required")
-	}
-	type Plain ClassMetrics
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.Charged {
-		return fmt.Errorf("field %s: must be >= %v", "charged", 0)
-	}
-	if 0 > plain.Granted {
-		return fmt.Errorf("field %s: must be >= %v", "granted", 0)
-	}
-	if 0 > plain.Queued {
-		return fmt.Errorf("field %s: must be >= %v", "queued", 0)
-	}
-	if 0 > plain.TimedOut {
-		return fmt.Errorf("field %s: must be >= %v", "timed_out", 0)
-	}
-	*j = ClassMetrics(plain)
-	return nil
-}
-
 const ClassProd Class = "prod"
 const ClassWork Class = "work"
-
-var enumValues_Class = []interface{}{
-	"interactive",
-	"prod",
-	"work",
-	"bg",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Class) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Class {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Class, v)
-	}
-	*j = Class(v)
-	return nil
-}
 
 type ClockPayload struct {
 	// Divergence that triggered the re-base (signed).
 	WallMinusMonoMs int `json:"wall_minus_mono_ms"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ClockPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["wall_minus_mono_ms"]; raw != nil && !ok {
-		return fmt.Errorf("field wall_minus_mono_ms in ClockPayload: required")
-	}
-	type Plain ClockPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = ClockPayload(plain)
-	return nil
 }
 
 // hostres exec asked to start a payload under a lease that is no longer granted,
@@ -241,58 +71,6 @@ type ConfirmDeniedPayloadCause string
 const ConfirmDeniedPayloadCauseNotGranted ConfirmDeniedPayloadCause = "not_granted"
 const ConfirmDeniedPayloadCauseNotPlaced ConfirmDeniedPayloadCause = "not_placed"
 
-var enumValues_ConfirmDeniedPayloadCause = []interface{}{
-	"not_granted",
-	"not_placed",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ConfirmDeniedPayloadCause) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_ConfirmDeniedPayloadCause {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_ConfirmDeniedPayloadCause, v)
-	}
-	*j = ConfirmDeniedPayloadCause(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ConfirmDeniedPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["cause"]; raw != nil && !ok {
-		return fmt.Errorf("field cause in ConfirmDeniedPayload: required")
-	}
-	if _, ok := raw["lease_state"]; raw != nil && !ok {
-		return fmt.Errorf("field lease_state in ConfirmDeniedPayload: required")
-	}
-	if _, ok := raw["peer_pid"]; raw != nil && !ok {
-		return fmt.Errorf("field peer_pid in ConfirmDeniedPayload: required")
-	}
-	type Plain ConfirmDeniedPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 1 > plain.PeerPid {
-		return fmt.Errorf("field %s: must be >= %v", "peer_pid", 1)
-	}
-	*j = ConfirmDeniedPayload(plain)
-	return nil
-}
-
 type ContractVersion struct {
 	// Major corresponds to the JSON schema field "major".
 	Major interface{} `json:"major"`
@@ -302,36 +80,6 @@ type ContractVersion struct {
 
 	// Patch corresponds to the JSON schema field "patch".
 	Patch int `json:"patch"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ContractVersion) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["major"]; raw != nil && !ok {
-		return fmt.Errorf("field major in ContractVersion: required")
-	}
-	if _, ok := raw["minor"]; raw != nil && !ok {
-		return fmt.Errorf("field minor in ContractVersion: required")
-	}
-	if _, ok := raw["patch"]; raw != nil && !ok {
-		return fmt.Errorf("field patch in ContractVersion: required")
-	}
-	type Plain ContractVersion
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.Minor {
-		return fmt.Errorf("field %s: must be >= %v", "minor", 0)
-	}
-	if 0 > plain.Patch {
-		return fmt.Errorf("field %s: must be >= %v", "patch", 0)
-	}
-	*j = ContractVersion(plain)
-	return nil
 }
 
 type DaemonPayload struct {
@@ -354,59 +102,6 @@ const DaemonPayloadResetCauseManagerRestarted DaemonPayloadResetCause = "manager
 const DaemonPayloadResetCauseNewBoot DaemonPayloadResetCause = "new_boot"
 const DaemonPayloadResetCauseNone DaemonPayloadResetCause = "none"
 
-var enumValues_DaemonPayloadResetCause = []interface{}{
-	"none",
-	"new_boot",
-	"manager_restarted",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *DaemonPayloadResetCause) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_DaemonPayloadResetCause {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_DaemonPayloadResetCause, v)
-	}
-	*j = DaemonPayloadResetCause(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *DaemonPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["boot_id"]; raw != nil && !ok {
-		return fmt.Errorf("field boot_id in DaemonPayload: required")
-	}
-	if _, ok := raw["contract_version"]; raw != nil && !ok {
-		return fmt.Errorf("field contract_version in DaemonPayload: required")
-	}
-	if _, ok := raw["mode"]; raw != nil && !ok {
-		return fmt.Errorf("field mode in DaemonPayload: required")
-	}
-	if _, ok := raw["reset_cause"]; raw != nil && !ok {
-		return fmt.Errorf("field reset_cause in DaemonPayload: required")
-	}
-	type Plain DaemonPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = DaemonPayload(plain)
-	return nil
-}
-
 type EndReason string
 
 const EndReasonClassNotAllowed EndReason = "class_not_allowed"
@@ -419,54 +114,8 @@ const EndReasonSessionClosed EndReason = "session_closed"
 const EndReasonSessionExpired EndReason = "session_expired"
 const EndReasonWaitTimeout EndReason = "wait_timeout"
 
-var enumValues_EndReason = []interface{}{
-	"client_release",
-	"client_cancel",
-	"session_closed",
-	"session_expired",
-	"wait_timeout",
-	"host_reboot",
-	"operator_revoke",
-	"infeasible",
-	"class_not_allowed",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *EndReason) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_EndReason {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_EndReason, v)
-	}
-	*j = EndReason(v)
-	return nil
-}
-
 // unix:///abs/path/to/socket or http://host:port (Ф6).
 type Endpoint string
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Endpoint) UnmarshalJSON(value []byte) error {
-	type Plain Endpoint
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) > 512 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 512)
-	}
-	*j = Endpoint(plain)
-	return nil
-}
 
 type EnforcementPayload struct {
 	// D-Bus error name or job result, evidence only.
@@ -487,92 +136,6 @@ const EnforcementPayloadOperationReadCgroup EnforcementPayloadOperation = "read_
 const EnforcementPayloadOperationSetProperty EnforcementPayloadOperation = "set_property"
 const EnforcementPayloadOperationStartUnit EnforcementPayloadOperation = "start_unit"
 const EnforcementPayloadOperationStopUnit EnforcementPayloadOperation = "stop_unit"
-
-var enumValues_EnforcementPayloadOperation = []interface{}{
-	"start_unit",
-	"set_property",
-	"stop_unit",
-	"list_units",
-	"read_cgroup",
-	"job_wait",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *EnforcementPayloadOperation) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_EnforcementPayloadOperation {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_EnforcementPayloadOperation, v)
-	}
-	*j = EnforcementPayloadOperation(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *EnforcementPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["dbus_error"]; raw != nil && !ok {
-		return fmt.Errorf("field dbus_error in EnforcementPayload: required")
-	}
-	if _, ok := raw["operation"]; raw != nil && !ok {
-		return fmt.Errorf("field operation in EnforcementPayload: required")
-	}
-	if _, ok := raw["unit"]; raw != nil && !ok {
-		return fmt.Errorf("field unit in EnforcementPayload: required")
-	}
-	type Plain EnforcementPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain.DbusError)) > 256 {
-		return fmt.Errorf("field %s length: must be <= %d", "dbus_error", 256)
-	}
-	*j = EnforcementPayload(plain)
-	return nil
-}
-
-// code decides; message is evidence for humans and is never parsed. HTTP status
-// per code: contracts/README.md. A client that meets a code it does not know (a
-// later minor) handles it by HTTP status: 4xx = do not retry, 5xx = retry with
-// backoff.
-type Error struct {
-	// Code corresponds to the JSON schema field "code".
-	Code ErrorCode `json:"code"`
-
-	// EndReason corresponds to the JSON schema field "end_reason".
-	EndReason *EndReason `json:"end_reason,omitzero"`
-
-	// FieldErrors corresponds to the JSON schema field "field_errors".
-	FieldErrors []ErrorFieldErrorsElem `json:"field_errors,omitzero"`
-
-	// LeaseID corresponds to the JSON schema field "lease_id".
-	LeaseID *UUID `json:"lease_id,omitzero"`
-
-	// LeaseState corresponds to the JSON schema field "lease_state".
-	LeaseState *LeaseState `json:"lease_state,omitzero"`
-
-	// Message corresponds to the JSON schema field "message".
-	Message string `json:"message"`
-
-	// RetryAfterS corresponds to the JSON schema field "retry_after_s".
-	RetryAfterS *int `json:"retry_after_s,omitzero"`
-
-	// SessionEndReason corresponds to the JSON schema field "session_end_reason".
-	SessionEndReason *SessionEndReason `json:"session_end_reason,omitzero"`
-}
 
 type ErrorCode string
 
@@ -597,112 +160,42 @@ const ErrorCodeUnknownLease ErrorCode = "unknown_lease"
 const ErrorCodeUnknownSession ErrorCode = "unknown_session"
 const ErrorCodeUnsupportedVersion ErrorCode = "unsupported_version"
 
-var enumValues_ErrorCode = []interface{}{
-	"invalid_request",
-	"unauthorized",
-	"forbidden",
-	"unsupported_version",
-	"unknown_session",
-	"session_ended",
-	"unknown_lease",
-	"not_owner",
-	"lease_released",
-	"lease_expired",
-	"lease_cancelled",
-	"lease_timed_out",
-	"lease_rejected",
-	"lease_revoked",
-	"invalid_transition",
-	"idempotency_conflict",
-	"not_placed",
-	"cursor_unknown",
-	"daemon_recovering",
-	"internal",
+// code decides; message is evidence for humans and is never parsed. HTTP status
+// per code: contracts/README.md. A client that meets a code it does not know (a
+// later minor) handles it by HTTP status: 4xx = do not retry, 5xx = retry with
+// backoff.
+type ErrorReply struct {
+	// Code corresponds to the JSON schema field "code".
+	Code ErrorCode `json:"code"`
+
+	// EndReason corresponds to the JSON schema field "end_reason".
+	EndReason *EndReason `json:"end_reason,omitzero"`
+
+	// FieldErrors corresponds to the JSON schema field "field_errors".
+	FieldErrors []ErrorReplyFieldErrorsElem `json:"field_errors,omitzero"`
+
+	// LeaseID corresponds to the JSON schema field "lease_id".
+	LeaseID *UUID `json:"lease_id,omitzero"`
+
+	// LeaseState corresponds to the JSON schema field "lease_state".
+	LeaseState *LeaseState `json:"lease_state,omitzero"`
+
+	// Message corresponds to the JSON schema field "message".
+	Message string `json:"message"`
+
+	// RetryAfterS corresponds to the JSON schema field "retry_after_s".
+	RetryAfterS *int `json:"retry_after_s,omitzero"`
+
+	// SessionEndReason corresponds to the JSON schema field "session_end_reason".
+	SessionEndReason *SessionEndReason `json:"session_end_reason,omitzero"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ErrorCode) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_ErrorCode {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_ErrorCode, v)
-	}
-	*j = ErrorCode(v)
-	return nil
-}
-
-type ErrorFieldErrorsElem struct {
+type ErrorReplyFieldErrorsElem struct {
 	// The failing JSON Schema keyword, or a daemon rule name.
 	Keyword string `json:"keyword"`
 
 	// JSON Pointer into the request body.
 	Pointer string `json:"pointer"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ErrorFieldErrorsElem) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["keyword"]; raw != nil && !ok {
-		return fmt.Errorf("field keyword in ErrorFieldErrorsElem: required")
-	}
-	if _, ok := raw["pointer"]; raw != nil && !ok {
-		return fmt.Errorf("field pointer in ErrorFieldErrorsElem: required")
-	}
-	type Plain ErrorFieldErrorsElem
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain.Keyword)) > 64 {
-		return fmt.Errorf("field %s length: must be <= %d", "keyword", 64)
-	}
-	if utf8.RuneCountInString(string(plain.Pointer)) > 512 {
-		return fmt.Errorf("field %s length: must be <= %d", "pointer", 512)
-	}
-	*j = ErrorFieldErrorsElem(plain)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Error) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["code"]; raw != nil && !ok {
-		return fmt.Errorf("field code in Error: required")
-	}
-	if _, ok := raw["message"]; raw != nil && !ok {
-		return fmt.Errorf("field message in Error: required")
-	}
-	type Plain Error
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain.Message)) > 2000 {
-		return fmt.Errorf("field %s length: must be <= %d", "message", 2000)
-	}
-	if plain.RetryAfterS != nil && 3600 < *plain.RetryAfterS {
-		return fmt.Errorf("field %s: must be <= %v", "retry_after_s", 3600)
-	}
-	if plain.RetryAfterS != nil && 1 > *plain.RetryAfterS {
-		return fmt.Errorf("field %s: must be >= %v", "retry_after_s", 1)
-	}
-	*j = Error(plain)
-	return nil
 }
 
 // Append-only. The SSE id field equals seq. A client resumes with
@@ -716,7 +209,7 @@ func (j *Error) UnmarshalJSON(value []byte) error {
 // projection: it carries no lease rev or confirmed_at, and a client that keeps a
 // lease projection reads GET /v1/leases/{id} (which has both) and applies it by
 // rev.
-type Event struct {
+type EventRecord struct {
 	// At corresponds to the JSON schema field "at".
 	At Timestamp `json:"at"`
 
@@ -736,7 +229,7 @@ type Event struct {
 	LeaseID *UUID `json:"lease_id,omitzero"`
 
 	// Payload corresponds to the JSON schema field "payload".
-	Payload EventPayload `json:"payload"`
+	Payload EventRecordPayload `json:"payload"`
 
 	// Seq corresponds to the JSON schema field "seq".
 	Seq EventSeq `json:"seq"`
@@ -748,64 +241,11 @@ type Event struct {
 	Severity Severity `json:"severity"`
 }
 
-type EventPayload map[string]interface{}
+type EventRecordPayload map[string]interface{}
 
 // Integer assigned by the single writer; strictly increasing. SSE `id:`; with
 // instance_id it forms the resume cursor.
-type EventSeq int
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *EventSeq) UnmarshalJSON(value []byte) error {
-	type Plain EventSeq
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 1 > plain {
-		return fmt.Errorf("field %s: must be >= %v", "", 1)
-	}
-	*j = EventSeq(plain)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Event) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["at"]; raw != nil && !ok {
-		return fmt.Errorf("field at in Event: required")
-	}
-	if _, ok := raw["event_id"]; raw != nil && !ok {
-		return fmt.Errorf("field event_id in Event: required")
-	}
-	if _, ok := raw["host_id"]; raw != nil && !ok {
-		return fmt.Errorf("field host_id in Event: required")
-	}
-	if _, ok := raw["instance_id"]; raw != nil && !ok {
-		return fmt.Errorf("field instance_id in Event: required")
-	}
-	if _, ok := raw["kind"]; raw != nil && !ok {
-		return fmt.Errorf("field kind in Event: required")
-	}
-	if _, ok := raw["payload"]; raw != nil && !ok {
-		return fmt.Errorf("field payload in Event: required")
-	}
-	if _, ok := raw["seq"]; raw != nil && !ok {
-		return fmt.Errorf("field seq in Event: required")
-	}
-	if _, ok := raw["severity"]; raw != nil && !ok {
-		return fmt.Errorf("field severity in Event: required")
-	}
-	type Plain Event
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = Event(plain)
-	return nil
-}
+type EventSeq int64
 
 type GPU string
 
@@ -815,49 +255,6 @@ const GPUNone GPU = "none"
 type GPUUnleasedPayload struct {
 	// Holders corresponds to the JSON schema field "holders".
 	Holders []UnleasedGPUHolder `json:"holders"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *GPUUnleasedPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["holders"]; raw != nil && !ok {
-		return fmt.Errorf("field holders in GPUUnleasedPayload: required")
-	}
-	type Plain GPUUnleasedPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = GPUUnleasedPayload(plain)
-	return nil
-}
-
-var enumValues_GPU = []interface{}{
-	"none",
-	"exclusive",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *GPU) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_GPU {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_GPU, v)
-	}
-	*j = GPU(v)
-	return nil
 }
 
 // Typed values come first; env is the same data rendered as strings for exec.
@@ -925,129 +322,9 @@ type GrantEnv struct {
 	OPENBLASNUMTHREADS string `json:"OPENBLAS_NUM_THREADS"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *GrantEnv) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["HOSTRES_CPU"]; raw != nil && !ok {
-		return fmt.Errorf("field HOSTRES_CPU in GrantEnv: required")
-	}
-	if _, ok := raw["HOSTRES_ENDPOINT"]; raw != nil && !ok {
-		return fmt.Errorf("field HOSTRES_ENDPOINT in GrantEnv: required")
-	}
-	if _, ok := raw["HOSTRES_GPU"]; raw != nil && !ok {
-		return fmt.Errorf("field HOSTRES_GPU in GrantEnv: required")
-	}
-	if _, ok := raw["HOSTRES_LEASE"]; raw != nil && !ok {
-		return fmt.Errorf("field HOSTRES_LEASE in GrantEnv: required")
-	}
-	if _, ok := raw["HOSTRES_MEM_MIB"]; raw != nil && !ok {
-		return fmt.Errorf("field HOSTRES_MEM_MIB in GrantEnv: required")
-	}
-	if _, ok := raw["MKL_NUM_THREADS"]; raw != nil && !ok {
-		return fmt.Errorf("field MKL_NUM_THREADS in GrantEnv: required")
-	}
-	if _, ok := raw["NUMEXPR_MAX_THREADS"]; raw != nil && !ok {
-		return fmt.Errorf("field NUMEXPR_MAX_THREADS in GrantEnv: required")
-	}
-	if _, ok := raw["OMP_NUM_THREADS"]; raw != nil && !ok {
-		return fmt.Errorf("field OMP_NUM_THREADS in GrantEnv: required")
-	}
-	if _, ok := raw["OPENBLAS_NUM_THREADS"]; raw != nil && !ok {
-		return fmt.Errorf("field OPENBLAS_NUM_THREADS in GrantEnv: required")
-	}
-	type Plain GrantEnv
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain.HOSTRESCPU)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "HOSTRES_CPU", 1)
-	}
-	if utf8.RuneCountInString(string(plain.HOSTRESCPU)) > 3 {
-		return fmt.Errorf("field %s length: must be <= %d", "HOSTRES_CPU", 3)
-	}
-	if utf8.RuneCountInString(string(plain.HOSTRESMEMMiB)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "HOSTRES_MEM_MIB", 1)
-	}
-	if utf8.RuneCountInString(string(plain.HOSTRESMEMMiB)) > 7 {
-		return fmt.Errorf("field %s length: must be <= %d", "HOSTRES_MEM_MIB", 7)
-	}
-	if utf8.RuneCountInString(string(plain.MKLNUMTHREADS)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "MKL_NUM_THREADS", 1)
-	}
-	if utf8.RuneCountInString(string(plain.MKLNUMTHREADS)) > 3 {
-		return fmt.Errorf("field %s length: must be <= %d", "MKL_NUM_THREADS", 3)
-	}
-	if utf8.RuneCountInString(string(plain.NUMEXPRMAXTHREADS)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "NUMEXPR_MAX_THREADS", 1)
-	}
-	if utf8.RuneCountInString(string(plain.NUMEXPRMAXTHREADS)) > 3 {
-		return fmt.Errorf("field %s length: must be <= %d", "NUMEXPR_MAX_THREADS", 3)
-	}
-	if utf8.RuneCountInString(string(plain.OMPNUMTHREADS)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "OMP_NUM_THREADS", 1)
-	}
-	if utf8.RuneCountInString(string(plain.OMPNUMTHREADS)) > 3 {
-		return fmt.Errorf("field %s length: must be <= %d", "OMP_NUM_THREADS", 3)
-	}
-	if utf8.RuneCountInString(string(plain.OPENBLASNUMTHREADS)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "OPENBLAS_NUM_THREADS", 1)
-	}
-	if utf8.RuneCountInString(string(plain.OPENBLASNUMTHREADS)) > 3 {
-		return fmt.Errorf("field %s length: must be <= %d", "OPENBLAS_NUM_THREADS", 3)
-	}
-	*j = GrantEnv(plain)
-	return nil
-}
-
 type GrantMemHighMiB *int
 
 type GrantMemMaxMiB *int
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Grant) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["cpu_weight"]; raw != nil && !ok {
-		return fmt.Errorf("field cpu_weight in Grant: required")
-	}
-	if _, ok := raw["env"]; raw != nil && !ok {
-		return fmt.Errorf("field env in Grant: required")
-	}
-	if _, ok := raw["mem_high_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_high_mib in Grant: required")
-	}
-	if _, ok := raw["mem_max_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_max_mib in Grant: required")
-	}
-	if _, ok := raw["mode"]; raw != nil && !ok {
-		return fmt.Errorf("field mode in Grant: required")
-	}
-	if _, ok := raw["slice"]; raw != nil && !ok {
-		return fmt.Errorf("field slice in Grant: required")
-	}
-	if _, ok := raw["threads"]; raw != nil && !ok {
-		return fmt.Errorf("field threads in Grant: required")
-	}
-	type Plain Grant
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 256 < plain.Threads {
-		return fmt.Errorf("field %s: must be <= %v", "threads", 256)
-	}
-	if 1 > plain.Threads {
-		return fmt.Errorf("field %s: must be >= %v", "threads", 1)
-	}
-	*j = Grant(plain)
-	return nil
-}
 
 // status = ok when every applicable check passes; degraded when the daemon serves
 // requests but a check fails (for example D-Bus down in cgroup mode: requests wait
@@ -1100,159 +377,17 @@ const HealthChecksElemCheckGPUScan HealthChecksElemCheck = "gpu_scan"
 const HealthChecksElemCheckModePrerequisites HealthChecksElemCheck = "mode_prerequisites"
 const HealthChecksElemCheckRecoveryDone HealthChecksElemCheck = "recovery_done"
 
-var enumValues_HealthChecksElemCheck = []interface{}{
-	"db_writable",
-	"dbus_reachable",
-	"mode_prerequisites",
-	"class_slices_present",
-	"gpu_scan",
-	"recovery_done",
-	"clock_monotonic",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *HealthChecksElemCheck) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_HealthChecksElemCheck {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_HealthChecksElemCheck, v)
-	}
-	*j = HealthChecksElemCheck(v)
-	return nil
-}
-
 type HealthChecksElemResult string
 
 const HealthChecksElemResultFailed HealthChecksElemResult = "failed"
 const HealthChecksElemResultNotApplicable HealthChecksElemResult = "not_applicable"
 const HealthChecksElemResultOk HealthChecksElemResult = "ok"
 
-var enumValues_HealthChecksElemResult = []interface{}{
-	"ok",
-	"failed",
-	"not_applicable",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *HealthChecksElemResult) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_HealthChecksElemResult {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_HealthChecksElemResult, v)
-	}
-	*j = HealthChecksElemResult(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *HealthChecksElem) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["check"]; raw != nil && !ok {
-		return fmt.Errorf("field check in HealthChecksElem: required")
-	}
-	if _, ok := raw["result"]; raw != nil && !ok {
-		return fmt.Errorf("field result in HealthChecksElem: required")
-	}
-	type Plain HealthChecksElem
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = HealthChecksElem(plain)
-	return nil
-}
-
 type HealthStatus string
 
 const HealthStatusDegraded HealthStatus = "degraded"
 const HealthStatusFailing HealthStatus = "failing"
 const HealthStatusOk HealthStatus = "ok"
-
-var enumValues_HealthStatus = []interface{}{
-	"ok",
-	"degraded",
-	"failing",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *HealthStatus) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_HealthStatus {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_HealthStatus, v)
-	}
-	*j = HealthStatus(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Health) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["checks"]; raw != nil && !ok {
-		return fmt.Errorf("field checks in Health: required")
-	}
-	if _, ok := raw["contract_version"]; raw != nil && !ok {
-		return fmt.Errorf("field contract_version in Health: required")
-	}
-	if _, ok := raw["host_id"]; raw != nil && !ok {
-		return fmt.Errorf("field host_id in Health: required")
-	}
-	if _, ok := raw["instance_id"]; raw != nil && !ok {
-		return fmt.Errorf("field instance_id in Health: required")
-	}
-	if _, ok := raw["mode"]; raw != nil && !ok {
-		return fmt.Errorf("field mode in Health: required")
-	}
-	if _, ok := raw["recovering"]; raw != nil && !ok {
-		return fmt.Errorf("field recovering in Health: required")
-	}
-	if _, ok := raw["started_at"]; raw != nil && !ok {
-		return fmt.Errorf("field started_at in Health: required")
-	}
-	if _, ok := raw["status"]; raw != nil && !ok {
-		return fmt.Errorf("field status in Health: required")
-	}
-	type Plain Health
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = Health(plain)
-	return nil
-}
 
 // Authenticated by the session secret in the Authorization header. The body is an
 // empty object, so that later minor versions can add optional fields.
@@ -1275,51 +410,7 @@ type HeartbeatResponse struct {
 	State interface{} `json:"state"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *HeartbeatResponse) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["expires_at"]; raw != nil && !ok {
-		return fmt.Errorf("field expires_at in HeartbeatResponse: required")
-	}
-	if _, ok := raw["leases"]; raw != nil && !ok {
-		return fmt.Errorf("field leases in HeartbeatResponse: required")
-	}
-	if _, ok := raw["session_id"]; raw != nil && !ok {
-		return fmt.Errorf("field session_id in HeartbeatResponse: required")
-	}
-	if _, ok := raw["state"]; raw != nil && !ok {
-		return fmt.Errorf("field state in HeartbeatResponse: required")
-	}
-	type Plain HeartbeatResponse
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = HeartbeatResponse(plain)
-	return nil
-}
-
 type HostID string
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *HostID) UnmarshalJSON(value []byte) error {
-	type Plain HostID
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "", 1)
-	}
-	if utf8.RuneCountInString(string(plain)) > 63 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 63)
-	}
-	*j = HostID(plain)
-	return nil
-}
 
 type Kind string
 
@@ -1351,75 +442,87 @@ const KindSessionOpened Kind = "session_opened"
 const KindSwitchChanged Kind = "switch_changed"
 const KindWriterStall Kind = "writer_stall"
 
-var enumValues_Kind = []interface{}{
-	"session_opened",
-	"session_closed",
-	"session_expired",
-	"lease_queued",
-	"lease_rejected",
-	"lease_granted",
-	"lease_wait_changed",
-	"lease_released",
-	"lease_cancelled",
-	"lease_timed_out",
-	"lease_expired",
-	"lease_draining",
-	"lease_revoked",
-	"lease_zombie",
-	"hold_overdue",
-	"lease_wait_long",
-	"lease_mem_throttled",
-	"lease_confirm_denied",
-	"gpu_unleased_detected",
-	"gpu_unleased_cleared",
-	"orphan_slice",
-	"switch_changed",
-	"daemon_started",
-	"reclaim_done",
-	"enforcement_error",
-	"clock_rebased",
-	"writer_stall",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Kind) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Kind {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Kind, v)
-	}
-	*j = Kind(v)
-	return nil
-}
-
 // Display label. Never parsed, never used in a decision.
 type Label string
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Label) UnmarshalJSON(value []byte) error {
-	type Plain Label
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "", 1)
-	}
-	if utf8.RuneCountInString(string(plain)) > 200 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 200)
-	}
-	*j = Label(plain)
-	return nil
+type LeaseBrief struct {
+	// LeaseID corresponds to the JSON schema field "lease_id".
+	LeaseID UUID `json:"lease_id"`
+
+	// Rev corresponds to the JSON schema field "rev".
+	Rev int `json:"rev"`
+
+	// Seq corresponds to the JSON schema field "seq".
+	Seq LeaseSeq `json:"seq"`
+
+	// State corresponds to the JSON schema field "state".
+	State LeaseState `json:"state"`
 }
+
+// A lease request on behalf of the calling session (tenant comes from the
+// session). It declares the holder's whole need: all resources are granted at once
+// or not at all, and there are no nested or child leases (ADR-0001 §2).
+// Idempotency key: (session, request_id); the replay check compares the SHA-256 of
+// this request after defaults are applied and re-encoded canonically, so spelling
+// a default out or reordering keys is still a replay. A client stores the request
+// it sends before the first submit and replays it byte-for-byte; it never
+// recomputes a field (for example wait_timeout_s) for a retry. Rules checked at
+// enqueue (ADR-0001 §5.2) return lease_rejected with an end_reason.
+type LeaseRequest struct {
+	// Class corresponds to the JSON schema field "class".
+	Class Class `json:"class"`
+
+	// Admission unit and CPU weight (x100). 1 token ~ 1 busy thread.
+	CPUTokens int `json:"cpu_tokens"`
+
+	// GPU corresponds to the JSON schema field "gpu".
+	GPU GPU `json:"gpu"`
+
+	// HolderLabel corresponds to the JSON schema field "holder_label".
+	HolderLabel *Label `json:"holder_label,omitzero"`
+
+	// Declared upper bound on hold time; used for ETAs and the hold_overdue alert.
+	// Never enforced by killing.
+	MaxHoldS *int `json:"max_hold_s,omitzero"`
+
+	// Declared memory in MiB; MemoryHigh = mem_mib, MemoryMax = mem_mib x
+	// mem_max_pct/100.
+	MemMiB int `json:"mem_mib"`
+
+	// RequestID corresponds to the JSON schema field "request_id".
+	RequestID RequestID `json:"request_id"`
+
+	// null or absent = wait without bound; 0 = try once: it waits behind another
+	// request's grant preparation for at most 10 s of waited time, and once picked
+	// its own preparation (at most 10 s more) decides (ADR-0001 §5.4). Compared with
+	// the lease's waited_ms, which survives a daemon restart; a replay does not
+	// restart it. A lease in its own preparation is never timed out.
+	WaitTimeoutS LeaseRequestWaitTimeoutS `json:"wait_timeout_s,omitzero"`
+}
+
+// null or absent = wait without bound; 0 = try once: it waits behind another
+// request's grant preparation for at most 10 s of waited time, and once picked its
+// own preparation (at most 10 s more) decides (ADR-0001 §5.4). Compared with the
+// lease's waited_ms, which survives a daemon restart; a replay does not restart
+// it. A lease in its own preparation is never timed out.
+type LeaseRequestWaitTimeoutS *int
+
+// Integer assigned by the single writer at enqueue; strictly increasing per host
+// and never reused. It orders the queue inside a class and is the lease's fencing
+// token (there is no separate fence field).
+type LeaseSeq int64
+
+type LeaseState string
+
+const LeaseStateCancelled LeaseState = "cancelled"
+const LeaseStateDraining LeaseState = "draining"
+const LeaseStateExpired LeaseState = "expired"
+const LeaseStateGranted LeaseState = "granted"
+const LeaseStateQueued LeaseState = "queued"
+const LeaseStateRejected LeaseState = "rejected"
+const LeaseStateReleased LeaseState = "released"
+const LeaseStateRevoked LeaseState = "revoked"
+const LeaseStateTimedOut LeaseState = "timed_out"
 
 // Reply to POST /v1/leases (also on a replay, in any state except rejected, which
 // answers lease_rejected), GET /v1/leases/{id} (long-poll on rev), POST
@@ -1430,7 +533,7 @@ func (j *Label) UnmarshalJSON(value []byte) error {
 // contracts/examples/lease/ has one example per state. A terminal view is the
 // final record of every ending (release, cancel, session close or expiry, timeout,
 // revoke, reset); tombstones point here.
-type Lease struct {
+type LeaseView struct {
 	// Class corresponds to the JSON schema field "class".
 	Class Class `json:"class"`
 
@@ -1501,263 +604,6 @@ type Lease struct {
 	WaitedMs *int `json:"waited_ms,omitzero"`
 }
 
-type LeaseBrief struct {
-	// LeaseID corresponds to the JSON schema field "lease_id".
-	LeaseID UUID `json:"lease_id"`
-
-	// Rev corresponds to the JSON schema field "rev".
-	Rev int `json:"rev"`
-
-	// Seq corresponds to the JSON schema field "seq".
-	Seq LeaseSeq `json:"seq"`
-
-	// State corresponds to the JSON schema field "state".
-	State LeaseState `json:"state"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *LeaseBrief) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["lease_id"]; raw != nil && !ok {
-		return fmt.Errorf("field lease_id in LeaseBrief: required")
-	}
-	if _, ok := raw["rev"]; raw != nil && !ok {
-		return fmt.Errorf("field rev in LeaseBrief: required")
-	}
-	if _, ok := raw["seq"]; raw != nil && !ok {
-		return fmt.Errorf("field seq in LeaseBrief: required")
-	}
-	if _, ok := raw["state"]; raw != nil && !ok {
-		return fmt.Errorf("field state in LeaseBrief: required")
-	}
-	type Plain LeaseBrief
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.Rev {
-		return fmt.Errorf("field %s: must be >= %v", "rev", 0)
-	}
-	*j = LeaseBrief(plain)
-	return nil
-}
-
-// A lease request on behalf of the calling session (tenant comes from the
-// session). It declares the holder's whole need: all resources are granted at once
-// or not at all, and there are no nested or child leases (ADR-0001 §2).
-// Idempotency key: (session, request_id); the replay check compares the SHA-256 of
-// this request after defaults are applied and re-encoded canonically, so spelling
-// a default out or reordering keys is still a replay. A client stores the request
-// it sends before the first submit and replays it byte-for-byte; it never
-// recomputes a field (for example wait_timeout_s) for a retry. Rules checked at
-// enqueue (ADR-0001 §5.2) return lease_rejected with an end_reason.
-type LeaseRequest struct {
-	// Class corresponds to the JSON schema field "class".
-	Class Class `json:"class"`
-
-	// Admission unit and CPU weight (x100). 1 token ~ 1 busy thread.
-	CPUTokens int `json:"cpu_tokens"`
-
-	// GPU corresponds to the JSON schema field "gpu".
-	GPU GPU `json:"gpu"`
-
-	// HolderLabel corresponds to the JSON schema field "holder_label".
-	HolderLabel *Label `json:"holder_label,omitzero"`
-
-	// Declared upper bound on hold time; used for ETAs and the hold_overdue alert.
-	// Never enforced by killing.
-	MaxHoldS *int `json:"max_hold_s,omitzero"`
-
-	// Declared memory in MiB; MemoryHigh = mem_mib, MemoryMax = mem_mib x
-	// mem_max_pct/100.
-	MemMiB int `json:"mem_mib"`
-
-	// RequestID corresponds to the JSON schema field "request_id".
-	RequestID RequestID `json:"request_id"`
-
-	// null or absent = wait without bound; 0 = try once: it waits behind another
-	// request's grant preparation for at most 10 s of waited time, and once picked
-	// its own preparation (at most 10 s more) decides (ADR-0001 §5.4). Compared with
-	// the lease's waited_ms, which survives a daemon restart; a replay does not
-	// restart it. A lease in its own preparation is never timed out.
-	WaitTimeoutS LeaseRequestWaitTimeoutS `json:"wait_timeout_s,omitzero"`
-}
-
-// null or absent = wait without bound; 0 = try once: it waits behind another
-// request's grant preparation for at most 10 s of waited time, and once picked its
-// own preparation (at most 10 s more) decides (ADR-0001 §5.4). Compared with the
-// lease's waited_ms, which survives a daemon restart; a replay does not restart
-// it. A lease in its own preparation is never timed out.
-type LeaseRequestWaitTimeoutS *int
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *LeaseRequest) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["class"]; raw != nil && !ok {
-		return fmt.Errorf("field class in LeaseRequest: required")
-	}
-	if _, ok := raw["cpu_tokens"]; raw != nil && !ok {
-		return fmt.Errorf("field cpu_tokens in LeaseRequest: required")
-	}
-	if _, ok := raw["gpu"]; raw != nil && !ok {
-		return fmt.Errorf("field gpu in LeaseRequest: required")
-	}
-	if _, ok := raw["mem_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_mib in LeaseRequest: required")
-	}
-	if _, ok := raw["request_id"]; raw != nil && !ok {
-		return fmt.Errorf("field request_id in LeaseRequest: required")
-	}
-	type Plain LeaseRequest
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 256 < plain.CPUTokens {
-		return fmt.Errorf("field %s: must be <= %v", "cpu_tokens", 256)
-	}
-	if 0 > plain.CPUTokens {
-		return fmt.Errorf("field %s: must be >= %v", "cpu_tokens", 0)
-	}
-	if plain.MaxHoldS != nil && 604800 < *plain.MaxHoldS {
-		return fmt.Errorf("field %s: must be <= %v", "max_hold_s", 604800)
-	}
-	if plain.MaxHoldS != nil && 1 > *plain.MaxHoldS {
-		return fmt.Errorf("field %s: must be >= %v", "max_hold_s", 1)
-	}
-	if 1048576 < plain.MemMiB {
-		return fmt.Errorf("field %s: must be <= %v", "mem_mib", 1048576)
-	}
-	if 0 > plain.MemMiB {
-		return fmt.Errorf("field %s: must be >= %v", "mem_mib", 0)
-	}
-	*j = LeaseRequest(plain)
-	return nil
-}
-
-// Integer assigned by the single writer at enqueue; strictly increasing per host
-// and never reused. It orders the queue inside a class and is the lease's fencing
-// token (there is no separate fence field).
-type LeaseSeq int
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *LeaseSeq) UnmarshalJSON(value []byte) error {
-	type Plain LeaseSeq
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 1 > plain {
-		return fmt.Errorf("field %s: must be >= %v", "", 1)
-	}
-	*j = LeaseSeq(plain)
-	return nil
-}
-
-type LeaseState string
-
-const LeaseStateCancelled LeaseState = "cancelled"
-const LeaseStateDraining LeaseState = "draining"
-const LeaseStateExpired LeaseState = "expired"
-const LeaseStateGranted LeaseState = "granted"
-const LeaseStateQueued LeaseState = "queued"
-const LeaseStateRejected LeaseState = "rejected"
-const LeaseStateReleased LeaseState = "released"
-const LeaseStateRevoked LeaseState = "revoked"
-const LeaseStateTimedOut LeaseState = "timed_out"
-
-var enumValues_LeaseState = []interface{}{
-	"queued",
-	"granted",
-	"draining",
-	"released",
-	"expired",
-	"cancelled",
-	"timed_out",
-	"rejected",
-	"revoked",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *LeaseState) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_LeaseState {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_LeaseState, v)
-	}
-	*j = LeaseState(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Lease) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["class"]; raw != nil && !ok {
-		return fmt.Errorf("field class in Lease: required")
-	}
-	if _, ok := raw["enqueued_at"]; raw != nil && !ok {
-		return fmt.Errorf("field enqueued_at in Lease: required")
-	}
-	if _, ok := raw["host_id"]; raw != nil && !ok {
-		return fmt.Errorf("field host_id in Lease: required")
-	}
-	if _, ok := raw["lease_id"]; raw != nil && !ok {
-		return fmt.Errorf("field lease_id in Lease: required")
-	}
-	if _, ok := raw["request"]; raw != nil && !ok {
-		return fmt.Errorf("field request in Lease: required")
-	}
-	if _, ok := raw["rev"]; raw != nil && !ok {
-		return fmt.Errorf("field rev in Lease: required")
-	}
-	if _, ok := raw["seq"]; raw != nil && !ok {
-		return fmt.Errorf("field seq in Lease: required")
-	}
-	if _, ok := raw["session_holder"]; raw != nil && !ok {
-		return fmt.Errorf("field session_holder in Lease: required")
-	}
-	if _, ok := raw["session_id"]; raw != nil && !ok {
-		return fmt.Errorf("field session_id in Lease: required")
-	}
-	if _, ok := raw["state"]; raw != nil && !ok {
-		return fmt.Errorf("field state in Lease: required")
-	}
-	if _, ok := raw["tenant"]; raw != nil && !ok {
-		return fmt.Errorf("field tenant in Lease: required")
-	}
-	type Plain Lease
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.Rev {
-		return fmt.Errorf("field %s: must be >= %v", "rev", 0)
-	}
-	if plain.WaitedMs != nil && 0 > *plain.WaitedMs {
-		return fmt.Errorf("field %s: must be >= %v", "waited_ms", 0)
-	}
-	*j = Lease(plain)
-	return nil
-}
-
 // Minimal summary that faro and HQ poll (ADR-0001 §14): holdings and queue length
 // now, and counters since the current daemon start (instance_id, started_at),
 // which a restart resets. Quantiles and time integrals are deferred (ADR-0001
@@ -1781,7 +627,7 @@ type Metrics struct {
 	InstanceID UUID `json:"instance_id"`
 
 	// LastEventSeq corresponds to the JSON schema field "last_event_seq".
-	LastEventSeq MetricsLastEventSeq `json:"last_event_seq"`
+	LastEventSeq *int64 `json:"last_event_seq"`
 
 	// Mode corresponds to the JSON schema field "mode".
 	Mode Mode `json:"mode"`
@@ -1829,47 +675,6 @@ type MetricsAlerts struct {
 	WriterStall *int `json:"writer_stall,omitzero"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *MetricsAlerts) UnmarshalJSON(value []byte) error {
-	type Plain MetricsAlerts
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if plain.ClockRebased != nil && 0 > *plain.ClockRebased {
-		return fmt.Errorf("field %s: must be >= %v", "clock_rebased", 0)
-	}
-	if plain.EnforcementError != nil && 0 > *plain.EnforcementError {
-		return fmt.Errorf("field %s: must be >= %v", "enforcement_error", 0)
-	}
-	if plain.GPUUnleasedDetected != nil && 0 > *plain.GPUUnleasedDetected {
-		return fmt.Errorf("field %s: must be >= %v", "gpu_unleased_detected", 0)
-	}
-	if plain.HoldOverdue != nil && 0 > *plain.HoldOverdue {
-		return fmt.Errorf("field %s: must be >= %v", "hold_overdue", 0)
-	}
-	if plain.LeaseConfirmDenied != nil && 0 > *plain.LeaseConfirmDenied {
-		return fmt.Errorf("field %s: must be >= %v", "lease_confirm_denied", 0)
-	}
-	if plain.LeaseMemThrottled != nil && 0 > *plain.LeaseMemThrottled {
-		return fmt.Errorf("field %s: must be >= %v", "lease_mem_throttled", 0)
-	}
-	if plain.LeaseWaitLong != nil && 0 > *plain.LeaseWaitLong {
-		return fmt.Errorf("field %s: must be >= %v", "lease_wait_long", 0)
-	}
-	if plain.LeaseZombie != nil && 0 > *plain.LeaseZombie {
-		return fmt.Errorf("field %s: must be >= %v", "lease_zombie", 0)
-	}
-	if plain.OrphanSlice != nil && 0 > *plain.OrphanSlice {
-		return fmt.Errorf("field %s: must be >= %v", "orphan_slice", 0)
-	}
-	if plain.WriterStall != nil && 0 > *plain.WriterStall {
-		return fmt.Errorf("field %s: must be >= %v", "writer_stall", 0)
-	}
-	*j = MetricsAlerts(plain)
-	return nil
-}
-
 type MetricsCapacity struct {
 	// CPUCapacityTokens corresponds to the JSON schema field "cpu_capacity_tokens".
 	CPUCapacityTokens int `json:"cpu_capacity_tokens"`
@@ -1887,45 +692,6 @@ type MetricsCapacity struct {
 	MemChargedMiB int `json:"mem_charged_mib"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *MetricsCapacity) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["cpu_capacity_tokens"]; raw != nil && !ok {
-		return fmt.Errorf("field cpu_capacity_tokens in MetricsCapacity: required")
-	}
-	if _, ok := raw["cpu_charged_tokens"]; raw != nil && !ok {
-		return fmt.Errorf("field cpu_charged_tokens in MetricsCapacity: required")
-	}
-	if _, ok := raw["gpu_held"]; raw != nil && !ok {
-		return fmt.Errorf("field gpu_held in MetricsCapacity: required")
-	}
-	if _, ok := raw["mem_budget_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_budget_mib in MetricsCapacity: required")
-	}
-	if _, ok := raw["mem_charged_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_charged_mib in MetricsCapacity: required")
-	}
-	type Plain MetricsCapacity
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 1 > plain.CPUCapacityTokens {
-		return fmt.Errorf("field %s: must be >= %v", "cpu_capacity_tokens", 1)
-	}
-	if 0 > plain.CPUChargedTokens {
-		return fmt.Errorf("field %s: must be >= %v", "cpu_charged_tokens", 0)
-	}
-	if 0 > plain.MemChargedMiB {
-		return fmt.Errorf("field %s: must be >= %v", "mem_charged_mib", 0)
-	}
-	*j = MetricsCapacity(plain)
-	return nil
-}
-
 type MetricsClasses struct {
 	// Bg corresponds to the JSON schema field "bg".
 	Bg ClassMetrics `json:"bg"`
@@ -1940,155 +706,19 @@ type MetricsClasses struct {
 	Work ClassMetrics `json:"work"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *MetricsClasses) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["bg"]; raw != nil && !ok {
-		return fmt.Errorf("field bg in MetricsClasses: required")
-	}
-	if _, ok := raw["interactive"]; raw != nil && !ok {
-		return fmt.Errorf("field interactive in MetricsClasses: required")
-	}
-	if _, ok := raw["prod"]; raw != nil && !ok {
-		return fmt.Errorf("field prod in MetricsClasses: required")
-	}
-	if _, ok := raw["work"]; raw != nil && !ok {
-		return fmt.Errorf("field work in MetricsClasses: required")
-	}
-	type Plain MetricsClasses
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = MetricsClasses(plain)
-	return nil
-}
-
-type MetricsLastEventSeq *int
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Metrics) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["alerts"]; raw != nil && !ok {
-		return fmt.Errorf("field alerts in Metrics: required")
-	}
-	if _, ok := raw["capacity"]; raw != nil && !ok {
-		return fmt.Errorf("field capacity in Metrics: required")
-	}
-	if _, ok := raw["classes"]; raw != nil && !ok {
-		return fmt.Errorf("field classes in Metrics: required")
-	}
-	if _, ok := raw["host_id"]; raw != nil && !ok {
-		return fmt.Errorf("field host_id in Metrics: required")
-	}
-	if _, ok := raw["instance_id"]; raw != nil && !ok {
-		return fmt.Errorf("field instance_id in Metrics: required")
-	}
-	if _, ok := raw["last_event_seq"]; raw != nil && !ok {
-		return fmt.Errorf("field last_event_seq in Metrics: required")
-	}
-	if _, ok := raw["mode"]; raw != nil && !ok {
-		return fmt.Errorf("field mode in Metrics: required")
-	}
-	if _, ok := raw["now"]; raw != nil && !ok {
-		return fmt.Errorf("field now in Metrics: required")
-	}
-	if _, ok := raw["started_at"]; raw != nil && !ok {
-		return fmt.Errorf("field started_at in Metrics: required")
-	}
-	type Plain Metrics
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = Metrics(plain)
-	return nil
-}
-
 type Mode string
 
 const ModeCgroup Mode = "cgroup"
 const ModeSlots Mode = "slots"
 
-var enumValues_Mode = []interface{}{
-	"cgroup",
-	"slots",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Mode) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Mode {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Mode, v)
-	}
-	*j = Mode(v)
-	return nil
-}
-
 // Display-only operator note. Never parsed, never used in a decision.
 type Note string
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Note) UnmarshalJSON(value []byte) error {
-	type Plain Note
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) > 500 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 500)
-	}
-	*j = Note(plain)
-	return nil
-}
 
 type Outcome string
 
 const OutcomeAbandoned Outcome = "abandoned"
 const OutcomeFailure Outcome = "failure"
 const OutcomeSuccess Outcome = "success"
-
-var enumValues_Outcome = []interface{}{
-	"success",
-	"failure",
-	"abandoned",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Outcome) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Outcome {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Outcome, v)
-	}
-	*j = Outcome(v)
-	return nil
-}
 
 type OverduePayload struct {
 	// OverdueS corresponds to the JSON schema field "overdue_s".
@@ -2098,61 +728,11 @@ type OverduePayload struct {
 	Since Timestamp `json:"since"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *OverduePayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["overdue_s"]; raw != nil && !ok {
-		return fmt.Errorf("field overdue_s in OverduePayload: required")
-	}
-	if _, ok := raw["since"]; raw != nil && !ok {
-		return fmt.Errorf("field since in OverduePayload: required")
-	}
-	type Plain OverduePayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.OverdueS {
-		return fmt.Errorf("field %s: must be >= %v", "overdue_s", 0)
-	}
-	*j = OverduePayload(plain)
-	return nil
-}
-
 type PendingEndReason string
 
 const PendingEndReasonClientRelease PendingEndReason = "client_release"
 const PendingEndReasonSessionClosed PendingEndReason = "session_closed"
 const PendingEndReasonSessionExpired PendingEndReason = "session_expired"
-
-var enumValues_PendingEndReason = []interface{}{
-	"client_release",
-	"session_closed",
-	"session_expired",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *PendingEndReason) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_PendingEndReason {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_PendingEndReason, v)
-	}
-	*j = PendingEndReason(v)
-	return nil
-}
 
 type ReasonCode string
 
@@ -2162,35 +742,6 @@ const ReasonCodeIncident ReasonCode = "incident"
 const ReasonCodeMaintenance ReasonCode = "maintenance"
 const ReasonCodeOperatorRequest ReasonCode = "operator_request"
 const ReasonCodeTest ReasonCode = "test"
-
-var enumValues_ReasonCode = []interface{}{
-	"maintenance",
-	"incident",
-	"deploy",
-	"capacity_change",
-	"test",
-	"operator_request",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ReasonCode) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_ReasonCode {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_ReasonCode, v)
-	}
-	*j = ReasonCode(v)
-	return nil
-}
 
 type ReclaimPayload struct {
 	// LeasesEnded corresponds to the JSON schema field "leases_ended".
@@ -2210,57 +761,6 @@ type ReclaimPayload struct {
 
 	// SlicesStopped corresponds to the JSON schema field "slices_stopped".
 	SlicesStopped int `json:"slices_stopped"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ReclaimPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["leases_ended"]; raw != nil && !ok {
-		return fmt.Errorf("field leases_ended in ReclaimPayload: required")
-	}
-	if _, ok := raw["sessions_ended"]; raw != nil && !ok {
-		return fmt.Errorf("field sessions_ended in ReclaimPayload: required")
-	}
-	if _, ok := raw["sessions_renewed"]; raw != nil && !ok {
-		return fmt.Errorf("field sessions_renewed in ReclaimPayload: required")
-	}
-	if _, ok := raw["slices_kept"]; raw != nil && !ok {
-		return fmt.Errorf("field slices_kept in ReclaimPayload: required")
-	}
-	if _, ok := raw["slices_orphaned"]; raw != nil && !ok {
-		return fmt.Errorf("field slices_orphaned in ReclaimPayload: required")
-	}
-	if _, ok := raw["slices_stopped"]; raw != nil && !ok {
-		return fmt.Errorf("field slices_stopped in ReclaimPayload: required")
-	}
-	type Plain ReclaimPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.LeasesEnded {
-		return fmt.Errorf("field %s: must be >= %v", "leases_ended", 0)
-	}
-	if 0 > plain.SessionsEnded {
-		return fmt.Errorf("field %s: must be >= %v", "sessions_ended", 0)
-	}
-	if 0 > plain.SessionsRenewed {
-		return fmt.Errorf("field %s: must be >= %v", "sessions_renewed", 0)
-	}
-	if 0 > plain.SlicesKept {
-		return fmt.Errorf("field %s: must be >= %v", "slices_kept", 0)
-	}
-	if 0 > plain.SlicesOrphaned {
-		return fmt.Errorf("field %s: must be >= %v", "slices_orphaned", 0)
-	}
-	if 0 > plain.SlicesStopped {
-		return fmt.Errorf("field %s: must be >= %v", "slices_stopped", 0)
-	}
-	*j = ReclaimPayload(plain)
-	return nil
 }
 
 // Only for the client's own ending (ADR-0001 §3): released or draining with
@@ -2305,107 +805,11 @@ type ReleaseReceiptEndReason string
 const ReleaseReceiptEndReasonClientCancel ReleaseReceiptEndReason = "client_cancel"
 const ReleaseReceiptEndReasonClientRelease ReleaseReceiptEndReason = "client_release"
 
-var enumValues_ReleaseReceiptEndReason = []interface{}{
-	"client_release",
-	"client_cancel",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ReleaseReceiptEndReason) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_ReleaseReceiptEndReason {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_ReleaseReceiptEndReason, v)
-	}
-	*j = ReleaseReceiptEndReason(v)
-	return nil
-}
-
 type ReleaseReceiptState string
 
 const ReleaseReceiptStateCancelled ReleaseReceiptState = "cancelled"
 const ReleaseReceiptStateDraining ReleaseReceiptState = "draining"
 const ReleaseReceiptStateReleased ReleaseReceiptState = "released"
-
-var enumValues_ReleaseReceiptState = []interface{}{
-	"released",
-	"cancelled",
-	"draining",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ReleaseReceiptState) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_ReleaseReceiptState {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_ReleaseReceiptState, v)
-	}
-	*j = ReleaseReceiptState(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ReleaseReceipt) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["end_reason"]; raw != nil && !ok {
-		return fmt.Errorf("field end_reason in ReleaseReceipt: required")
-	}
-	if _, ok := raw["lease_id"]; raw != nil && !ok {
-		return fmt.Errorf("field lease_id in ReleaseReceipt: required")
-	}
-	if _, ok := raw["outcome"]; raw != nil && !ok {
-		return fmt.Errorf("field outcome in ReleaseReceipt: required")
-	}
-	if _, ok := raw["replay"]; raw != nil && !ok {
-		return fmt.Errorf("field replay in ReleaseReceipt: required")
-	}
-	if _, ok := raw["seq"]; raw != nil && !ok {
-		return fmt.Errorf("field seq in ReleaseReceipt: required")
-	}
-	if _, ok := raw["state"]; raw != nil && !ok {
-		return fmt.Errorf("field state in ReleaseReceipt: required")
-	}
-	if _, ok := raw["usage"]; raw != nil && !ok {
-		return fmt.Errorf("field usage in ReleaseReceipt: required")
-	}
-	if _, ok := raw["wait_ms_by_reason"]; raw != nil && !ok {
-		return fmt.Errorf("field wait_ms_by_reason in ReleaseReceipt: required")
-	}
-	if _, ok := raw["waited_ms"]; raw != nil && !ok {
-		return fmt.Errorf("field waited_ms in ReleaseReceipt: required")
-	}
-	type Plain ReleaseReceipt
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.WaitedMs {
-		return fmt.Errorf("field %s: must be >= %v", "waited_ms", 0)
-	}
-	*j = ReleaseReceipt(plain)
-	return nil
-}
 
 // Releases a charged lease or cancels a queued one. Idempotent: a repeat returns
 // the same receipt with replay=true. A lease that ended otherwise answers with its
@@ -2415,77 +819,16 @@ type ReleaseRequest struct {
 	Outcome Outcome `json:"outcome"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ReleaseRequest) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["outcome"]; raw != nil && !ok {
-		return fmt.Errorf("field outcome in ReleaseRequest: required")
-	}
-	type Plain ReleaseRequest
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = ReleaseRequest(plain)
-	return nil
-}
-
 // Client idempotency key, unique per session. The same request_id in another
 // session is a new, unrelated request; the daemon never links the two. Opaque:
 // compared whole, never parsed, never used in a unit name or path.
 type RequestID string
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *RequestID) UnmarshalJSON(value []byte) error {
-	type Plain RequestID
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "", 1)
-	}
-	if utf8.RuneCountInString(string(plain)) > 128 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 128)
-	}
-	*j = RequestID(plain)
-	return nil
-}
 
 type Resource string
 
 const ResourceCPU Resource = "cpu"
 const ResourceGPU Resource = "gpu"
 const ResourceMem Resource = "mem"
-
-var enumValues_Resource = []interface{}{
-	"cpu",
-	"mem",
-	"gpu",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Resource) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Resource {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Resource, v)
-	}
-	*j = Resource(v)
-	return nil
-}
 
 // Operator ends a queued or draining lease without killing anything. A populated
 // slice of a revoked lease is then reported as unleased. Any other state answers
@@ -2501,51 +844,75 @@ type RevokeRequest struct {
 	ReasonCode ReasonCode `json:"reason_code"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *RevokeRequest) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["actor"]; raw != nil && !ok {
-		return fmt.Errorf("field actor in RevokeRequest: required")
-	}
-	if _, ok := raw["reason_code"]; raw != nil && !ok {
-		return fmt.Errorf("field reason_code in RevokeRequest: required")
-	}
-	type Plain RevokeRequest
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = RevokeRequest(plain)
-	return nil
-}
-
 // Opaque bearer secret (session secret or tenant token). 128 random bits, sent
 // back verbatim; the daemon compares SHA-256 digests and never parses it.
 type Secret string
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Secret) UnmarshalJSON(value []byte) error {
-	type Plain Secret
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) < 32 {
-		return fmt.Errorf("field %s length: must be >= %d", "", 32)
-	}
-	if utf8.RuneCountInString(string(plain)) > 64 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 64)
-	}
-	*j = Secret(plain)
-	return nil
+// Ends the session. Queued leases become cancelled(session_closed); charged leases
+// are released with this outcome (released or draining). Idempotent.
+type SessionClose struct {
+	// Outcome corresponds to the JSON schema field "outcome".
+	Outcome Outcome `json:"outcome"`
 }
+
+type SessionEndReason string
+
+const SessionEndReasonClientClose SessionEndReason = "client_close"
+const SessionEndReasonHostReboot SessionEndReason = "host_reboot"
+const SessionEndReasonPeerExited SessionEndReason = "peer_exited"
+const SessionEndReasonTTLElapsed SessionEndReason = "ttl_elapsed"
+
+// Opens a session for a client identity (tenant + tenant token). A long-lived
+// client (faro, the variants engine, the studio bridge) opens it with
+// bind_peer=false, stores session_id and secret in a 0600 file, and after its own
+// restart resumes by heartbeating with them (ADR-0001 §2). bind_peer=true ties the
+// session to the calling process (taken from the socket peer, never declared): it
+// ends when that process exits; hostres run and short scripts use it.
+type SessionOpen struct {
+	// End the session when the calling process exits (pidfd from SO_PEERPIDFD).
+	BindPeer bool `json:"bind_peer,omitzero"`
+
+	// Holder corresponds to the JSON schema field "holder".
+	Holder Label `json:"holder"`
+
+	// Tenant corresponds to the JSON schema field "tenant".
+	Tenant Tenant `json:"tenant"`
+
+	// Contents of the tenant's 0600 token file. Required for every tenant except
+	// adhoc.
+	TenantToken *Secret `json:"tenant_token,omitzero"`
+
+	// Session TTL; heartbeat every ttl_s/3. A client that must survive its own
+	// restart picks a TTL longer than its restart time.
+	TTLS int `json:"ttl_s,omitzero"`
+}
+
+type SessionPayload struct {
+	// BindPeer corresponds to the JSON schema field "bind_peer".
+	BindPeer bool `json:"bind_peer"`
+
+	// EndReason corresponds to the JSON schema field "end_reason".
+	EndReason *SessionEndReason `json:"end_reason,omitzero"`
+
+	// Holder corresponds to the JSON schema field "holder".
+	Holder Label `json:"holder"`
+
+	// Tenant corresponds to the JSON schema field "tenant".
+	Tenant Tenant `json:"tenant"`
+
+	// TTLS corresponds to the JSON schema field "ttl_s".
+	TTLS int `json:"ttl_s"`
+}
+
+type SessionState string
+
+const SessionStateActive SessionState = "active"
+const SessionStateClosed SessionState = "closed"
+const SessionStateExpired SessionState = "expired"
 
 // secret is returned once, by open. A client that wants to survive its own restart
 // stores session_id and secret (0600) and resumes with a heartbeat.
-type Session struct {
+type SessionView struct {
 	// BindPeer corresponds to the JSON schema field "bind_peer".
 	BindPeer bool `json:"bind_peer"`
 
@@ -2583,284 +950,11 @@ type Session struct {
 	TTLS int `json:"ttl_s"`
 }
 
-// Ends the session. Queued leases become cancelled(session_closed); charged leases
-// are released with this outcome (released or draining). Idempotent.
-type SessionClose struct {
-	// Outcome corresponds to the JSON schema field "outcome".
-	Outcome Outcome `json:"outcome"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SessionClose) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["outcome"]; raw != nil && !ok {
-		return fmt.Errorf("field outcome in SessionClose: required")
-	}
-	type Plain SessionClose
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = SessionClose(plain)
-	return nil
-}
-
-type SessionEndReason string
-
-const SessionEndReasonClientClose SessionEndReason = "client_close"
-const SessionEndReasonHostReboot SessionEndReason = "host_reboot"
-const SessionEndReasonPeerExited SessionEndReason = "peer_exited"
-const SessionEndReasonTTLElapsed SessionEndReason = "ttl_elapsed"
-
-var enumValues_SessionEndReason = []interface{}{
-	"client_close",
-	"ttl_elapsed",
-	"peer_exited",
-	"host_reboot",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SessionEndReason) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_SessionEndReason {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_SessionEndReason, v)
-	}
-	*j = SessionEndReason(v)
-	return nil
-}
-
-// Opens a session for a client identity (tenant + tenant token). A long-lived
-// client (faro, the variants engine, the studio bridge) opens it with
-// bind_peer=false, stores session_id and secret in a 0600 file, and after its own
-// restart resumes by heartbeating with them (ADR-0001 §2). bind_peer=true ties the
-// session to the calling process (taken from the socket peer, never declared): it
-// ends when that process exits; hostres run and short scripts use it.
-type SessionOpen struct {
-	// End the session when the calling process exits (pidfd from SO_PEERPIDFD).
-	BindPeer bool `json:"bind_peer,omitzero"`
-
-	// Holder corresponds to the JSON schema field "holder".
-	Holder Label `json:"holder"`
-
-	// Tenant corresponds to the JSON schema field "tenant".
-	Tenant Tenant `json:"tenant"`
-
-	// Contents of the tenant's 0600 token file. Required for every tenant except
-	// adhoc.
-	TenantToken *Secret `json:"tenant_token,omitzero"`
-
-	// Session TTL; heartbeat every ttl_s/3. A client that must survive its own
-	// restart picks a TTL longer than its restart time.
-	TTLS int `json:"ttl_s,omitzero"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SessionOpen) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["holder"]; raw != nil && !ok {
-		return fmt.Errorf("field holder in SessionOpen: required")
-	}
-	if _, ok := raw["tenant"]; raw != nil && !ok {
-		return fmt.Errorf("field tenant in SessionOpen: required")
-	}
-	type Plain SessionOpen
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if v, ok := raw["bind_peer"]; !ok || v == nil {
-		plain.BindPeer = false
-	}
-	if v, ok := raw["ttl_s"]; !ok || v == nil {
-		plain.TTLS = 60
-	}
-	if 600 < plain.TTLS {
-		return fmt.Errorf("field %s: must be <= %v", "ttl_s", 600)
-	}
-	if 10 > plain.TTLS {
-		return fmt.Errorf("field %s: must be >= %v", "ttl_s", 10)
-	}
-	*j = SessionOpen(plain)
-	return nil
-}
-
-type SessionPayload struct {
-	// BindPeer corresponds to the JSON schema field "bind_peer".
-	BindPeer bool `json:"bind_peer"`
-
-	// EndReason corresponds to the JSON schema field "end_reason".
-	EndReason *SessionEndReason `json:"end_reason,omitzero"`
-
-	// Holder corresponds to the JSON schema field "holder".
-	Holder Label `json:"holder"`
-
-	// Tenant corresponds to the JSON schema field "tenant".
-	Tenant Tenant `json:"tenant"`
-
-	// TTLS corresponds to the JSON schema field "ttl_s".
-	TTLS int `json:"ttl_s"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SessionPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["bind_peer"]; raw != nil && !ok {
-		return fmt.Errorf("field bind_peer in SessionPayload: required")
-	}
-	if _, ok := raw["holder"]; raw != nil && !ok {
-		return fmt.Errorf("field holder in SessionPayload: required")
-	}
-	if _, ok := raw["tenant"]; raw != nil && !ok {
-		return fmt.Errorf("field tenant in SessionPayload: required")
-	}
-	if _, ok := raw["ttl_s"]; raw != nil && !ok {
-		return fmt.Errorf("field ttl_s in SessionPayload: required")
-	}
-	type Plain SessionPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 600 < plain.TTLS {
-		return fmt.Errorf("field %s: must be <= %v", "ttl_s", 600)
-	}
-	if 10 > plain.TTLS {
-		return fmt.Errorf("field %s: must be >= %v", "ttl_s", 10)
-	}
-	*j = SessionPayload(plain)
-	return nil
-}
-
-type SessionState string
-
-const SessionStateActive SessionState = "active"
-const SessionStateClosed SessionState = "closed"
-const SessionStateExpired SessionState = "expired"
-
-var enumValues_SessionState = []interface{}{
-	"active",
-	"closed",
-	"expired",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SessionState) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_SessionState {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_SessionState, v)
-	}
-	*j = SessionState(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Session) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["bind_peer"]; raw != nil && !ok {
-		return fmt.Errorf("field bind_peer in Session: required")
-	}
-	if _, ok := raw["expires_at"]; raw != nil && !ok {
-		return fmt.Errorf("field expires_at in Session: required")
-	}
-	if _, ok := raw["holder"]; raw != nil && !ok {
-		return fmt.Errorf("field holder in Session: required")
-	}
-	if _, ok := raw["host_id"]; raw != nil && !ok {
-		return fmt.Errorf("field host_id in Session: required")
-	}
-	if _, ok := raw["opened_at"]; raw != nil && !ok {
-		return fmt.Errorf("field opened_at in Session: required")
-	}
-	if _, ok := raw["session_id"]; raw != nil && !ok {
-		return fmt.Errorf("field session_id in Session: required")
-	}
-	if _, ok := raw["state"]; raw != nil && !ok {
-		return fmt.Errorf("field state in Session: required")
-	}
-	if _, ok := raw["tenant"]; raw != nil && !ok {
-		return fmt.Errorf("field tenant in Session: required")
-	}
-	if _, ok := raw["ttl_s"]; raw != nil && !ok {
-		return fmt.Errorf("field ttl_s in Session: required")
-	}
-	type Plain Session
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 600 < plain.TTLS {
-		return fmt.Errorf("field %s: must be <= %v", "ttl_s", 600)
-	}
-	if 10 > plain.TTLS {
-		return fmt.Errorf("field %s: must be >= %v", "ttl_s", 10)
-	}
-	*j = Session(plain)
-	return nil
-}
-
 type Severity string
 
 const SeverityAlert Severity = "alert"
 const SeverityInfo Severity = "info"
 const SeverityWarning Severity = "warning"
-
-var enumValues_Severity = []interface{}{
-	"info",
-	"warning",
-	"alert",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Severity) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Severity {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Severity, v)
-	}
-	*j = Severity(v)
-	return nil
-}
 
 type StallPayload struct {
 	// SessionsExtended corresponds to the JSON schema field "sessions_extended".
@@ -2868,33 +962,6 @@ type StallPayload struct {
 
 	// StallMs corresponds to the JSON schema field "stall_ms".
 	StallMs int `json:"stall_ms"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StallPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["sessions_extended"]; raw != nil && !ok {
-		return fmt.Errorf("field sessions_extended in StallPayload: required")
-	}
-	if _, ok := raw["stall_ms"]; raw != nil && !ok {
-		return fmt.Errorf("field stall_ms in StallPayload: required")
-	}
-	type Plain StallPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.SessionsExtended {
-		return fmt.Errorf("field %s: must be >= %v", "sessions_extended", 0)
-	}
-	if 1000 > plain.StallMs {
-		return fmt.Errorf("field %s: must be >= %v", "stall_ms", 1000)
-	}
-	*j = StallPayload(plain)
-	return nil
 }
 
 // Live state for HQ, faro and the CLI. leases holds every non-terminal lease:
@@ -2917,7 +984,7 @@ type Status struct {
 	InstanceID UUID `json:"instance_id"`
 
 	// Leases corresponds to the JSON schema field "leases".
-	Leases []Lease `json:"leases"`
+	Leases []LeaseView `json:"leases"`
 
 	// Mode corresponds to the JSON schema field "mode".
 	Mode Mode `json:"mode"`
@@ -2961,36 +1028,6 @@ type StatusCapacityCPU struct {
 	FreeTokens int `json:"free_tokens"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StatusCapacityCPU) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["capacity_tokens"]; raw != nil && !ok {
-		return fmt.Errorf("field capacity_tokens in StatusCapacityCPU: required")
-	}
-	if _, ok := raw["charged_tokens"]; raw != nil && !ok {
-		return fmt.Errorf("field charged_tokens in StatusCapacityCPU: required")
-	}
-	if _, ok := raw["free_tokens"]; raw != nil && !ok {
-		return fmt.Errorf("field free_tokens in StatusCapacityCPU: required")
-	}
-	type Plain StatusCapacityCPU
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 1 > plain.CapacityTokens {
-		return fmt.Errorf("field %s: must be >= %v", "capacity_tokens", 1)
-	}
-	if 0 > plain.ChargedTokens {
-		return fmt.Errorf("field %s: must be >= %v", "charged_tokens", 0)
-	}
-	*j = StatusCapacityCPU(plain)
-	return nil
-}
-
 type StatusCapacityGPU struct {
 	// HolderLeaseID corresponds to the JSON schema field "holder_lease_id".
 	HolderLeaseID interface{} `json:"holder_lease_id"`
@@ -3027,85 +1064,6 @@ type StatusCapacityGPUScanScanScope string
 const StatusCapacityGPUScanScanScopeOwnUid StatusCapacityGPUScanScanScope = "own_uid"
 const StatusCapacityGPUScanScanScopeUnavailable StatusCapacityGPUScanScanScope = "unavailable"
 
-var enumValues_StatusCapacityGPUScanScanScope = []interface{}{
-	"own_uid",
-	"unavailable",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StatusCapacityGPUScanScanScope) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_StatusCapacityGPUScanScanScope {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_StatusCapacityGPUScanScanScope, v)
-	}
-	*j = StatusCapacityGPUScanScanScope(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StatusCapacityGPUScan) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["scan_scope"]; raw != nil && !ok {
-		return fmt.Errorf("field scan_scope in StatusCapacityGPUScan: required")
-	}
-	if _, ok := raw["scanned_at"]; raw != nil && !ok {
-		return fmt.Errorf("field scanned_at in StatusCapacityGPUScan: required")
-	}
-	if _, ok := raw["unleased"]; raw != nil && !ok {
-		return fmt.Errorf("field unleased in StatusCapacityGPUScan: required")
-	}
-	type Plain StatusCapacityGPUScan
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = StatusCapacityGPUScan(plain)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StatusCapacityGPU) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["holder_lease_id"]; raw != nil && !ok {
-		return fmt.Errorf("field holder_lease_id in StatusCapacityGPU: required")
-	}
-	if _, ok := raw["lock_delay_until"]; raw != nil && !ok {
-		return fmt.Errorf("field lock_delay_until in StatusCapacityGPU: required")
-	}
-	if _, ok := raw["present"]; raw != nil && !ok {
-		return fmt.Errorf("field present in StatusCapacityGPU: required")
-	}
-	if _, ok := raw["render_minor"]; raw != nil && !ok {
-		return fmt.Errorf("field render_minor in StatusCapacityGPU: required")
-	}
-	if _, ok := raw["scan"]; raw != nil && !ok {
-		return fmt.Errorf("field scan in StatusCapacityGPU: required")
-	}
-	type Plain StatusCapacityGPU
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = StatusCapacityGPU(plain)
-	return nil
-}
-
 type StatusCapacityMem struct {
 	// Live MemAvailable.
 	AvailableMiB int `json:"available_mib"`
@@ -3126,126 +1084,6 @@ type StatusCapacityMem struct {
 	TotalMiB int `json:"total_mib"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StatusCapacityMem) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["available_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field available_mib in StatusCapacityMem: required")
-	}
-	if _, ok := raw["budget_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field budget_mib in StatusCapacityMem: required")
-	}
-	if _, ok := raw["charged_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field charged_mib in StatusCapacityMem: required")
-	}
-	if _, ok := raw["free_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field free_mib in StatusCapacityMem: required")
-	}
-	if _, ok := raw["reserve_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field reserve_mib in StatusCapacityMem: required")
-	}
-	if _, ok := raw["total_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field total_mib in StatusCapacityMem: required")
-	}
-	type Plain StatusCapacityMem
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.AvailableMiB {
-		return fmt.Errorf("field %s: must be >= %v", "available_mib", 0)
-	}
-	if 0 > plain.ChargedMiB {
-		return fmt.Errorf("field %s: must be >= %v", "charged_mib", 0)
-	}
-	if 0 > plain.ReserveMiB {
-		return fmt.Errorf("field %s: must be >= %v", "reserve_mib", 0)
-	}
-	if 0 > plain.TotalMiB {
-		return fmt.Errorf("field %s: must be >= %v", "total_mib", 0)
-	}
-	*j = StatusCapacityMem(plain)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *StatusCapacity) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["cpu"]; raw != nil && !ok {
-		return fmt.Errorf("field cpu in StatusCapacity: required")
-	}
-	if _, ok := raw["gpu"]; raw != nil && !ok {
-		return fmt.Errorf("field gpu in StatusCapacity: required")
-	}
-	if _, ok := raw["mem"]; raw != nil && !ok {
-		return fmt.Errorf("field mem in StatusCapacity: required")
-	}
-	type Plain StatusCapacity
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = StatusCapacity(plain)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Status) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["boot_id"]; raw != nil && !ok {
-		return fmt.Errorf("field boot_id in Status: required")
-	}
-	if _, ok := raw["capacity"]; raw != nil && !ok {
-		return fmt.Errorf("field capacity in Status: required")
-	}
-	if _, ok := raw["contract_version"]; raw != nil && !ok {
-		return fmt.Errorf("field contract_version in Status: required")
-	}
-	if _, ok := raw["host_id"]; raw != nil && !ok {
-		return fmt.Errorf("field host_id in Status: required")
-	}
-	if _, ok := raw["instance_id"]; raw != nil && !ok {
-		return fmt.Errorf("field instance_id in Status: required")
-	}
-	if _, ok := raw["leases"]; raw != nil && !ok {
-		return fmt.Errorf("field leases in Status: required")
-	}
-	if _, ok := raw["mode"]; raw != nil && !ok {
-		return fmt.Errorf("field mode in Status: required")
-	}
-	if _, ok := raw["now"]; raw != nil && !ok {
-		return fmt.Errorf("field now in Status: required")
-	}
-	if _, ok := raw["psi"]; raw != nil && !ok {
-		return fmt.Errorf("field psi in Status: required")
-	}
-	if _, ok := raw["recovering"]; raw != nil && !ok {
-		return fmt.Errorf("field recovering in Status: required")
-	}
-	if _, ok := raw["switches"]; raw != nil && !ok {
-		return fmt.Errorf("field switches in Status: required")
-	}
-	if _, ok := raw["unleased_slices"]; raw != nil && !ok {
-		return fmt.Errorf("field unleased_slices in Status: required")
-	}
-	type Plain Status
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = Status(plain)
-	return nil
-}
-
 type SwitchKey string
 
 const SwitchKeyCPUCapacityTokens SwitchKey = "cpu_capacity_tokens"
@@ -3253,34 +1091,6 @@ const SwitchKeyPauseBg SwitchKey = "pause_bg"
 const SwitchKeyPauseInteractive SwitchKey = "pause_interactive"
 const SwitchKeyPauseProd SwitchKey = "pause_prod"
 const SwitchKeyPauseWork SwitchKey = "pause_work"
-
-var enumValues_SwitchKey = []interface{}{
-	"cpu_capacity_tokens",
-	"pause_interactive",
-	"pause_prod",
-	"pause_work",
-	"pause_bg",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SwitchKey) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_SwitchKey {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_SwitchKey, v)
-	}
-	*j = SwitchKey(v)
-	return nil
-}
 
 // source=row: the latest row for the key. source=default: the key has no row; the
 // value is the default from contracts/README.md and the audit fields are null.
@@ -3304,7 +1114,7 @@ type SwitchRecord struct {
 	Source SwitchRecordSource `json:"source"`
 
 	// SwitchSeq corresponds to the JSON schema field "switch_seq".
-	SwitchSeq interface{} `json:"switch_seq"`
+	SwitchSeq *SwitchSeq `json:"switch_seq"`
 
 	// Value corresponds to the JSON schema field "value".
 	Value int `json:"value"`
@@ -3315,93 +1125,9 @@ type SwitchRecordSource string
 const SwitchRecordSourceDefault SwitchRecordSource = "default"
 const SwitchRecordSourceRow SwitchRecordSource = "row"
 
-var enumValues_SwitchRecordSource = []interface{}{
-	"row",
-	"default",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SwitchRecordSource) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_SwitchRecordSource {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_SwitchRecordSource, v)
-	}
-	*j = SwitchRecordSource(v)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SwitchRecord) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["actor"]; raw != nil && !ok {
-		return fmt.Errorf("field actor in SwitchRecord: required")
-	}
-	if _, ok := raw["at"]; raw != nil && !ok {
-		return fmt.Errorf("field at in SwitchRecord: required")
-	}
-	if _, ok := raw["key"]; raw != nil && !ok {
-		return fmt.Errorf("field key in SwitchRecord: required")
-	}
-	if _, ok := raw["note"]; raw != nil && !ok {
-		return fmt.Errorf("field note in SwitchRecord: required")
-	}
-	if _, ok := raw["reason_code"]; raw != nil && !ok {
-		return fmt.Errorf("field reason_code in SwitchRecord: required")
-	}
-	if _, ok := raw["source"]; raw != nil && !ok {
-		return fmt.Errorf("field source in SwitchRecord: required")
-	}
-	if _, ok := raw["switch_seq"]; raw != nil && !ok {
-		return fmt.Errorf("field switch_seq in SwitchRecord: required")
-	}
-	if _, ok := raw["value"]; raw != nil && !ok {
-		return fmt.Errorf("field value in SwitchRecord: required")
-	}
-	type Plain SwitchRecord
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 256 < plain.Value {
-		return fmt.Errorf("field %s: must be <= %v", "value", 256)
-	}
-	if 0 > plain.Value {
-		return fmt.Errorf("field %s: must be >= %v", "value", 0)
-	}
-	*j = SwitchRecord(plain)
-	return nil
-}
-
 // Integer assigned by the single writer to each switch row; the current value of a
 // key is its row with the highest seq.
-type SwitchSeq int
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SwitchSeq) UnmarshalJSON(value []byte) error {
-	type Plain SwitchSeq
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 1 > plain {
-		return fmt.Errorf("field %s: must be >= %v", "", 1)
-	}
-	*j = SwitchSeq(plain)
-	return nil
-}
+type SwitchSeq int64
 
 // Sets one runtime switch, audited: cpu_capacity_tokens (1-256), or pause_<class>
 // (1 = pause grants of that class, 0 = resume). Writes one switches row and one
@@ -3424,72 +1150,12 @@ type SwitchSet struct {
 	Value int `json:"value"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *SwitchSet) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["actor"]; raw != nil && !ok {
-		return fmt.Errorf("field actor in SwitchSet: required")
-	}
-	if _, ok := raw["key"]; raw != nil && !ok {
-		return fmt.Errorf("field key in SwitchSet: required")
-	}
-	if _, ok := raw["reason_code"]; raw != nil && !ok {
-		return fmt.Errorf("field reason_code in SwitchSet: required")
-	}
-	if _, ok := raw["value"]; raw != nil && !ok {
-		return fmt.Errorf("field value in SwitchSet: required")
-	}
-	type Plain SwitchSet
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 256 < plain.Value {
-		return fmt.Errorf("field %s: must be <= %v", "value", 256)
-	}
-	if 0 > plain.Value {
-		return fmt.Errorf("field %s: must be >= %v", "value", 0)
-	}
-	*j = SwitchSet(plain)
-	return nil
-}
-
 type Tenant string
 
 const TenantAdhoc Tenant = "adhoc"
 const TenantFaro Tenant = "faro"
 const TenantVariants Tenant = "variants"
 const TenantVideoStudio Tenant = "video-studio"
-
-var enumValues_Tenant = []interface{}{
-	"faro",
-	"video-studio",
-	"variants",
-	"adhoc",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *Tenant) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_Tenant {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_Tenant, v)
-	}
-	*j = Tenant(v)
-	return nil
-}
 
 type TerminalLeaseState string
 
@@ -3499,35 +1165,6 @@ const TerminalLeaseStateRejected TerminalLeaseState = "rejected"
 const TerminalLeaseStateReleased TerminalLeaseState = "released"
 const TerminalLeaseStateRevoked TerminalLeaseState = "revoked"
 const TerminalLeaseStateTimedOut TerminalLeaseState = "timed_out"
-
-var enumValues_TerminalLeaseState = []interface{}{
-	"released",
-	"expired",
-	"cancelled",
-	"timed_out",
-	"rejected",
-	"revoked",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *TerminalLeaseState) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_TerminalLeaseState {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_TerminalLeaseState, v)
-	}
-	*j = TerminalLeaseState(v)
-	return nil
-}
 
 type ThrottlePayload struct {
 	// MemCurrentBytes corresponds to the JSON schema field "mem_current_bytes".
@@ -3546,54 +1183,9 @@ type ThrottlePayload struct {
 	MemOomKills int `json:"mem_oom_kills"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *ThrottlePayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["mem_current_bytes"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_current_bytes in ThrottlePayload: required")
-	}
-	if _, ok := raw["mem_high_events"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_high_events in ThrottlePayload: required")
-	}
-	if _, ok := raw["mem_high_mib"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_high_mib in ThrottlePayload: required")
-	}
-	if _, ok := raw["mem_max_events"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_max_events in ThrottlePayload: required")
-	}
-	if _, ok := raw["mem_oom_kills"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_oom_kills in ThrottlePayload: required")
-	}
-	type Plain ThrottlePayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.MemCurrentBytes {
-		return fmt.Errorf("field %s: must be >= %v", "mem_current_bytes", 0)
-	}
-	if 0 > plain.MemHighEvents {
-		return fmt.Errorf("field %s: must be >= %v", "mem_high_events", 0)
-	}
-	if 1 > plain.MemHighMiB {
-		return fmt.Errorf("field %s: must be >= %v", "mem_high_mib", 1)
-	}
-	if 0 > plain.MemMaxEvents {
-		return fmt.Errorf("field %s: must be >= %v", "mem_max_events", 0)
-	}
-	if 0 > plain.MemOomKills {
-		return fmt.Errorf("field %s: must be >= %v", "mem_oom_kills", 0)
-	}
-	*j = ThrottlePayload(plain)
-	return nil
-}
-
 // RFC 3339 UTC with milliseconds. Display and restart only; deadlines run on the
 // monotonic clock (ADR-0001 §2).
-type Timestamp time.Time
+type Timestamp string
 
 type TransitionPayload struct {
 	// Class corresponds to the JSON schema field "class".
@@ -3631,83 +1223,13 @@ type TransitionPayload struct {
 	WaitedMs *int `json:"waited_ms,omitzero"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *TransitionPayload) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["class"]; raw != nil && !ok {
-		return fmt.Errorf("field class in TransitionPayload: required")
-	}
-	if _, ok := raw["end_reason"]; raw != nil && !ok {
-		return fmt.Errorf("field end_reason in TransitionPayload: required")
-	}
-	if _, ok := raw["from_state"]; raw != nil && !ok {
-		return fmt.Errorf("field from_state in TransitionPayload: required")
-	}
-	if _, ok := raw["seq"]; raw != nil && !ok {
-		return fmt.Errorf("field seq in TransitionPayload: required")
-	}
-	if _, ok := raw["tenant"]; raw != nil && !ok {
-		return fmt.Errorf("field tenant in TransitionPayload: required")
-	}
-	if _, ok := raw["to_state"]; raw != nil && !ok {
-		return fmt.Errorf("field to_state in TransitionPayload: required")
-	}
-	type Plain TransitionPayload
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if plain.WaitedMs != nil && 0 > *plain.WaitedMs {
-		return fmt.Errorf("field %s: must be >= %v", "waited_ms", 0)
-	}
-	*j = TransitionPayload(plain)
-	return nil
-}
-
 // UUIDv7 identity in canonical lowercase 8-4-4-4-12 form. Identity only: nothing
 // orders by it.
 type UUID string
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *UUID) UnmarshalJSON(value []byte) error {
-	type Plain UUID
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) < 36 {
-		return fmt.Errorf("field %s length: must be >= %d", "", 36)
-	}
-	if utf8.RuneCountInString(string(plain)) > 36 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 36)
-	}
-	*j = UUID(plain)
-	return nil
-}
-
 // systemd unit name derived by the daemon (ADR-0001 §4). Clients pass it through;
 // they never parse it.
 type UnitName string
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *UnitName) UnmarshalJSON(value []byte) error {
-	type Plain UnitName
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain)) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "", 1)
-	}
-	if utf8.RuneCountInString(string(plain)) > 255 {
-		return fmt.Errorf("field %s length: must be <= %d", "", 255)
-	}
-	*j = UnitName(plain)
-	return nil
-}
 
 type UnleasedGPUHolder struct {
 	// Engine time grew since the previous scan.
@@ -3736,45 +1258,6 @@ type UnleasedGPUHolderEngineNs *int
 
 type UnleasedGPUHolderVramBytes *int
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *UnleasedGPUHolder) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["active"]; raw != nil && !ok {
-		return fmt.Errorf("field active in UnleasedGPUHolder: required")
-	}
-	if _, ok := raw["cgroup"]; raw != nil && !ok {
-		return fmt.Errorf("field cgroup in UnleasedGPUHolder: required")
-	}
-	if _, ok := raw["comm"]; raw != nil && !ok {
-		return fmt.Errorf("field comm in UnleasedGPUHolder: required")
-	}
-	if _, ok := raw["first_seen"]; raw != nil && !ok {
-		return fmt.Errorf("field first_seen in UnleasedGPUHolder: required")
-	}
-	if _, ok := raw["pid"]; raw != nil && !ok {
-		return fmt.Errorf("field pid in UnleasedGPUHolder: required")
-	}
-	type Plain UnleasedGPUHolder
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if utf8.RuneCountInString(string(plain.Cgroup)) > 1024 {
-		return fmt.Errorf("field %s length: must be <= %d", "cgroup", 1024)
-	}
-	if utf8.RuneCountInString(string(plain.Comm)) > 64 {
-		return fmt.Errorf("field %s length: must be <= %d", "comm", 64)
-	}
-	if 1 > plain.Pid {
-		return fmt.Errorf("field %s: must be >= %v", "pid", 1)
-	}
-	*j = UnleasedGPUHolder(plain)
-	return nil
-}
-
 type UnleasedSlice struct {
 	// FirstSeen corresponds to the JSON schema field "first_seen".
 	FirstSeen Timestamp `json:"first_seen"`
@@ -3784,30 +1267,6 @@ type UnleasedSlice struct {
 
 	// Unit corresponds to the JSON schema field "unit".
 	Unit UnitName `json:"unit"`
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *UnleasedSlice) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["first_seen"]; raw != nil && !ok {
-		return fmt.Errorf("field first_seen in UnleasedSlice: required")
-	}
-	if _, ok := raw["populated"]; raw != nil && !ok {
-		return fmt.Errorf("field populated in UnleasedSlice: required")
-	}
-	if _, ok := raw["unit"]; raw != nil && !ok {
-		return fmt.Errorf("field unit in UnleasedSlice: required")
-	}
-	type Plain UnleasedSlice
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = UnleasedSlice(plain)
-	return nil
 }
 
 // Read once from the lease slice when the lease ends (ADR-0001 §13; cgroup mode):
@@ -3872,51 +1331,6 @@ type UsageSummaryMemPeakBytes *int
 // memory.pressure some total.
 type UsageSummaryMemPressureSomeUsec *int
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *UsageSummary) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["cpu_pressure_some_usec"]; raw != nil && !ok {
-		return fmt.Errorf("field cpu_pressure_some_usec in UsageSummary: required")
-	}
-	if _, ok := raw["cpu_usec"]; raw != nil && !ok {
-		return fmt.Errorf("field cpu_usec in UsageSummary: required")
-	}
-	if _, ok := raw["measured"]; raw != nil && !ok {
-		return fmt.Errorf("field measured in UsageSummary: required")
-	}
-	if _, ok := raw["mem_high_events"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_high_events in UsageSummary: required")
-	}
-	if _, ok := raw["mem_max_events"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_max_events in UsageSummary: required")
-	}
-	if _, ok := raw["mem_oom_kills"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_oom_kills in UsageSummary: required")
-	}
-	if _, ok := raw["mem_peak_bytes"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_peak_bytes in UsageSummary: required")
-	}
-	if _, ok := raw["mem_pressure_some_usec"]; raw != nil && !ok {
-		return fmt.Errorf("field mem_pressure_some_usec in UsageSummary: required")
-	}
-	if _, ok := raw["wall_ms"]; raw != nil && !ok {
-		return fmt.Errorf("field wall_ms in UsageSummary: required")
-	}
-	type Plain UsageSummary
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 0 > plain.WallMs {
-		return fmt.Errorf("field %s: must be >= %v", "wall_ms", 0)
-	}
-	*j = UsageSummary(plain)
-	return nil
-}
-
 // Monotonic milliseconds of wait attributed to each primary wait reason
 // (lease_waits). Absent key = 0. The values sum to waited_ms; daemon downtime is
 // attributed to no reason.
@@ -3957,50 +1371,6 @@ type WaitMsByReason struct {
 	ReservedForEarlier *int `json:"reserved_for_earlier,omitzero"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *WaitMsByReason) UnmarshalJSON(value []byte) error {
-	type Plain WaitMsByReason
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if plain.ClassPaused != nil && 0 > *plain.ClassPaused {
-		return fmt.Errorf("field %s: must be >= %v", "class_paused", 0)
-	}
-	if plain.CPUCapacity != nil && 0 > *plain.CPUCapacity {
-		return fmt.Errorf("field %s: must be >= %v", "cpu_capacity", 0)
-	}
-	if plain.DaemonRecovering != nil && 0 > *plain.DaemonRecovering {
-		return fmt.Errorf("field %s: must be >= %v", "daemon_recovering", 0)
-	}
-	if plain.EnforcementUnavailable != nil && 0 > *plain.EnforcementUnavailable {
-		return fmt.Errorf("field %s: must be >= %v", "enforcement_unavailable", 0)
-	}
-	if plain.GPUHeld != nil && 0 > *plain.GPUHeld {
-		return fmt.Errorf("field %s: must be >= %v", "gpu_held", 0)
-	}
-	if plain.GPULockDelay != nil && 0 > *plain.GPULockDelay {
-		return fmt.Errorf("field %s: must be >= %v", "gpu_lock_delay", 0)
-	}
-	if plain.GrantPreparing != nil && 0 > *plain.GrantPreparing {
-		return fmt.Errorf("field %s: must be >= %v", "grant_preparing", 0)
-	}
-	if plain.InteractiveTenantLimit != nil && 0 > *plain.InteractiveTenantLimit {
-		return fmt.Errorf("field %s: must be >= %v", "interactive_tenant_limit", 0)
-	}
-	if plain.MemCapacity != nil && 0 > *plain.MemCapacity {
-		return fmt.Errorf("field %s: must be >= %v", "mem_capacity", 0)
-	}
-	if plain.MemLiveFloor != nil && 0 > *plain.MemLiveFloor {
-		return fmt.Errorf("field %s: must be >= %v", "mem_live_floor", 0)
-	}
-	if plain.ReservedForEarlier != nil && 0 > *plain.ReservedForEarlier {
-		return fmt.Errorf("field %s: must be >= %v", "reserved_for_earlier", 0)
-	}
-	*j = WaitMsByReason(plain)
-	return nil
-}
-
 type WaitReason string
 
 const WaitReasonCPUCapacity WaitReason = "cpu_capacity"
@@ -4014,40 +1384,6 @@ const WaitReasonInteractiveTenantLimit WaitReason = "interactive_tenant_limit"
 const WaitReasonMemCapacity WaitReason = "mem_capacity"
 const WaitReasonMemLiveFloor WaitReason = "mem_live_floor"
 const WaitReasonReservedForEarlier WaitReason = "reserved_for_earlier"
-
-var enumValues_WaitReason = []interface{}{
-	"daemon_recovering",
-	"enforcement_unavailable",
-	"class_paused",
-	"interactive_tenant_limit",
-	"reserved_for_earlier",
-	"gpu_held",
-	"gpu_lock_delay",
-	"cpu_capacity",
-	"mem_capacity",
-	"mem_live_floor",
-	"grant_preparing",
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *WaitReason) UnmarshalJSON(value []byte) error {
-	var v string
-	if err := json.Unmarshal(value, &v); err != nil {
-		return err
-	}
-	var ok bool
-	for _, expected := range enumValues_WaitReason {
-		if reflect.DeepEqual(v, expected) {
-			ok = true
-			break
-		}
-	}
-	if !ok {
-		return fmt.Errorf("invalid value (expected one of %#v): %#v", enumValues_WaitReason, v)
-	}
-	*j = WaitReason(v)
-	return nil
-}
 
 // Computed from live state after each scheduler pass. Every field is always
 // present (nullable where noted), so a client passes it through without
@@ -4102,78 +1438,3 @@ type WaitStatusReasonsElem struct {
 // Shortfall in the resource's unit (tokens, MiB, or 1 for the GPU); null when
 // resource is null.
 type WaitStatusReasonsElemShortBy *int
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *WaitStatusReasonsElem) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["blocked_by"]; raw != nil && !ok {
-		return fmt.Errorf("field blocked_by in WaitStatusReasonsElem: required")
-	}
-	if _, ok := raw["eta_at"]; raw != nil && !ok {
-		return fmt.Errorf("field eta_at in WaitStatusReasonsElem: required")
-	}
-	if _, ok := raw["reason"]; raw != nil && !ok {
-		return fmt.Errorf("field reason in WaitStatusReasonsElem: required")
-	}
-	if _, ok := raw["resource"]; raw != nil && !ok {
-		return fmt.Errorf("field resource in WaitStatusReasonsElem: required")
-	}
-	if _, ok := raw["short_by"]; raw != nil && !ok {
-		return fmt.Errorf("field short_by in WaitStatusReasonsElem: required")
-	}
-	type Plain WaitStatusReasonsElem
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	*j = WaitStatusReasonsElem(plain)
-	return nil
-}
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (j *WaitStatus) UnmarshalJSON(value []byte) error {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(value, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["class_position"]; raw != nil && !ok {
-		return fmt.Errorf("field class_position in WaitStatus: required")
-	}
-	if _, ok := raw["eligible_wait_ms"]; raw != nil && !ok {
-		return fmt.Errorf("field eligible_wait_ms in WaitStatus: required")
-	}
-	if _, ok := raw["position"]; raw != nil && !ok {
-		return fmt.Errorf("field position in WaitStatus: required")
-	}
-	if _, ok := raw["reasons"]; raw != nil && !ok {
-		return fmt.Errorf("field reasons in WaitStatus: required")
-	}
-	if _, ok := raw["wait_deadline_at"]; raw != nil && !ok {
-		return fmt.Errorf("field wait_deadline_at in WaitStatus: required")
-	}
-	if _, ok := raw["wait_ms_by_reason"]; raw != nil && !ok {
-		return fmt.Errorf("field wait_ms_by_reason in WaitStatus: required")
-	}
-	type Plain WaitStatus
-	var plain Plain
-	if err := json.Unmarshal(value, &plain); err != nil {
-		return err
-	}
-	if 1 > plain.ClassPosition {
-		return fmt.Errorf("field %s: must be >= %v", "class_position", 1)
-	}
-	if 0 > plain.EligibleWaitMs {
-		return fmt.Errorf("field %s: must be >= %v", "eligible_wait_ms", 0)
-	}
-	if 1 > plain.Position {
-		return fmt.Errorf("field %s: must be >= %v", "position", 1)
-	}
-	if plain.Reasons != nil && len(plain.Reasons) < 1 {
-		return fmt.Errorf("field %s length: must be >= %d", "reasons", 1)
-	}
-	*j = WaitStatus(plain)
-	return nil
-}

@@ -8,7 +8,7 @@
   "required": ["source", "switch_seq", "key", "value", "actor", "reason_code", "note", "at"],
   "properties": {
     "source": { "enum": ["row", "default"] },
-    "switch_seq": { "oneOf": [ { "$ref": "common.schema.json#/$defs/switch_seq" }, { "type": "null" } ] },
+    "switch_seq": { "oneOf": [ { "$ref": "common.schema.json#/$defs/switch_seq" }, { "type": "null" } ], "goJSONSchema": { "type": "*SwitchSeq", "nillable": true } },
     "key": { "$ref": "common.schema.json#/$defs/switch_key" },
     "value": { "type": "integer", "minimum": 0, "maximum": 256 },
     "actor": { "oneOf": [ { "$ref": "common.schema.json#/$defs/actor" }, { "type": "null" } ] },

@@ -2,21 +2,21 @@ SCHEMA_BASE := https://hostres.invalid/contracts/v1/
 CONTRACT_SCHEMAS := $(sort $(wildcard contracts/v1/*.schema.json))
 
 SCHEMA_ROOT_TYPES := \
-	--schema-root-type $(SCHEMA_BASE)error.schema.json=Error \
-	--schema-root-type $(SCHEMA_BASE)event.schema.json=Event \
+	--schema-root-type $(SCHEMA_BASE)error.schema.json=ErrorReply \
+	--schema-root-type $(SCHEMA_BASE)event.schema.json=EventRecord \
 	--schema-root-type $(SCHEMA_BASE)grant.schema.json=Grant \
 	--schema-root-type $(SCHEMA_BASE)health.schema.json=Health \
 	--schema-root-type $(SCHEMA_BASE)heartbeat-request.schema.json=HeartbeatRequest \
 	--schema-root-type $(SCHEMA_BASE)heartbeat-response.schema.json=HeartbeatResponse \
 	--schema-root-type $(SCHEMA_BASE)lease-request.schema.json=LeaseRequest \
-	--schema-root-type $(SCHEMA_BASE)lease.schema.json=Lease \
+	--schema-root-type $(SCHEMA_BASE)lease.schema.json=LeaseView \
 	--schema-root-type $(SCHEMA_BASE)metrics.schema.json=Metrics \
 	--schema-root-type $(SCHEMA_BASE)release-receipt.schema.json=ReleaseReceipt \
 	--schema-root-type $(SCHEMA_BASE)release-request.schema.json=ReleaseRequest \
 	--schema-root-type $(SCHEMA_BASE)revoke-request.schema.json=RevokeRequest \
 	--schema-root-type $(SCHEMA_BASE)session-close.schema.json=SessionClose \
 	--schema-root-type $(SCHEMA_BASE)session-open.schema.json=SessionOpen \
-	--schema-root-type $(SCHEMA_BASE)session.schema.json=Session \
+	--schema-root-type $(SCHEMA_BASE)session.schema.json=SessionView \
 	--schema-root-type $(SCHEMA_BASE)status.schema.json=Status \
 	--schema-root-type $(SCHEMA_BASE)switch-record.schema.json=SwitchRecord \
 	--schema-root-type $(SCHEMA_BASE)switch-set.schema.json=SwitchSet \
@@ -31,6 +31,7 @@ contracts:
 		-p contractv1 \
 		--tags json \
 		--disable-omitempty \
+		--only-models \
 		--capitalization ID \
 		--capitalization CPU \
 		--capitalization GPU \

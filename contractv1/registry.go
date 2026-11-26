@@ -1,38 +1,66 @@
+// Package contractv1 holds the generated hostres.v1 wire models and strict decoders.
+//
+// Decoders and DecodeWithLimit are the only supported wire entry points for decoding
+// hostres.v1 messages. The generated model types in types_gen.go carry no UnmarshalJSON
+// validation methods and must not be decoded directly from untrusted bytes with json.Unmarshal.
 package contractv1
 
-func strictDecoder[T any](validate func(map[string]any) error) func([]byte) (any, error) {
-	return func(data []byte) (any, error) {
-		obj, err := parseSingleJSONObject(data)
+import "fmt"
+
+type boundedDecoder func(data []byte, maxBytes int) (any, error)
+
+func makeBoundedDecoder[T any](schemaName string) boundedDecoder {
+	return func(data []byte, maxBytes int) (any, error) {
+		sch, ok := compiledSchemas[schemaName]
+		if !ok {
+			return nil, fmt.Errorf("unknown schema %q", schemaName)
+		}
+		v, err := decodeWithSchema[T](sch, data, maxBytes)
 		if err != nil {
 			return nil, err
 		}
-		if err := validate(obj); err != nil {
-			return nil, err
-		}
-		return decodeInto[T](data)
+		return v, nil
 	}
 }
 
-// Decoders maps each message schema file name of contracts/v1 to its strict decoder.
-var Decoders = map[string]func([]byte) (any, error){
-	"error.schema.json":              strictDecoder[Error](validateError),
-	"event.schema.json":              strictDecoder[Event](validateEvent),
-	"grant.schema.json":              strictDecoder[Grant](validateGrant),
-	"health.schema.json":             strictDecoder[Health](validateHealth),
-	"heartbeat-request.schema.json":  strictDecoder[HeartbeatRequest](validateHeartbeatRequest),
-	"heartbeat-response.schema.json": strictDecoder[HeartbeatResponse](validateHeartbeatResponse),
-	"lease-request.schema.json":      strictDecoder[LeaseRequest](validateLeaseRequest),
-	"lease.schema.json":              strictDecoder[Lease](validateLease),
-	"metrics.schema.json":            strictDecoder[Metrics](validateMetrics),
-	"release-receipt.schema.json":    strictDecoder[ReleaseReceipt](validateReleaseReceipt),
-	"release-request.schema.json":    strictDecoder[ReleaseRequest](validateReleaseRequest),
-	"revoke-request.schema.json":     strictDecoder[RevokeRequest](validateRevokeRequest),
-	"session-close.schema.json":      strictDecoder[SessionClose](validateSessionClose),
-	"session-open.schema.json":       strictDecoder[SessionOpen](validateSessionOpen),
-	"session.schema.json":            strictDecoder[Session](validateSession),
-	"status.schema.json":             strictDecoder[Status](validateStatus),
-	"switch-record.schema.json":      strictDecoder[SwitchRecord](validateSwitchRecord),
-	"switch-set.schema.json":         strictDecoder[SwitchSet](validateSwitchSet),
-	"usage-summary.schema.json":      strictDecoder[UsageSummary](validateUsageSummary),
-	"wait-status.schema.json":        strictDecoder[WaitStatus](validateWaitStatus),
+var boundedDecoders = map[string]boundedDecoder{
+	"error.schema.json":              makeBoundedDecoder[ErrorReply]("error.schema.json"),
+	"event.schema.json":              makeBoundedDecoder[EventRecord]("event.schema.json"),
+	"grant.schema.json":              makeBoundedDecoder[Grant]("grant.schema.json"),
+	"health.schema.json":             makeBoundedDecoder[Health]("health.schema.json"),
+	"heartbeat-request.schema.json":  makeBoundedDecoder[HeartbeatRequest]("heartbeat-request.schema.json"),
+	"heartbeat-response.schema.json": makeBoundedDecoder[HeartbeatResponse]("heartbeat-response.schema.json"),
+	"lease-request.schema.json":      makeBoundedDecoder[LeaseRequest]("lease-request.schema.json"),
+	"lease.schema.json":              makeBoundedDecoder[LeaseView]("lease.schema.json"),
+	"metrics.schema.json":            makeBoundedDecoder[Metrics]("metrics.schema.json"),
+	"release-receipt.schema.json":    makeBoundedDecoder[ReleaseReceipt]("release-receipt.schema.json"),
+	"release-request.schema.json":    makeBoundedDecoder[ReleaseRequest]("release-request.schema.json"),
+	"revoke-request.schema.json":     makeBoundedDecoder[RevokeRequest]("revoke-request.schema.json"),
+	"session-close.schema.json":      makeBoundedDecoder[SessionClose]("session-close.schema.json"),
+	"session-open.schema.json":       makeBoundedDecoder[SessionOpen]("session-open.schema.json"),
+	"session.schema.json":            makeBoundedDecoder[SessionView]("session.schema.json"),
+	"status.schema.json":             makeBoundedDecoder[Status]("status.schema.json"),
+	"switch-record.schema.json":      makeBoundedDecoder[SwitchRecord]("switch-record.schema.json"),
+	"switch-set.schema.json":         makeBoundedDecoder[SwitchSet]("switch-set.schema.json"),
+	"usage-summary.schema.json":      makeBoundedDecoder[UsageSummary]("usage-summary.schema.json"),
+	"wait-status.schema.json":        makeBoundedDecoder[WaitStatus]("wait-status.schema.json"),
 }
+
+// DecodeWithLimit strictly validates and decodes a hostres.v1 message against schema,
+// rejecting inputs larger than maxBytes before parsing (<= 0 uses DefaultMaxMessageBytes).
+func DecodeWithLimit(schema string, data []byte, maxBytes int) (any, error) {
+	if dec, ok := boundedDecoders[schema]; ok {
+		return dec(data, maxBytes)
+	}
+	return nil, fmt.Errorf("unknown schema %q", schema)
+}
+
+// Decoders maps each message schema file name of contracts/v1 to its strict wire decoder
+// using DefaultMaxMessageBytes; handlers needing a tighter budget call DecodeWithLimit.
+var Decoders = func() map[string]func([]byte) (any, error) {
+	out := make(map[string]func([]byte) (any, error), len(boundedDecoders))
+	for name, dec := range boundedDecoders {
+		out[name] = func(data []byte) (any, error) { return dec(data, DefaultMaxMessageBytes) }
+	}
+	return out
+}()
