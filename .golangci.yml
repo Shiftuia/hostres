@@ -1,0 +1,22 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - exhaustive
+    - govet
+    - staticcheck
+  settings:
+    depguard:
+      rules:
+        no-regexp:
+          list-mode: lax
+          deny:
+            - pkg: regexp
+              desc: "NFR-17: regular expressions are forbidden in this module"
+    exhaustive:
+      default-signifies-exhaustive: true
+  exclusions:
+    generated: disable
