@@ -34,3 +34,5 @@ Go may not be installed when you start. If `go` is missing, write the tests anyw
 - **AC-1:** `acceptance/step1/` exists with the tests and the README. Each test cites its spec item.
 - **AC-2:** together the tests cover every schema in `contracts/v1`. List the schema → test mapping in the README.
 - **AC-3:** committed and pushed. No file outside `acceptance/` changed, apart from a one-line pointer in `plan/`.
+
+Result: [`acceptance/step1/README.md`](../acceptance/step1/README.md) (interface, test and schema maps) and [`acceptance/step1/REPORT.md`](../acceptance/step1/REPORT.md).

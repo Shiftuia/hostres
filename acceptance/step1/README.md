@@ -1,0 +1,123 @@
+# Acceptance tests: Ф2 step 1 (Go module + contract types)
+
+These tests define "done" for ADR-0001 §16 row 1: the Go module, the `contractv1` types generated from `contracts/v1`, and the contract test of §15. They were written from the contracts and the spec before any implementation exists (brief `plan/f2-01a-acceptance.md`). **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+
+## Run
+```
+go test ./acceptance/...          # everything, including the regeneration check
+go test -short ./acceptance/...   # skips TestGeneratedCodeIsCurrent (it runs make contracts in a copy)
+make check                        # scripts/check.sh: generate+diff, vet, lint, go test ./..., check-contracts.py
+```
+The tests read `contracts/v1/*.schema.json`, `contracts/examples/**` (the brief says `contracts/v1/examples/**`; the files live in `contracts/examples/<schema>/`), `db/migrations/0001_init.sql` and the tooling files, all through paths relative to this directory. They use no network and no regex.
+
+## What the implementation must provide
+
+### Module and package
+- `go.mod`: `module github.com/Shiftuia/hostres`, `go 1.27` (or `1.27.x`).
+- Package `github.com/Shiftuia/hostres/contractv1` holds the generated types, committed, with at least one file carrying the standard `// Code generated ... DO NOT EDIT.` line before `package`.
+
+### The registry (hand-written, for example `contractv1/registry.go`)
+Generated type names are not predictable, so the tests go through one map and never name a generated type:
+```go
+package contractv1
+
+// Decoders maps each message schema file name of contracts/v1 to its strict decoder.
+var Decoders = map[string]func([]byte) (any, error){
+	"lease.schema.json": /* ... */,
+	// ...
+}
+```
+- **Keys:** exactly the file names of `contracts/v1/*.schema.json` except `common.schema.json`, which holds `$defs` only and is not a message. That is 20 keys today; adding a schema means adding a key.
+- **Value returned on success:** a non-nil value, or pointer to a value, of a **named type declared in package `contractv1`**. Each schema has its own type, so two schemas never decode into the same type.
+- **Strict decoding.** The decoder returns an error for any input the schema rejects. That includes:
+  - every `invalid-*.json` example: **no invalid example is exempt**, because ADR-0001 §15 names none that only a schema validator catches;
+  - an unknown member in any object, at any depth: every object in `contracts/v1` is closed, event payloads included once `kind` selects their shape;
+  - a member name in another case (`CLASS`, `hostres_lease`). Note that `encoding/json` v1 matches names case-insensitively;
+  - an enum value outside the enum, and a wrong JSON type (a string for an integer, `1.5` for an integer, `1` for a boolean);
+  - `format` violations: `uuid` (8-4-4-4-12 hex groups), `date-time` (RFC 3339 with an offset), `hostname`, `uri`. These formats are checked without regex (NFR-17);
+  - violations of `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `uniqueItems` and `const`;
+  - violations of the conditional rules (`if`/`then`/`else`, `not`, `dependentRequired`, `oneOf` with null);
+  - input that is not exactly one JSON object: empty input, `null`, an array, a scalar, truncated JSON, or a second value or other bytes after the object. Surrounding whitespace is allowed.
+
+  Whether these rules live in generated code, in hand-written checks, or in a Go JSON Schema validator that the decoder calls is the implementation's choice; record it in its ADR. Whatever does the checking must not import `regexp` from a package of this module.
+- **Round trip.** `json.Marshal(v)` of the returned value is JSON that is *semantically equal* to the input, and the same decoder accepts it again. Semantic equality, as implemented by `jsonDiff` in `helpers_test.go`:
+  - member order, whitespace and number spelling do not matter;
+  - a member absent on one side equals `null` on the other side, and at the top level it also equals the schema's `default` for that property (only `session-open` has defaults: `ttl_s` 60 and `bind_peer` false);
+  - everything else must match: `0`, `false`, `""` and `[]` are not "absent". So `wait_timeout_s: 0` (try once) must survive, and a required `blocked_by: []` must not be dropped.
+
+### Typed enums (so `exhaustive` can check switches)
+For every string enum that a message can carry outside conditional rules, `contractv1` declares a named type whose string constants (`const X T = "v"` or `const X = T("v")`) are **exactly** the enum's values. The type name can be anything. There are 24 such enums today: actor, class, end_reason, error_code, gpu, lease_state, mode, outcome, reason_code, resource, session_end_reason, session_state, severity, switch_key, tenant and wait_reason (all from `common.schema.json`); event `kind`; health `status`, `checks[].check` and `checks[].result`; release-receipt `state` and `end_reason`; status `capacity.gpu.scan.scan_scope`; and switch-record `source`. The enums inside event payloads (`cause`, `reset_cause`, `operation`) are reached only through the `allOf` rules on `kind`, so they need not be typed. The decoders still reject unknown values there (`TestUnknownEnumValuesRejected` covers `payload/cause`).
+
+### Tooling
+- `Makefile` targets `contracts` (generate `contractv1`) and `check` (run `scripts/check.sh`).
+- The generator is pinned: either a `tool` directive in `go.mod`, or `go run <module>@v<version>` in the Makefile.
+- `make contracts` must work in a copy of the work tree that has **no `.git`**, and offline once the module cache holds the pinned generator. It must reproduce `contractv1/` byte for byte: no file changed, added or removed, hand-written files included.
+- `scripts/check.sh` is executable and stops on the first failure: `set -e` in any form (`set -euo pipefail`, `set -o errexit`) or `-e` on the `#!` line. Outside comments it runs, in this order: `make … contracts`, then `git diff --exit-code … contractv1…`, `go vet ./...`, `golangci-lint run`, `go test ./...`, and `…check-contracts.py`. Flags may sit between the words.
+- `.golangci.yml` (or `.yaml`) enables `forbidigo` or `depguard` with `regexp` forbidden, and `exhaustive`, and does not set `tests: false`.
+
+## Tests and the spec item each pins (AC-1)
+| test | file | spec |
+|---|---|---|
+| `TestRegistryCoversEveryMessageSchema` | contract_test.go | brief item 3; ADR-0001 §15; NFR-3 |
+| `TestEverySchemaHasExamples` | contract_test.go | contracts/README.md layout; §15; NFR-3 |
+| `TestValidExamplesDecodeAndRoundTrip` | contract_test.go | brief item 3; §15; NFR-3; NFR-11 |
+| `TestInvalidExamplesRejected` | contract_test.go | brief item 3; §15 (no exemptions); NFR-11 |
+| `TestUnknownMembersRejectedAtEveryDepth` | strict_test.go | brief item 3 (unknown fields disallowed); NFR-11 |
+| `TestMemberNamesAreCaseSensitive` | strict_test.go | NFR-11 |
+| `TestUnknownEnumValuesRejected` | strict_test.go | NFR-11 (unknown enum values rejected) |
+| `TestFormatAndBoundViolationsRejected` | strict_test.go | brief item 3 (hand-written checks); contracts/README.md; NFR-11; NFR-17 |
+| `TestInputMustBeOneJSONObject` | strict_test.go | NFR-11 |
+| `TestSchemasUseNoRegexKeyword` | schema_rules_test.go | NFR-17; §15 |
+| `TestSchemaFormatsAreKnown` | schema_rules_test.go | contracts/README.md (formats by structure); NFR-17 |
+| `TestSchemaIDsAndRefs` | schema_rules_test.go | contracts/README.md layout; §15 |
+| `TestEventSeveritiesMatchADR` | schema_rules_test.go | ADR-0001 §14; FR-86 |
+| `TestMetricsAlertsAreWarningAndAlertKinds` | schema_rules_test.go | NFR-18; §15; FR-90 |
+| `TestSchemaEnumsEqualDDLChecks` | schema_rules_test.go | NFR-18; §15 |
+| `TestDDLSeverityMatchesEventSchema` | schema_rules_test.go | NFR-18; §14 |
+| `TestDDLUsesNoPatternMatching` | schema_rules_test.go | NFR-17 |
+| `TestNoGoFileImportsRegexp` | source_test.go | NFR-17; brief (anti-regex check as a test) |
+| `TestSchemaEnumsAreTypedConstants` | source_test.go | brief item 4 (`exhaustive` on enums); NFR-11 |
+| `TestGoModule` | tooling_test.go | brief item 1; §16 row 1 |
+| `TestMakeTargets` | tooling_test.go | brief items 2 and 4 |
+| `TestCheckScriptRunsStepsInOrder` | tooling_test.go | brief item 4 |
+| `TestLintConfig` | tooling_test.go | brief item 4; NFR-17 |
+| `TestGeneratorIsPinned` | tooling_test.go | brief item 2 |
+| `TestContractPackageHasGeneratedCode` | tooling_test.go | brief item 2 |
+| `TestGeneratedCodeIsCurrent` | tooling_test.go | brief item 2 (generated-code-is-current check) |
+
+The schema tests (`schema_rules_test.go`) read only repository files. They already pass on the design-phase tree, and they replace `scripts/check-contracts.py` and the enum comparison of `scripts/check-migration.py` (§15).
+
+`TestNoGoFileImportsRegexp` walks the module the way the go command does: it skips `.`- and `_`-prefixed directories, `testdata`, `vendor` and nested modules. Test files are included. It is a test, so no lint config can switch it off.
+
+## Schema → test mapping (AC-2)
+Every message schema goes through the registry (`TestRegistryCoversEveryMessageSchema`). Its valid examples go through `TestValidExamplesDecodeAndRoundTrip`, `TestUnknownMembersRejectedAtEveryDepth`, `TestMemberNamesAreCaseSensitive` and `TestInputMustBeOneJSONObject`. Its invalid examples go through `TestInvalidExamplesRejected`. In the table, "enum" and "bound" give the number of rows of `TestUnknownEnumValuesRejected` and `TestFormatAndBoundViolationsRejected` that target the schema directly. Nested schemas are also exercised through the records that embed them.
+
+| schema | valid | invalid | enum | bound | other tests |
+|---|---|---|---|---|---|
+| `common.schema.json` | (through every message) | | (all its enums, through messages) | uuid, date-time, hostname, uri, secret, label, note, request_id, seq | `TestSchemaEnumsEqualDDLChecks`, `TestSchemaEnumsAreTypedConstants`, `TestSchemasUseNoRegexKeyword`, `TestSchemaFormatsAreKnown`, `TestSchemaIDsAndRefs` |
+| `error.schema.json` | 5 | 2 | 4 | 1 | |
+| `event.schema.json` | 7 | 9 | 15 | 4 | `TestEventSeveritiesMatchADR`, `TestMetricsAlertsAreWarningAndAlertKinds`, `TestSchemaEnumsEqualDDLChecks` (kind), `TestDDLSeverityMatchesEventSchema` |
+| `grant.schema.json` | 2 | 2 | 2 | 2 | also inside `lease` and `status` |
+| `health.schema.json` | 2 | 2 | 4 | 4 | |
+| `heartbeat-request.schema.json` | 1 | 0 | – | – | unknown members, case, framing |
+| `heartbeat-response.schema.json` | 1 | 0 | 2 | 2 | |
+| `lease-request.schema.json` | 4 | 5 | 2 | 9 | also inside `lease` |
+| `lease.schema.json` | 12 | 9 | 11 | 16 | also inside `status` |
+| `metrics.schema.json` | 1 | 2 | 1 | 1 | `TestMetricsAlertsAreWarningAndAlertKinds` |
+| `release-receipt.schema.json` | 5 | 2 | 3 | 1 | |
+| `release-request.schema.json` | 1 | 1 | 1 | 1 | |
+| `revoke-request.schema.json` | 1 | 0 | 2 | 1 | |
+| `session-close.schema.json` | 1 | 0 | 1 | 1 | |
+| `session-open.schema.json` | 3 | 3 | 1 | 5 | top-level defaults in the round trip |
+| `session.schema.json` | 2 | 2 | 3 | 1 | |
+| `status.schema.json` | 1 | 0 | 15 | 2 | |
+| `switch-record.schema.json` | 2 | 2 | 4 | 1 | also inside `status` and the `switch_changed` event |
+| `switch-set.schema.json` | 2 | 4 | 3 | 5 | |
+| `usage-summary.schema.json` | 2 | 1 | – | 2 | also inside `lease`, `release-receipt` and events |
+| `wait-status.schema.json` | 3 | 1 | 2 | 3 | also inside `lease`, `status` and the `lease_wait_changed` event |
+
+Every mutation row was checked against the schemas, using draft 2020-12 with the structural format checks of `scripts/check-contracts.py`, before it was committed. So no row asks for more than the contract says.
+
+## Not covered here (later steps)
+- The cross-field invariants of `grant` (for example env `HOSTRES_SLICE` = `slice`, and the thread variables = `threads`). The schema leaves them to Go tests of the daemon's grant code (step 3 and step 4).
+- A lenient client-side decode. `wait-status` and `event` let a *client* keep unknown reasons or kinds from a later minor version. The `contractv1.Decoders` here are strict, and the Go client package (step 3) decides its own tolerance.
