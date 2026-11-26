@@ -7,7 +7,7 @@ contracts/examples/<schema>/ validates, that every invalid-*.json example is rej
 metrics.alerts has exactly the warning and alert event kinds (NFR-18).
 With -v it prints the first error of each invalid example, so the intended rule can be read off.
 
-No regular expressions: the formats used by the contracts (date-time, uuid, hostname, uri)
+No regular expressions: the formats used by the contracts (date-time, uuid, uuidv7, hostname, uri)
 are checked here by structure, with the standard library only.
 
 Usage: python3 -I scripts/check-contracts.py [-v] [repo_root]
@@ -20,7 +20,7 @@ import string
 import sys
 import urllib.parse
 
-from jsonschema import Draft202012Validator, FormatChecker, ValidationError, validators
+from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
@@ -123,17 +123,6 @@ FORMATS.checks("hostname")(is_hostname)
 FORMATS.checks("uri")(is_uri)
 KNOWN_FORMATS = {"date-time", "uuid", "uuidv7", "hostname", "uri"}
 
-
-def _validate_x_format(validator, x_format, instance, schema):
-    if isinstance(x_format, str) and validator.format_checker is not None:
-        try:
-            validator.format_checker.check(instance, x_format)
-        except Exception as exc:
-            yield ValidationError(f"{instance!r} is not a {x_format!r}: {exc}")
-
-
-ContractValidator = validators.extend(Draft202012Validator, {"x-format": _validate_x_format})
-
 args = [a for a in sys.argv[1:] if a != "-v"]
 verbose = "-v" in sys.argv[1:]
 root = pathlib.Path(args[0] if args else ".").resolve()
@@ -167,7 +156,7 @@ for path in sorted(schema_dir.glob("*.schema.json")):
     for where, key, value in walk(schema, "#"):
         if key in ("pattern", "patternProperties") and not where.endswith("/properties"):
             failures.append(f"{path.name}: forbidden keyword {key} at {where}")
-        if key in ("format", "x-format") and isinstance(value, str) and value not in KNOWN_FORMATS:
+        if key == "format" and isinstance(value, str) and value not in KNOWN_FORMATS:
             failures.append(f"{path.name}: format {value} at {where} has no checker")
     schemas[path.name] = schema
 
@@ -190,7 +179,7 @@ for sub in sorted(p for p in example_dir.iterdir() if p.is_dir()):
     if name not in schemas:
         failures.append(f"examples/{sub.name}: no schema {name}")
         continue
-    validator = ContractValidator(schemas[name], registry=registry, format_checker=FORMATS)
+    validator = Draft202012Validator(schemas[name], registry=registry, format_checker=FORMATS)
     for ex in sorted(sub.glob("*.json")):
         errors = sorted(validator.iter_errors(json.loads(ex.read_text())), key=lambda e: e.json_path)
         expect_invalid = ex.name.startswith("invalid-")

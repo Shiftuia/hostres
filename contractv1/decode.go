@@ -59,7 +59,6 @@ func compileEmbeddedSchemas(overrides map[string][]byte) (map[string]*jsonschema
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
-		promoteXFormat(doc)
 		if err := c.AddResource(schemaBaseURL+e.Name(), doc); err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
@@ -78,24 +77,6 @@ func compileEmbeddedSchemas(overrides map[string][]byte) (map[string]*jsonschema
 		out[name] = sch
 	}
 	return out, nil
-}
-
-// promoteXFormat promotes project-specific "x-format" annotations (such as "uuidv7")
-// into active "format" assertions in the in-memory schema copy passed to jsonschema/v6.
-func promoteXFormat(node any) {
-	switch n := node.(type) {
-	case map[string]any:
-		if xf, ok := n["x-format"].(string); ok {
-			n["format"] = xf
-		}
-		for _, v := range n {
-			promoteXFormat(v)
-		}
-	case []any:
-		for _, v := range n {
-			promoteXFormat(v)
-		}
-	}
 }
 
 // parseStrictObject parses one JSON object in a single pass with UseNumber(), enforcing
