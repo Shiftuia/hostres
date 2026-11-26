@@ -667,7 +667,7 @@ func validateError(obj map[string]any) error {
 }
 
 var (
-	grantKeys = keySet("mode", "slice", "cpu_weight", "mem_high_mib", "mem_max_mib", "threads", "env")
+	grantKeys    = keySet("mode", "slice", "cpu_weight", "mem_high_mib", "mem_max_mib", "threads", "env")
 	grantEnvKeys = keySet(
 		"HOSTRES_LEASE", "HOSTRES_SLICE", "HOSTRES_CPU", "HOSTRES_MEM_MIB", "HOSTRES_GPU", "HOSTRES_ENDPOINT",
 		"OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_MAX_THREADS",
