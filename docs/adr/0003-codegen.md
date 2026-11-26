@@ -1,22 +1,18 @@
-# ADR-0003: Contract Code Generation and Strict Validation
+# ADR-0003: Contract Code Generation and Schema-Driven Validation
 
 Status: accepted. Date: 2026-11-27.
 
 ## Context
-`contracts/v1/*.schema.json` (JSON Schema draft 2020-12) defines 20 wire messages plus shared `$defs` in `common.schema.json`. Package `contractv1` needs deterministic Go structs and typed string enum constants (for `exhaustive`), strict decoding (NFR-11), zero runtime `regexp` imports (NFR-17), and offline regeneration via `make contracts`.
+`contracts/v1/*.schema.json` (JSON Schema draft 2020-12) defines 20 wire messages plus shared `$defs` in `common.schema.json`. Package `contractv1` needs deterministic Go structs and typed string enum constants (for `exhaustive`), strict decoding with zero schema drift (NFR-11), zero `regexp` imports in module packages (NFR-17), and offline regeneration via `make contracts`.
 
 ## Decision
-1. **Generator:** `github.com/atombender/go-jsonschema` pinned at `v0.24.1` via Go's `tool` directive in `go.mod` (`go tool go-jsonschema`). It resolves cross-file `$ref`s across `contracts/v1/`, emits typed string constants for every schema enum, generates zero `regexp` imports, and runs deterministically offline from the Go module cache.
-2. **Flags:** `--tags json --disable-omitempty` (using Go's `omitzero` so non-nil zero values like `wait_timeout_s: 0` and empty slices survive round-trips), `--capitalization` for acronyms, and `--schema-root-type` to map each message schema to a clean root type name (`Lease`, `Grant`, `Event`, etc.) in `contractv1/types_gen.go`.
-3. **Hand-written layer (stdlib only, no `regexp`):**
-   - `contractv1/timestamp.go`: `MarshalJSON`/`UnmarshalJSON` for the generated `Timestamp` type (millisecond RFC 3339).
-   - `contractv1/formats.go`: structural checks for `uuid`, `date-time`, `hostname`, and `uri` using `time.Parse`, `net/url.Parse`, and byte loops.
-   - `contractv1/strict.go` & `contractv1/registry.go`: strict single-object framing, case-sensitive closed-object key checks at every depth, exact integer/range/length/`const`/`uniqueItems` checks, conditional schema rules (`if`/`then`/`else`, `not`, `dependentRequired`, `oneOf` with null, event payload dispatch by `kind`), and `Decoders`.
+1. **Model codegen:** `github.com/atombender/go-jsonschema` pinned at `v0.24.1` via Go's `tool` directive in `go.mod`. Flags: `--tags json --disable-omitempty --only-models`, `--capitalization` for acronyms, and `--schema-root-type` mapping the 20 message schemas (`ErrorReply`, `EventRecord`, `LeaseView`, `SessionView`, etc.) with zero generator warnings (`scripts/check.sh` fails on any output). `--only-models` omits generated `UnmarshalJSON` methods so `Decoders` / `DecodeWithLimit` are the sole wire entry point.
+2. **Schema-driven validation:** replace the hand-written `strict.go` schema re-implementation (~2170 lines) with `github.com/santhosh-tekuri/jsonschema/v6` pinned at `v6.0.3`, compiled once at package `init()` from the embedded `contracts/v1/*.schema.json` (`contracts.V1` via `embed.FS`). Formats are asserted with byte-loop checkers (no `regexp` in module code) for `uuid`, `uuidv7`, RFC 3339 `date-time` (with offset range checks), `hostname`, and RFC 3986 `uri`.
+3. **Single representation and bounds:** `parseStrictObject` enforces a byte budget (`DefaultMaxMessageBytes` = 1 MiB, lowerable via `DecodeWithLimit`) before parsing, decodes once with `UseNumber()`, rejects duplicate keys, bounds numeric exponents, and validates RFC 8259 trailing bytes on the original slice. After schema validation, `populateValue` builds the typed struct directly from the validated tree, preserving exact `int64`/`json.Number` values and verbatim `Timestamp` strings (`FormatTimestamp` formats daemon-created timestamps in canonical UTC milliseconds).
 
 ## Alternatives considered
-- **Runtime Go JSON Schema validator library:** adds third-party runtime dependencies and risk of transitive regex or draft-2020-12 format drift; hand-written stdlib validation keeps `contractv1` dependency-free at runtime.
-- **`go run pkg@version` in Makefile:** queries `GOPROXY` for deprecation metadata and fails when `GOPROXY=off`; the `go.mod` `tool` directive pins checksums in `go.sum` and works offline.
+- **Hand-written validator (`strict.go`):** drifted silently from conditional schema rules (review R-4), saw a different representation than typed unmarshaling (R-1, R-2, R-5), and took >2100 lines to maintain.
 
 ## Consequences
-- Zero external runtime dependencies in `contractv1`; `go.mod` only holds the pinned `tool` dependency.
-- Adding or changing a schema rule in `contracts/v1/` requires regenerating `contractv1/types_gen.go` (`make contracts`) and updating `contractv1/strict.go`/`registry.go`; `scripts/check.sh` enforces drift checks on every commit.
+- Schema edits in `contracts/v1/` take effect immediately in the compiled validator; `contractv1/mutation_test.go` verifies drift freedom.
+- `contractv1` carries one pinned runtime dependency (`santhosh-tekuri/jsonschema/v6`); module code still imports zero `regexp`.
