@@ -1,0 +1,19 @@
+{
+  "mode": "slots",
+  "slice": null,
+  "cpu_weight": null,
+  "mem_high_mib": null,
+  "mem_max_mib": null,
+  "threads": 2,
+  "env": {
+    "HOSTRES_LEASE": "0193a6f2-5555-7aaa-8bbb-ccccdddd0005",
+    "HOSTRES_CPU": "2",
+    "HOSTRES_MEM_MIB": "0",
+    "HOSTRES_GPU": "none",
+    "HOSTRES_ENDPOINT": "unix://[::1/x",
+    "OMP_NUM_THREADS": "2",
+    "OPENBLAS_NUM_THREADS": "2",
+    "MKL_NUM_THREADS": "2",
+    "NUMEXPR_MAX_THREADS": "2"
+  }
+}

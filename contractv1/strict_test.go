@@ -3,6 +3,7 @@ package contractv1_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func loadFixture(t *testing.T, rel string) []byte {
@@ -154,4 +156,236 @@ func TestRegressions(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("R2-1 session-open defaults applied", func(t *testing.T) {
+		v, err := contractv1.Decode("session-open.schema.json", []byte(`{"tenant":"adhoc","holder":"x"}`))
+		if err != nil {
+			t.Fatalf("decode session-open without defaults: %v", err)
+		}
+		so := v.(*contractv1.SessionOpen)
+		if so.TTLS != 60 || so.BindPeer {
+			t.Fatalf("got TTLS=%d BindPeer=%v, want 60 / false", so.TTLS, so.BindPeer)
+		}
+		out, err := json.Marshal(so)
+		if err != nil || !bytes.Contains(out, []byte(`"ttl_s":60`)) {
+			t.Fatalf("re-marshaled session-open lost ttl_s=60: err=%v out=%s", err, out)
+		}
+	})
+
+	t.Run("R2-3 error messages bounded to <= 64 bytes per echoed value", func(t *testing.T) {
+		bigStr := strings.Repeat("a", 900_000)
+		bigKey := strings.Repeat("k", 400_000)
+		bigNum := strings.Repeat("9", 800_000)
+		health := loadFixture(t, "health/ok.json")
+		cases := []struct {
+			name      string
+			schema    string
+			body      []byte
+			isSchema  bool
+			echoProbe string
+		}{
+			{"900KB host_id", "health.schema.json", bytes.Replace(health, []byte(`"homeserver"`), []byte(`"`+bigStr+`"`), 1), true, strings.Repeat("a", 65)},
+			{"900KB instance_id", "health.schema.json", bytes.Replace(health, []byte(`"0193a5c0-0000-7000-8000-000000000003"`), []byte(`"`+bigStr+`"`), 1), true, strings.Repeat("a", 65)},
+			{"900KB started_at", "health.schema.json", bytes.Replace(health, []byte(`"2026-11-26T08:00:00.000Z"`), []byte(`"`+bigStr+`"`), 1), true, strings.Repeat("a", 65)},
+			{"900KB unknown key", "heartbeat-request.schema.json", []byte(`{"` + bigStr + `":1}`), true, strings.Repeat("a", 65)},
+			{"400KB duplicate key", "heartbeat-request.schema.json", []byte(`{"` + bigKey + `":1,"` + bigKey + `":2}`), false, strings.Repeat("k", 65)},
+			{"800KB number e9999", "session-open.schema.json", []byte(`{"tenant":"adhoc","holder":"x","ttl_s":` + bigNum + `e9999}`), false, strings.Repeat("9", 65)},
+			{"800KB number literal", "session-open.schema.json", []byte(`{"tenant":"adhoc","holder":"x","ttl_s":` + bigNum + `}`), false, strings.Repeat("9", 65)},
+		}
+		for _, tc := range cases {
+			_, err := contractv1.Decode(tc.schema, tc.body)
+			if err == nil {
+				t.Errorf("%s: expected error, got nil", tc.name)
+				continue
+			}
+			msg := err.Error()
+			if len(msg) > 256 {
+				t.Errorf("%s: error too long (%d bytes): %s", tc.name, len(msg), msg[:120])
+			}
+			if strings.Contains(msg, tc.echoProbe) {
+				t.Errorf("%s: error echoed >64 bytes of input: %s", tc.name, msg)
+			}
+			if tc.isSchema {
+				var ve *jsonschema.ValidationError
+				if !errors.As(err, &ve) {
+					t.Errorf("%s: errors.As(*jsonschema.ValidationError) failed for %v", tc.name, err)
+				}
+			}
+		}
+		if _, err := contractv1.Timestamp(bigStr).Time(); err == nil || len(err.Error()) > 128 {
+			t.Errorf("Timestamp.Time error not bounded: %v", err)
+		}
+	})
+
+	t.Run("R2-4 invalid UTF-8 and lone surrogates rejected", func(t *testing.T) {
+		for _, bad := range [][]byte{
+			[]byte("{\"tenant\":\"adhoc\",\"holder\":\"\xff\xfe\"}"),
+			[]byte("{\"tenant\":\"adhoc\",\"holder\":\"\xff\"}"),
+			[]byte(`{"tenant":"adhoc","holder":"\ud800"}`),
+			[]byte(`{"tenant":"adhoc","holder":"\udc00"}`),
+			[]byte(`{"tenant":"adhoc","holder":"\ud800\ud800"}`),
+			[]byte(`{"tenant":"adhoc","holder":"\ud800\u0041"}`),
+			[]byte(`{"\ud800":1}`),
+		} {
+			if _, err := contractv1.Decode("session-open.schema.json", bad); err == nil {
+				t.Errorf("accepted invalid UTF-8/surrogate input %q", bad)
+			}
+		}
+		for _, good := range []struct {
+			body, wantHolder string
+		}{
+			{`{"tenant":"adhoc","holder":"\ud83d\ude00"}`, "\U0001f600"},
+			{`{"tenant":"adhoc","holder":"\\ud800"}`, `\ud800`},
+			{`{"tenant":"adhoc","holder":"\ufffd"}`, "\ufffd"},
+		} {
+			v, err := contractv1.Decode("session-open.schema.json", []byte(good.body))
+			if err != nil {
+				t.Errorf("rejected valid UTF-8 input %s: %v", good.body, err)
+				continue
+			}
+			if got := string(v.(*contractv1.SessionOpen).Holder); got != good.wantHolder {
+				t.Errorf("holder = %q, want %q", got, good.wantHolder)
+			}
+		}
+	})
+
+	t.Run("R2-5 unbounded integer overflow rejected by schema", func(t *testing.T) {
+		usage := loadFixture(t, "usage-summary/render.json")
+		over := bytes.Replace(usage, []byte(`"cpu_usec": 5821000000`), []byte(`"cpu_usec": 9223372036854775808`), 1)
+		if bytes.Equal(usage, over) {
+			t.Fatal("cpu_usec replace did not match")
+		}
+		_, err := contractv1.Decode("usage-summary.schema.json", over)
+		if err == nil {
+			t.Fatal("accepted usage-summary cpu_usec = 2^63")
+		}
+		var ve *jsonschema.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("expected schema ValidationError for cpu_usec=2^63, got %T: %v", err, err)
+		}
+		status := loadFixture(t, "status/variants-waits-for-render.json")
+		under := bytes.Replace(status, []byte(`"free_tokens": 4`), []byte(`"free_tokens": -9223372036854775809`), 1)
+		if bytes.Equal(status, under) {
+			t.Fatal("free_tokens replace did not match")
+		}
+		if _, err := contractv1.Decode("status.schema.json", under); err == nil {
+			t.Fatal("accepted status free_tokens = -2^63 - 1")
+		} else if !errors.As(err, &ve) {
+			t.Fatalf("expected schema ValidationError for free_tokens underflow, got %T: %v", err, err)
+		}
+	})
+
+	t.Run("R2-6 and R-7 cap cannot be raised and bounded reader stops at cap", func(t *testing.T) {
+		big := append(bytes.Repeat([]byte(" "), 5<<20), '{', '}')
+		if _, err := contractv1.DecodeWithLimit("heartbeat-request.schema.json", big, 64<<20); err == nil {
+			t.Fatal("DecodeWithLimit allowed raising cap above DefaultMaxMessageBytes")
+		}
+		for _, tc := range []struct {
+			name     string
+			limitArg int
+			maxRead  int
+		}{
+			{"tighter 1 KiB cap", 1024, 1025},
+			{"attempted 64 MiB raise clamped to 1 MiB", 64 << 20, contractv1.DefaultMaxMessageBytes + 1},
+		} {
+			r := &countingSpaceReader{}
+			if _, err := contractv1.DecodeReaderWithLimit("heartbeat-request.schema.json", r, tc.limitArg); err == nil {
+				t.Errorf("%s: expected error from infinite reader", tc.name)
+			}
+			if r.read > tc.maxRead {
+				t.Errorf("%s: reader consumed %d bytes, want <= %d", tc.name, r.read, tc.maxRead)
+			}
+		}
+		if _, err := contractv1.DecodeReader("heartbeat-request.schema.json", strings.NewReader(`{}`)); err != nil {
+			t.Fatalf("DecodeReader rejected valid empty object: %v", err)
+		}
+	})
+
+	t.Run("R2-8 shared URI fixtures match Go and Python", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("..", "contracts", "uri-fixtures.json"))
+		if err != nil {
+			t.Fatalf("read uri-fixtures.json: %v", err)
+		}
+		var fx struct {
+			Valid   []string `json:"valid"`
+			Invalid []string `json:"invalid"`
+		}
+		if err := json.Unmarshal(raw, &fx); err != nil {
+			t.Fatalf("parse uri-fixtures.json: %v", err)
+		}
+		grant := loadFixture(t, "grant/slots.json")
+		const origURI = `"unix:///run/user/1000/hostres/hostres.sock"`
+		for _, u := range fx.Valid {
+			quoted, _ := json.Marshal(u)
+			body := bytes.Replace(grant, []byte(origURI), quoted, 1)
+			if _, err := contractv1.Decode("grant.schema.json", body); err != nil {
+				t.Errorf("rejected valid URI %q: %v", u, err)
+			}
+		}
+		for _, u := range fx.Invalid {
+			quoted, _ := json.Marshal(u)
+			body := bytes.Replace(grant, []byte(origURI), quoted, 1)
+			if _, err := contractv1.Decode("grant.schema.json", body); err == nil {
+				t.Errorf("accepted invalid URI %q", u)
+			}
+		}
+	})
+
+	t.Run("R2-9 Decode accessor is unforgeable via Decoders map mutation", func(t *testing.T) {
+		orig := contractv1.Decoders["heartbeat-request.schema.json"]
+		contractv1.Decoders["heartbeat-request.schema.json"] = nil
+		t.Cleanup(func() { contractv1.Decoders["heartbeat-request.schema.json"] = orig })
+		if _, err := contractv1.Decode("heartbeat-request.schema.json", []byte(`{}`)); err != nil {
+			t.Fatalf("Decode affected by Decoders mutation: %v", err)
+		}
+	})
+}
+
+type countingSpaceReader struct{ read int }
+
+func (r *countingSpaceReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	r.read += len(p)
+	return len(p), nil
+}
+
+// TestLargeNumberLiteralRejectedFast verifies R2-2 / AC-3: a 1 MB integer or fractional
+// number literal is rejected before schema validation in well under 10 ms.
+func TestLargeNumberLiteralRejectedFast(t *testing.T) {
+	prefix := []byte(`{"tenant":"adhoc","holder":"x","ttl_s":`)
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{"1MB integer literal", append(append(append([]byte(nil), prefix...), bytes.Repeat([]byte("9"), 1_000_000)...), '}')},
+		{"1MB fractional literal", append(append(append(append([]byte(nil), prefix...), '0', '.'), bytes.Repeat([]byte("1"), 1_000_000)...), '}')},
+		{"33-byte number literal", append(append(append([]byte(nil), prefix...), bytes.Repeat([]byte("9"), 33)...), '}')},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			_, err := contractv1.Decode("session-open.schema.json", tc.body)
+			elapsed := time.Since(start)
+			if err == nil {
+				t.Fatalf("accepted %s", tc.name)
+			}
+			if elapsed >= 10*time.Millisecond {
+				t.Fatalf("%s took %v, want < 10ms", tc.name, elapsed)
+			}
+			t.Logf("%s rejected in %v: %v", tc.name, elapsed, err)
+		})
+	}
+}
+
+func BenchmarkReject1MBIntegerLiteral(b *testing.B) {
+	body := append([]byte(`{"tenant":"adhoc","holder":"x","ttl_s":`), bytes.Repeat([]byte("9"), 1_000_000)...)
+	body = append(body, '}')
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := contractv1.Decode("session-open.schema.json", body); err == nil {
+			b.Fatal("expected error")
+		}
+	}
 }

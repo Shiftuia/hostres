@@ -13,7 +13,7 @@
     "end_reason": { "description": "For draining, the pending reason.", "enum": ["client_release", "client_cancel"] },
     "outcome": { "$ref": "common.schema.json#/$defs/outcome" },
     "replay": { "description": "true when this release was already applied.", "type": "boolean" },
-    "waited_ms": { "type": "integer", "minimum": 0 },
+    "waited_ms": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
     "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
     "usage": { "oneOf": [ { "$ref": "usage-summary.schema.json" }, { "type": "null" } ] }
   },

@@ -1183,8 +1183,10 @@ type ThrottlePayload struct {
 	MemOomKills int `json:"mem_oom_kills"`
 }
 
-// RFC 3339 UTC with milliseconds. Display and restart only; deadlines run on the
-// monotonic clock (ADR-0001 §2).
+// RFC 3339 date-time with explicit offset (Z or ±HH:MM) and optional fractional
+// seconds; daemon-created timestamps use UTC milliseconds, and wire text is
+// preserved verbatim. Display and restart only; deadlines run on the monotonic
+// clock (ADR-0001 §2).
 type Timestamp string
 
 type TransitionPayload struct {

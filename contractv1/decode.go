@@ -11,18 +11,22 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Shiftuia/hostres/contracts"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// DefaultMaxMessageBytes is the default byte budget enforced before parsing any wire message (1 MiB).
+// DefaultMaxMessageBytes is the default (and maximum) byte budget enforced before parsing any wire message (1 MiB).
 const DefaultMaxMessageBytes = 1 << 20
 
 const (
-	schemaBaseURL     = "https://hostres.invalid/contracts/v1/"
-	maxJSONDepth      = 64
-	maxNumberExponent = 1000
+	schemaBaseURL      = "https://hostres.invalid/contracts/v1/"
+	maxJSONDepth       = 64
+	maxNumberBytes     = 32
+	maxNumberExponent  = 1000
+	maxErrorValueBytes = 64
+	maxErrorTotalBytes = 256
 )
 
 var compiledSchemas map[string]*jsonschema.Schema
@@ -42,6 +46,9 @@ func compileEmbeddedSchemas(overrides map[string][]byte) (map[string]*jsonschema
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
 	c.AssertFormat()
+	c.UseRegexpEngine(func(string) (jsonschema.Regexp, error) {
+		return nil, errors.New("regex forbidden (NFR-17)")
+	})
 	registerProjectFormats(c)
 
 	var names []string
@@ -79,17 +86,168 @@ func compileEmbeddedSchemas(overrides map[string][]byte) (map[string]*jsonschema
 	return out, nil
 }
 
+func clampMaxBytes(maxBytes int) int {
+	if maxBytes <= 0 || maxBytes > DefaultMaxMessageBytes {
+		return DefaultMaxMessageBytes
+	}
+	return maxBytes
+}
+
+func truncateBytes(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	n := maxLen
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
+}
+
+func truncateValue(s string) string {
+	return truncateBytes(s, maxErrorValueBytes)
+}
+
+// readBounded reads from r up to limit bytes without ever buffering past limit bytes.
+// If r contains at least limit+1 bytes, it returns an error immediately after the (limit+1)th byte.
+func readBounded(r io.Reader, limit int) ([]byte, error) {
+	if r == nil {
+		return nil, errors.New("nil reader")
+	}
+	var out []byte
+	var chunk [4096]byte
+	for len(out) < limit {
+		want := min(len(chunk), limit-len(out))
+		n, err := r.Read(chunk[:want])
+		if n > 0 {
+			if len(out)+n > cap(out) {
+				newCap := min(max(cap(out)*2, 512, len(out)+n), limit)
+				grown := make([]byte, len(out), newCap)
+				copy(grown, out)
+				out = grown
+			}
+			out = append(out, chunk[:n]...)
+		}
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if n, err := io.CopyN(io.Discard, r, 1); n > 0 {
+		return nil, fmt.Errorf("input exceeds limit of %d bytes", limit)
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return out, nil
+}
+
+func parseHex4(b []byte) (uint16, bool) {
+	if len(b) < 4 {
+		return 0, false
+	}
+	var v uint16
+	for i := range 4 {
+		c := b[i]
+		v <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			v |= uint16(c - '0')
+		case c >= 'a' && c <= 'f':
+			v |= uint16(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			v |= uint16(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return v, true
+}
+
+func isJSONNumberByte(c byte) bool {
+	return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'
+}
+
+// validateJSONLexical scans UTF-8 validated JSON bytes in a single zero-alloc pass to:
+// 1. reject unpaired UTF-16 \uXXXX surrogate escapes before encoding/json replaces them with U+FFFD (R2-4), and
+// 2. reject number literals longer than maxNumberBytes (32) before json.Decoder buffers them (R2-2).
+func validateJSONLexical(data []byte) error {
+	for i := 0; i < len(data); {
+		c := data[i]
+		if c == '"' {
+			i++
+			for i < len(data) {
+				b := data[i]
+				if b == '"' {
+					i++
+					break
+				}
+				if b != '\\' {
+					i++
+					continue
+				}
+				if i+1 >= len(data) {
+					return nil
+				}
+				if data[i+1] != 'u' {
+					i += 2
+					continue
+				}
+				r1, ok := parseHex4(data[i+2:])
+				if !ok {
+					i += 2
+					continue
+				}
+				if r1 >= 0xDC00 && r1 <= 0xDFFF {
+					return errors.New("invalid UTF-8: unpaired low surrogate escape")
+				}
+				if r1 >= 0xD800 && r1 <= 0xDBFF {
+					if i+12 > len(data) || data[i+6] != '\\' || data[i+7] != 'u' {
+						return errors.New("invalid UTF-8: unpaired high surrogate escape")
+					}
+					r2, ok2 := parseHex4(data[i+8:])
+					if !ok2 || r2 < 0xDC00 || r2 > 0xDFFF {
+						return errors.New("invalid UTF-8: unpaired high surrogate escape")
+					}
+					i += 12
+					continue
+				}
+				i += 6
+			}
+			continue
+		}
+		if (c >= '0' && c <= '9') || c == '-' {
+			start := i
+			i++
+			for i < len(data) && isJSONNumberByte(data[i]) {
+				i++
+				if i-start > maxNumberBytes {
+					return fmt.Errorf("number literal exceeds %d bytes: %q", maxNumberBytes, truncateValue(string(data[start:i])))
+				}
+			}
+			continue
+		}
+		i++
+	}
+	return nil
+}
+
 // parseStrictObject parses one JSON object in a single pass with UseNumber(), enforcing
-// maxBytes before allocation, rejecting duplicate keys at any depth, bounding exponents,
-// and rejecting non-RFC-8259 trailing bytes on the original slice.
+// a lowerable maxBytes cap, valid UTF-8 (no invalid bytes or lone surrogates), bounded
+// number literals (<= 32 bytes), no duplicate keys, and RFC 8259 trailing bytes.
 func parseStrictObject(data []byte, maxBytes int) (map[string]any, error) {
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxMessageBytes
+	limit := clampMaxBytes(maxBytes)
+	if len(data) > limit {
+		return nil, fmt.Errorf("input size %d exceeds limit %d bytes", len(data), limit)
 	}
-	if len(data) > maxBytes {
-		return nil, fmt.Errorf("input size %d exceeds limit %d bytes", len(data), maxBytes)
+	if err := validateJSONLexical(data); err != nil {
+		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
+	if !utf8.Valid(data) {
+		return nil, errors.New("input is not valid UTF-8")
+	}
+	dec := json.NewDecoder(io.LimitReader(bytes.NewReader(data), int64(limit)))
 	dec.UseNumber()
 	val, err := parseValue(dec, 0)
 	if err != nil {
@@ -134,7 +292,7 @@ func parseValue(dec *json.Decoder, depth int) (any, error) {
 					return nil, errors.New("expected string object key")
 				}
 				if _, dup := obj[key]; dup {
-					return nil, fmt.Errorf("duplicate member name %q", key)
+					return nil, fmt.Errorf("duplicate member name %q", truncateValue(key))
 				}
 				if obj[key], err = parseValue(dec, depth+1); err != nil {
 					return nil, err
@@ -161,14 +319,107 @@ func parseValue(dec *json.Decoder, depth int) (any, error) {
 		}
 		return arr, nil
 	case json.Number:
+		if len(v) > maxNumberBytes {
+			return nil, fmt.Errorf("number literal exceeds %d bytes: %q", maxNumberBytes, truncateValue(string(v)))
+		}
 		if idx := strings.IndexAny(string(v), "eE"); idx >= 0 {
 			if exp, err := strconv.Atoi(string(v)[idx+1:]); err != nil || exp > maxNumberExponent || exp < -maxNumberExponent {
-				return nil, fmt.Errorf("number exponent out of bounds in %q", v)
+				return nil, fmt.Errorf("number exponent out of bounds in %q", truncateValue(string(v)))
 			}
 		}
 		return v, nil
 	default:
 		return v, nil
+	}
+}
+
+func effectiveDefault(sch *jsonschema.Schema) (any, bool) {
+	cur := sch
+	for range 32 {
+		if cur == nil {
+			return nil, false
+		}
+		if cur.Default != nil {
+			return *cur.Default, true
+		}
+		cur = cur.Ref
+	}
+	return nil, false
+}
+
+func cloneDefaultValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = cloneDefaultValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, val := range x {
+			out[i] = cloneDefaultValue(val)
+		}
+		return out
+	case int:
+		return json.Number(strconv.Itoa(x))
+	case int64:
+		return json.Number(strconv.FormatInt(x, 10))
+	case float64:
+		return json.Number(strconv.FormatFloat(x, 'g', -1, 64))
+	default:
+		return x
+	}
+}
+
+// applySchemaDefaults inserts compiled schema default values for absent object properties
+// before typed struct construction (R2-1).
+func applySchemaDefaults(sch *jsonschema.Schema, v any) {
+	if sch == nil || v == nil {
+		return
+	}
+	if sch.Ref != nil {
+		applySchemaDefaults(sch.Ref, v)
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, propSch := range sch.Properties {
+			if child, ok := x[k]; ok {
+				applySchemaDefaults(propSch, child)
+			} else if def, ok := effectiveDefault(propSch); ok {
+				x[k] = cloneDefaultValue(def)
+			}
+		}
+		for _, sub := range sch.AllOf {
+			applySchemaDefaults(sub, v)
+		}
+		for _, sub := range sch.OneOf {
+			if sub != nil && sub.Validate(v) == nil {
+				applySchemaDefaults(sub, v)
+			}
+		}
+		for _, sub := range sch.AnyOf {
+			if sub != nil && sub.Validate(v) == nil {
+				applySchemaDefaults(sub, v)
+			}
+		}
+		if sch.If != nil {
+			if sch.If.Validate(v) == nil {
+				applySchemaDefaults(sch.Then, v)
+			} else {
+				applySchemaDefaults(sch.Else, v)
+			}
+		}
+	case []any:
+		itemSch := sch.Items2020
+		if itemSch == nil {
+			itemSch, _ = sch.Items.(*jsonschema.Schema)
+		}
+		if itemSch != nil {
+			for _, elem := range x {
+				applySchemaDefaults(itemSch, elem)
+			}
+		}
 	}
 }
 
@@ -183,7 +434,7 @@ func parseExactInt64(n json.Number) (int64, error) {
 	if idx := strings.IndexAny(mantissa, "eE"); idx >= 0 {
 		var err error
 		if exp, err = strconv.Atoi(mantissa[idx+1:]); err != nil {
-			return 0, fmt.Errorf("invalid exponent in %q", s)
+			return 0, fmt.Errorf("invalid exponent in %q", truncateValue(s))
 		}
 		mantissa = mantissa[:idx]
 	}
@@ -195,12 +446,12 @@ func parseExactInt64(n json.Number) (int64, error) {
 	}
 	if exp < 0 {
 		if -exp > len(digits) || strings.TrimRight(digits[len(digits)+exp:], "0") != "" {
-			return 0, fmt.Errorf("%q is not an integer", s)
+			return 0, fmt.Errorf("%q is not an integer", truncateValue(s))
 		}
 		digits, exp = digits[:len(digits)+exp], 0
 	}
 	if len(digits)+exp > 19 {
-		return 0, fmt.Errorf("integer %q overflows int64", s)
+		return 0, fmt.Errorf("integer %q overflows int64", truncateValue(s))
 	}
 	var b strings.Builder
 	if neg {
@@ -248,7 +499,7 @@ func populateValue(dst reflect.Value, src any) error {
 		for k, v := range m {
 			ev := reflect.New(dst.Type().Elem()).Elem()
 			if err := populateValue(ev, v); err != nil {
-				return fmt.Errorf("%s: %w", k, err)
+				return fmt.Errorf("%s: %w", truncateValue(k), err)
 			}
 			out.SetMapIndex(reflect.ValueOf(k), ev)
 		}
@@ -283,7 +534,7 @@ func populateValue(dst reflect.Value, src any) error {
 			return fmt.Errorf("unexpected %T for %s", src, dst.Type())
 		}
 		if v, err := parseExactInt64(n); err != nil || dst.OverflowInt(v) {
-			return fmt.Errorf("invalid integer %s for %s: %v", n, dst.Type(), err)
+			return fmt.Errorf("invalid integer %q for %s", truncateValue(string(n)), dst.Type())
 		} else {
 			dst.SetInt(v)
 		}
@@ -293,7 +544,7 @@ func populateValue(dst reflect.Value, src any) error {
 			return fmt.Errorf("unexpected %T for %s", src, dst.Type())
 		}
 		if v, err := strconv.ParseFloat(string(n), dst.Type().Bits()); err != nil {
-			return err
+			return fmt.Errorf("invalid float %q for %s", truncateValue(string(n)), dst.Type())
 		} else {
 			dst.SetFloat(v)
 		}
@@ -303,14 +554,63 @@ func populateValue(dst reflect.Value, src any) error {
 	return nil
 }
 
+type boundedValidationError struct {
+	msg string
+	err *jsonschema.ValidationError
+}
+
+func (e *boundedValidationError) Error() string { return e.msg }
+func (e *boundedValidationError) Unwrap() error { return e.err }
+
+func formatInstanceLocation(loc []string) string {
+	if len(loc) == 0 {
+		return "/"
+	}
+	var b strings.Builder
+	for _, seg := range loc {
+		b.WriteByte('/')
+		seg = strings.ReplaceAll(seg, "~", "~0")
+		seg = strings.ReplaceAll(seg, "/", "~1")
+		b.WriteString(truncateValue(seg))
+	}
+	return b.String()
+}
+
+func wrapValidationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ve *jsonschema.ValidationError
+	if !errors.As(err, &ve) {
+		return errors.New(truncateBytes(err.Error(), maxErrorTotalBytes))
+	}
+	leaf := ve
+	for len(leaf.Causes) > 0 {
+		leaf = leaf.Causes[0]
+	}
+	ptr := formatInstanceLocation(leaf.InstanceLocation)
+	kw := "schema"
+	if leaf.ErrorKind != nil {
+		if kp := leaf.ErrorKind.KeywordPath(); len(kp) > 0 {
+			kw = strings.Join(kp, "/")
+		}
+	}
+	msg := fmt.Sprintf("validation failed at %s (%s)", ptr, kw)
+	if len(msg) > maxErrorTotalBytes {
+		msg = truncateBytes(msg, maxErrorTotalBytes)
+	}
+	return &boundedValidationError{msg: msg, err: ve}
+}
+
 func decodeWithSchema[T any](sch *jsonschema.Schema, data []byte, maxBytes int) (*T, error) {
 	obj, err := parseStrictObject(data, maxBytes)
 	if err != nil {
 		return nil, err
 	}
 	if err := sch.Validate(obj); err != nil {
-		return nil, err
+		return nil, wrapValidationError(err)
 	}
+	applySchemaDefaults(sch, obj)
 	var out T
 	if err := populateValue(reflect.ValueOf(&out).Elem(), obj); err != nil {
 		return nil, err

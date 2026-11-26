@@ -29,10 +29,10 @@
       "additionalProperties": false,
       "required": ["cpu_capacity_tokens", "cpu_charged_tokens", "mem_budget_mib", "mem_charged_mib", "gpu_held"],
       "properties": {
-        "cpu_capacity_tokens": { "type": "integer", "minimum": 1 },
-        "cpu_charged_tokens": { "type": "integer", "minimum": 0 },
-        "mem_budget_mib": { "type": "integer" },
-        "mem_charged_mib": { "type": "integer", "minimum": 0 },
+        "cpu_capacity_tokens": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "cpu_charged_tokens": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "mem_budget_mib": { "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807 },
+        "mem_charged_mib": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "gpu_held": { "type": "boolean" }
       }
     },
@@ -41,16 +41,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "lease_zombie": { "type": "integer", "minimum": 0 },
-        "hold_overdue": { "type": "integer", "minimum": 0 },
-        "lease_wait_long": { "type": "integer", "minimum": 0 },
-        "lease_mem_throttled": { "type": "integer", "minimum": 0 },
-        "lease_confirm_denied": { "type": "integer", "minimum": 0 },
-        "gpu_unleased_detected": { "type": "integer", "minimum": 0 },
-        "orphan_slice": { "type": "integer", "minimum": 0 },
-        "enforcement_error": { "type": "integer", "minimum": 0 },
-        "clock_rebased": { "type": "integer", "minimum": 0 },
-        "writer_stall": { "type": "integer", "minimum": 0 }
+        "lease_zombie": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "hold_overdue": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "lease_wait_long": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "lease_mem_throttled": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "lease_confirm_denied": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "gpu_unleased_detected": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "orphan_slice": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "enforcement_error": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "clock_rebased": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "writer_stall": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
       }
     }
   },
@@ -60,10 +60,10 @@
       "additionalProperties": false,
       "required": ["queued", "charged", "granted", "timed_out"],
       "properties": {
-        "queued": { "description": "Now.", "type": "integer", "minimum": 0 },
-        "charged": { "description": "Now.", "type": "integer", "minimum": 0 },
-        "granted": { "description": "Grants since the start.", "type": "integer", "minimum": 0 },
-        "timed_out": { "description": "Wait timeouts since the start.", "type": "integer", "minimum": 0 }
+        "queued": { "description": "Now.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "charged": { "description": "Now.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "granted": { "description": "Grants since the start.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "timed_out": { "description": "Wait timeouts since the start.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
       }
     }
   }

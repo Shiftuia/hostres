@@ -1,0 +1,35 @@
+{
+  "valid": [
+    "unix:///run/user/1000/hostres/hostres.sock",
+    "unix:///tmp/a%20b",
+    "http://127.0.0.1:8080/v1/health",
+    "http://example.com",
+    "http://example.com:80/a/b?k=v&x=1#frag",
+    "http://[::1]:8080/v1/health",
+    "http://[2001:db8::1]/status",
+    "http://user@example.com:443/path",
+    "https://host.local:/empty-port",
+    "urn:isbn:0451450523"
+  ],
+  "invalid": [
+    "",
+    "relative/path",
+    "://no-scheme",
+    "1http://bad-scheme",
+    "http://",
+    "unix:",
+    "unix:///tmp/a b",
+    "unix:///tmp/%2",
+    "unix:///tmp/%ZZ",
+    "unix://h:abc/x",
+    "unix://[::1/x",
+    "http://[::1]:abc/x",
+    "http://[::1]extra/x",
+    "http://[]/x",
+    "http://a]b/x",
+    "http://a:1:2/p",
+    "http://user@h@x/p",
+    "http://example.com/a#b#c",
+    "http://example.com/path[0]"
+  ]
+}

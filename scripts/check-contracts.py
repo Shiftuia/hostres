@@ -18,7 +18,6 @@ import json
 import pathlib
 import string
 import sys
-import urllib.parse
 
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
@@ -33,6 +32,9 @@ URI_ALLOWED = set(
     + "-._~:/?#[]@!$&'()*+,;=%"
 )
 SCHEME_CHARS = set(string.ascii_letters + string.digits + "+-.")
+IPVFUTURE_CHARS = set(string.ascii_letters + string.digits + "-._~!$&'()*+,;=:")
+INT64_MIN = -(1 << 63)
+INT64_MAX = (1 << 63) - 1
 
 
 def is_date_time(value):
@@ -93,6 +95,17 @@ def is_hostname(value):
     return True
 
 
+def is_ip_literal(inner):
+    if not inner or "[" in inner or "]" in inner:
+        return False
+    if inner[0] in ("v", "V"):
+        dot = inner.find(".")
+        if dot < 2 or dot == len(inner) - 1:
+            return False
+        return set(inner[1:dot]) <= HEX_ANY and set(inner[dot + 1 :]) <= IPVFUTURE_CHARS
+    return all(ch in HEX_ANY or ch in (":", ".") for ch in inner)
+
+
 def is_uri(value):
     if not isinstance(value, str):
         return True
@@ -111,8 +124,53 @@ def is_uri(value):
         return False
     if not set(value[1:colon]) <= SCHEME_CHARS:
         return False
-    parts = urllib.parse.urlsplit(value)
-    return bool(parts.scheme) and bool(parts.netloc or parts.path)
+    rest = value[colon + 1 :]
+    if "#" in rest:
+        rest, frag = rest.split("#", 1)
+        if "#" in frag or "[" in frag or "]" in frag:
+            return False
+    if "?" in rest:
+        hier, query = rest.split("?", 1)
+        if "[" in query or "]" in query:
+            return False
+    else:
+        hier = rest
+    if hier.startswith("//"):
+        after = hier[2:]
+        slash = after.find("/")
+        if slash >= 0:
+            authority, path = after[:slash], after[slash:]
+        else:
+            authority, path = after, ""
+        if not authority and not path:
+            return False
+        if "[" in path or "]" in path:
+            return False
+        if "@" in authority:
+            userinfo, hostport = authority.split("@", 1)
+            if "[" in userinfo or "]" in userinfo:
+                return False
+        else:
+            hostport = authority
+        if "@" in hostport:
+            return False
+        if hostport.startswith("["):
+            close = hostport.find("]")
+            if close <= 1 or not is_ip_literal(hostport[1:close]):
+                return False
+            after_close = hostport[close + 1 :]
+            if after_close:
+                if after_close[0] != ":" or not all("0" <= ch <= "9" for ch in after_close[1:]):
+                    return False
+        else:
+            if "[" in hostport or "]" in hostport:
+                return False
+            if ":" in hostport:
+                _, port = hostport.split(":", 1)
+                if not all("0" <= ch <= "9" for ch in port):
+                    return False
+        return True
+    return bool(hier) and "[" not in hier and "]" not in hier
 
 
 FORMATS = FormatChecker(formats=())
@@ -145,6 +203,17 @@ def walk(node, path):
             yield from walk(item, f"{path}/{i}")
 
 
+def walk_nodes(node, path):
+    """Yield (path, obj) for every dict in a schema."""
+    if isinstance(node, dict):
+        yield path, node
+        for key, value in node.items():
+            yield from walk_nodes(value, path + "/" + key)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            yield from walk_nodes(item, f"{path}/{i}")
+
+
 for path in sorted(schema_dir.glob("*.schema.json")):
     schema = json.loads(path.read_text())
     if schema.get("$id") != BASE + path.name:
@@ -158,6 +227,18 @@ for path in sorted(schema_dir.glob("*.schema.json")):
             failures.append(f"{path.name}: forbidden keyword {key} at {where}")
         if key == "format" and isinstance(value, str) and value not in KNOWN_FORMATS:
             failures.append(f"{path.name}: format {value} at {where} has no checker")
+    for where, node in walk_nodes(schema, "#"):
+        if where.endswith("/properties"):
+            continue
+        t = node.get("type")
+        is_int = t == "integer" or (isinstance(t, list) and "integer" in t)
+        if is_int:
+            mx = node.get("maximum")
+            if mx is None or isinstance(mx, bool) or not isinstance(mx, int) or mx > INT64_MAX:
+                failures.append(f"{path.name}: integer at {where} missing valid maximum <= {INT64_MAX}")
+            mn = node.get("minimum")
+            if mn is not None and (isinstance(mn, bool) or not isinstance(mn, int) or mn < INT64_MIN):
+                failures.append(f"{path.name}: integer at {where} minimum {mn} < {INT64_MIN}")
     schemas[path.name] = schema
 
 registry = Registry().with_resources(
@@ -207,6 +288,17 @@ alert_keys = set(schemas["metrics.schema.json"]["properties"]["alerts"]["propert
 if alert_keys != loud:
     failures.append(f"metrics.alerts keys differ from warning/alert kinds: missing {sorted(loud - alert_keys)}, extra {sorted(alert_keys - loud)}")
 print(f"metrics.alerts = warning/alert event kinds ({len(loud)})")
+
+# Check shared URI fixtures so Python and Go agree on every URI edge case (R2-8).
+uri_fixtures_path = root / "contracts" / "uri-fixtures.json"
+if uri_fixtures_path.is_file():
+    uri_fixtures = json.loads(uri_fixtures_path.read_text())
+    for u in uri_fixtures.get("valid", []):
+        if not is_uri(u):
+            failures.append(f"uri-fixtures.json: rejected valid URI {u!r}")
+    for u in uri_fixtures.get("invalid", []):
+        if is_uri(u):
+            failures.append(f"uri-fixtures.json: accepted invalid URI {u!r}")
 
 print(f"schemas: {len(schemas)}, examples checked: {checked}")
 for f in failures:

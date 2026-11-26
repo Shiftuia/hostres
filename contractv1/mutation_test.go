@@ -7,6 +7,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -152,5 +154,197 @@ func TestR4ActiveSessionSecretDrift(t *testing.T) {
 	}
 	if _, err := decodeWithSchema[SessionView](mutSchemas["session.schema.json"], raw, DefaultMaxMessageBytes); err != nil {
 		t.Fatalf("mutated schema rejected active session with secret: %v", err)
+	}
+}
+
+// TestAllSchemaIntegersHaveMaximum walks every schema in contracts/v1 and fails on any
+// `type: integer` (or type array containing "integer") without a `maximum` <= math.MaxInt64
+// or with a `minimum` < math.MinInt64 (R-2 / R2-5).
+func TestAllSchemaIntegersHaveMaximum(t *testing.T) {
+	schemas := loadAllRawSchemas(t)
+	checked := 0
+	var walk func(file, ptr string, node any)
+	walk = func(file, ptr string, node any) {
+		switch x := node.(type) {
+		case map[string]any:
+			if !strings.HasSuffix(ptr, "/properties") {
+				isInt := false
+				switch tv := x["type"].(type) {
+				case string:
+					isInt = tv == "integer"
+				case []any:
+					for _, item := range tv {
+						if s, ok := item.(string); ok && s == "integer" {
+							isInt = true
+						}
+					}
+				}
+				if isInt {
+					checked++
+					rawMax, ok := x["maximum"]
+					if !ok {
+						t.Errorf("%s %s: integer schema missing maximum", file, ptr)
+					} else if n, ok := rawMax.(json.Number); !ok {
+						t.Errorf("%s %s: maximum is %T, want number", file, ptr, rawMax)
+					} else if _, err := parseExactInt64(n); err != nil {
+						t.Errorf("%s %s: maximum %q out of int64 range: %v", file, ptr, n, err)
+					}
+					if rawMin, ok := x["minimum"]; ok {
+						if n, ok := rawMin.(json.Number); !ok {
+							t.Errorf("%s %s: minimum is %T, want number", file, ptr, rawMin)
+						} else if _, err := parseExactInt64(n); err != nil {
+							t.Errorf("%s %s: minimum %q out of int64 range: %v", file, ptr, n, err)
+						}
+					}
+				}
+			}
+			for k, v := range x {
+				walk(file, ptr+"/"+k, v)
+			}
+		case []any:
+			for i, v := range x {
+				walk(file, ptr+"/"+strconv.Itoa(i), v)
+			}
+		}
+	}
+	for name, doc := range schemas {
+		walk(name, "#", doc)
+	}
+	if checked == 0 {
+		t.Fatal("found no integer schemas in contracts/v1")
+	}
+}
+
+// TestAllSchemaDefaultsApplied walks every property with a `default` in contracts/v1,
+// decodes a valid example with that property omitted, and asserts the typed struct field
+// equals the schema default (R2-1). Also checks a non-zero boolean default via override.
+func TestAllSchemaDefaultsApplied(t *testing.T) {
+	schemas := loadAllRawSchemas(t)
+	checked := 0
+	for schemaName, schDoc := range schemas {
+		if schemaName == "common.schema.json" {
+			continue
+		}
+		props, _ := schDoc["properties"].(map[string]any)
+		for propName, rawProp := range props {
+			propMap, _ := rawProp.(map[string]any)
+			wantDef, hasDef := propMap["default"]
+			if !hasDef {
+				continue
+			}
+			checked++
+			dir := filepath.Join("..", "contracts", "examples", strings.TrimSuffix(schemaName, ".schema.json"))
+			files, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("read %s: %v", dir, err)
+			}
+			var base map[string]any
+			for _, f := range files {
+				if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") || strings.HasPrefix(f.Name(), "invalid-") {
+					continue
+				}
+				raw, err := os.ReadFile(filepath.Join(dir, f.Name()))
+				if err != nil {
+					t.Fatalf("read %s: %v", f.Name(), err)
+				}
+				if base, err = parseStrictObject(raw, DefaultMaxMessageBytes); err != nil {
+					t.Fatalf("parse %s: %v", f.Name(), err)
+				}
+				break
+			}
+			if base == nil {
+				t.Fatalf("no valid example for %s", schemaName)
+			}
+			delete(base, propName)
+			decoded, err := Decode(schemaName, mustJSON(t, base))
+			if err != nil {
+				t.Fatalf("%s without %s failed decode: %v", schemaName, propName, err)
+			}
+			rv := reflect.ValueOf(decoded)
+			if rv.Kind() == reflect.Pointer {
+				rv = rv.Elem()
+			}
+			found := false
+			for i := range rv.NumField() {
+				tagName, _, _ := strings.Cut(rv.Type().Field(i).Tag.Get("json"), ",")
+				if tagName != propName {
+					continue
+				}
+				found = true
+				fv := rv.Field(i)
+				switch w := wantDef.(type) {
+				case json.Number:
+					wantInt, err := parseExactInt64(w)
+					if err != nil {
+						t.Fatalf("%s.%s default %q: %v", schemaName, propName, w, err)
+					}
+					if fv.Int() != wantInt {
+						t.Errorf("%s.%s = %d, want default %d", schemaName, propName, fv.Int(), wantInt)
+					}
+				case bool:
+					if fv.Bool() != w {
+						t.Errorf("%s.%s = %v, want default %v", schemaName, propName, fv.Bool(), w)
+					}
+				case string:
+					if fv.String() != w {
+						t.Errorf("%s.%s = %q, want default %q", schemaName, propName, fv.String(), w)
+					}
+				default:
+					t.Fatalf("unhandled default type %T for %s.%s", wantDef, schemaName, propName)
+				}
+			}
+			if !found {
+				t.Errorf("%s: no struct field for json tag %q", schemaName, propName)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("found no schema defaults in contracts/v1")
+	}
+
+	// Prove non-zero boolean default is genuinely applied (not Go's zero value).
+	orig, err := fs.ReadFile(contracts.V1, "v1/session-open.schema.json")
+	if err != nil {
+		t.Fatalf("read embedded session-open.schema.json: %v", err)
+	}
+	mutated := bytes.Replace(orig, []byte(`"default": false`), []byte(`"default": true`), 1)
+	mutSchemas, err := compileEmbeddedSchemas(map[string][]byte{"session-open.schema.json": mutated})
+	if err != nil {
+		t.Fatalf("compile mutated session-open: %v", err)
+	}
+	so, err := decodeWithSchema[SessionOpen](mutSchemas["session-open.schema.json"], []byte(`{"tenant":"adhoc","holder":"x"}`), DefaultMaxMessageBytes)
+	if err != nil {
+		t.Fatalf("decode mutated session-open: %v", err)
+	}
+	if so.TTLS != 60 || !so.BindPeer {
+		t.Errorf("mutated session-open defaults: got TTLS=%d BindPeer=%v, want 60 / true", so.TTLS, so.BindPeer)
+	}
+}
+
+// TestRegexpEngineRefusesPattern verifies that the jsonschema/v6 compiler is configured
+// with a rejecting regexp engine so init fails if any schema ever uses pattern or
+// patternProperties (R2-7 / NFR-17).
+func TestRegexpEngineRefusesPattern(t *testing.T) {
+	orig, err := fs.ReadFile(contracts.V1, "v1/heartbeat-request.schema.json")
+	if err != nil {
+		t.Fatalf("read embedded heartbeat-request.schema.json: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		patch string
+	}{
+		{"pattern", `"properties": { "x": { "type": "string", "pattern": "^[a-z]+$" } }`},
+		{"patternProperties", `"patternProperties": { "^x": { "type": "string" } }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := bytes.Replace(orig, []byte(`"properties": {}`), []byte(tc.patch), 1)
+			if bytes.Equal(orig, mutated) {
+				t.Fatal("patch did not apply")
+			}
+			_, err := compileEmbeddedSchemas(map[string][]byte{"heartbeat-request.schema.json": mutated})
+			if err == nil || !strings.Contains(err.Error(), "regex forbidden") {
+				t.Fatalf("expected regex forbidden error, got %v", err)
+			}
+		})
 	}
 }

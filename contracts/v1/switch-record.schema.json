@@ -19,7 +19,7 @@
   "allOf": [
     {
       "if": { "properties": { "source": { "const": "row" } } },
-      "then": { "properties": { "switch_seq": { "type": "integer" }, "actor": { "type": "string" }, "reason_code": { "type": "string" }, "at": { "type": "string" } } },
+      "then": { "properties": { "switch_seq": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 }, "actor": { "type": "string" }, "reason_code": { "type": "string" }, "at": { "type": "string" } } },
       "else": { "properties": { "switch_seq": { "type": "null" }, "actor": { "type": "null" }, "reason_code": { "type": "null" }, "note": { "type": "null" }, "at": { "type": "null" } } }
     },
     {

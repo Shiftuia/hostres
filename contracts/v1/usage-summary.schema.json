@@ -8,14 +8,14 @@
   "required": ["measured", "wall_ms", "cpu_usec", "mem_peak_bytes", "cpu_pressure_some_usec", "mem_pressure_some_usec", "mem_high_events", "mem_max_events", "mem_oom_kills"],
   "properties": {
     "measured": { "description": "true when the cgroup counters were read from the lease slice (cgroup mode, slice present at the end).", "type": "boolean" },
-    "wall_ms": { "description": "Held time, grant to end: boot clock within one boot (daemon restarts included), else the wall difference clamped at 0 (a reset receipt after a reboot). Display only.", "type": "integer", "minimum": 0 },
-    "cpu_usec": { "description": "cpu.stat usage_usec.", "type": ["integer", "null"], "minimum": 0 },
-    "mem_peak_bytes": { "description": "memory.peak.", "type": ["integer", "null"], "minimum": 0 },
-    "cpu_pressure_some_usec": { "description": "cpu.pressure some total (PSI stall time).", "type": ["integer", "null"], "minimum": 0 },
-    "mem_pressure_some_usec": { "description": "memory.pressure some total.", "type": ["integer", "null"], "minimum": 0 },
-    "mem_high_events": { "description": "memory.events high (throttling above MemoryHigh).", "type": ["integer", "null"], "minimum": 0 },
-    "mem_max_events": { "description": "memory.events max (allocation hit MemoryMax).", "type": ["integer", "null"], "minimum": 0 },
-    "mem_oom_kills": { "description": "memory.events oom_kill.", "type": ["integer", "null"], "minimum": 0 }
+    "wall_ms": { "description": "Held time, grant to end: boot clock within one boot (daemon restarts included), else the wall difference clamped at 0 (a reset receipt after a reboot). Display only.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "cpu_usec": { "description": "cpu.stat usage_usec.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+    "mem_peak_bytes": { "description": "memory.peak.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+    "cpu_pressure_some_usec": { "description": "cpu.pressure some total (PSI stall time).", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+    "mem_pressure_some_usec": { "description": "memory.pressure some total.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+    "mem_high_events": { "description": "memory.events high (throttling above MemoryHigh).", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+    "mem_max_events": { "description": "memory.events max (allocation hit MemoryMax).", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+    "mem_oom_kills": { "description": "memory.events oom_kill.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 }
   },
   "if": { "properties": { "measured": { "const": false } } },
   "then": {
@@ -31,11 +31,11 @@
   },
   "else": {
     "properties": {
-      "cpu_usec": { "type": "integer" },
-      "mem_peak_bytes": { "type": "integer" },
-      "mem_high_events": { "type": "integer" },
-      "mem_max_events": { "type": "integer" },
-      "mem_oom_kills": { "type": "integer" }
+      "cpu_usec": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+      "mem_peak_bytes": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+      "mem_high_events": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+      "mem_max_events": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+      "mem_oom_kills": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
     }
   }
 }

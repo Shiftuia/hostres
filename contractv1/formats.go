@@ -1,8 +1,7 @@
 package contractv1
 
 import (
-	"fmt"
-	"net/url"
+	"errors"
 	"strings"
 	"time"
 
@@ -13,6 +12,15 @@ func isDigit(c byte) bool      { return c >= '0' && c <= '9' }
 func isLowerHex(c byte) bool   { return isDigit(c) || (c >= 'a' && c <= 'f') }
 func isASCIIHex(c byte) bool   { return isLowerHex(c) || (c >= 'A' && c <= 'F') }
 func isASCIIAlpha(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+func isAllDigits(s string) bool {
+	for i := range len(s) {
+		if !isDigit(s[i]) {
+			return false
+		}
+	}
+	return true
+}
 
 // isUUID checks canonical lowercase 8-4-4-4-12 UUID format without regex (NFR-17).
 func isUUID(s string) bool {
@@ -92,7 +100,40 @@ func isHostname(s string) bool {
 	return true
 }
 
-// isURI checks RFC 3986 URI characters, %XX escapes, scheme, and non-empty body without regex.
+func isIPLiteral(inner string) bool {
+	if len(inner) == 0 || strings.ContainsAny(inner, "[]") {
+		return false
+	}
+	if inner[0] == 'v' || inner[0] == 'V' {
+		dot := strings.IndexByte(inner, '.')
+		if dot < 2 || dot == len(inner)-1 {
+			return false
+		}
+		for i := 1; i < dot; i++ {
+			if !isASCIIHex(inner[i]) {
+				return false
+			}
+		}
+		for i := dot + 1; i < len(inner); i++ {
+			c := inner[i]
+			if !isASCIIAlpha(c) && !isDigit(c) && strings.IndexByte("-._~!$&'()*+,;=:", c) < 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range len(inner) {
+		c := inner[i]
+		if !isASCIIHex(c) && c != ':' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// isURI checks RFC 3986 URI syntax structurally (scheme, //authority with digits-only port
+// and bracketed IP-literal, path, query, fragment, %XX escapes) without regex or net/url.
+// Mirrors is_uri in scripts/check-contracts.py.
 func isURI(s string) bool {
 	if len(s) == 0 {
 		return false
@@ -118,8 +159,62 @@ func isURI(s string) bool {
 			return false
 		}
 	}
-	u, err := url.Parse(s)
-	return err == nil && len(u.Scheme) > 0 && (u.Host != "" || u.Path != "" || u.Opaque != "")
+	rest := s[colon+1:]
+	if before, frag, hasFrag := strings.Cut(rest, "#"); hasFrag {
+		if strings.ContainsAny(frag, "#[]") {
+			return false
+		}
+		rest = before
+	}
+	hier, query, hasQuery := strings.Cut(rest, "?")
+	if hasQuery && strings.ContainsAny(query, "[]") {
+		return false
+	}
+	if strings.HasPrefix(hier, "//") {
+		after := hier[2:]
+		authority, path := after, ""
+		if slash := strings.IndexByte(after, '/'); slash >= 0 {
+			authority, path = after[:slash], after[slash:]
+		}
+		if authority == "" && path == "" {
+			return false
+		}
+		if strings.ContainsAny(path, "[]") {
+			return false
+		}
+		hostport := authority
+		if userinfo, hp, hasAt := strings.Cut(authority, "@"); hasAt {
+			if strings.ContainsAny(userinfo, "[]") {
+				return false
+			}
+			hostport = hp
+		}
+		if strings.IndexByte(hostport, '@') >= 0 {
+			return false
+		}
+		if strings.HasPrefix(hostport, "[") {
+			closeIdx := strings.IndexByte(hostport, ']')
+			if closeIdx <= 1 || !isIPLiteral(hostport[1:closeIdx]) {
+				return false
+			}
+			if afterClose := hostport[closeIdx+1:]; afterClose != "" {
+				if afterClose[0] != ':' || !isAllDigits(afterClose[1:]) {
+					return false
+				}
+			}
+		} else {
+			if strings.ContainsAny(hostport, "[]") {
+				return false
+			}
+			if _, port, hasColon := strings.Cut(hostport, ":"); hasColon {
+				if !isAllDigits(port) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return len(hier) > 0 && !strings.ContainsAny(hier, "[]")
 }
 
 func registerProjectFormats(c *jsonschema.Compiler) {
@@ -131,12 +226,12 @@ func registerProjectFormats(c *jsonschema.Compiler) {
 		"uri":       isURI,
 	} {
 		fn := check
-		n := name
+		errInvalid := errors.New("invalid " + name)
 		c.RegisterFormat(&jsonschema.Format{
-			Name: n,
+			Name: name,
 			Validate: func(v any) error {
 				if s, ok := v.(string); ok && !fn(s) {
-					return fmt.Errorf("invalid %s %q", n, s)
+					return errInvalid
 				}
 				return nil
 			},

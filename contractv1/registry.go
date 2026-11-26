@@ -1,11 +1,19 @@
 // Package contractv1 holds the generated hostres.v1 wire models and strict decoders.
 //
-// Decoders and DecodeWithLimit are the only supported wire entry points for decoding
-// hostres.v1 messages. The generated model types in types_gen.go carry no UnmarshalJSON
-// validation methods and must not be decoded directly from untrusted bytes with json.Unmarshal.
+// Decode, DecodeWithLimit, DecodeReader, DecodeReaderWithLimit, and Decoders are the only
+// supported wire entry points for decoding hostres.v1 messages. The generated model types in
+// types_gen.go carry no UnmarshalJSON validation methods and must not be decoded directly from
+// untrusted bytes with json.Unmarshal.
+//
+// HTTP handlers reading untrusted request bodies should use DecodeReader / DecodeReaderWithLimit
+// and/or wrap the request body in http.MaxBytesReader with the same limit (at most
+// DefaultMaxMessageBytes = 1 MiB) so nothing is buffered past the cap.
 package contractv1
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+)
 
 type boundedDecoder func(data []byte, maxBytes int) (any, error)
 
@@ -13,7 +21,7 @@ func makeBoundedDecoder[T any](schemaName string) boundedDecoder {
 	return func(data []byte, maxBytes int) (any, error) {
 		sch, ok := compiledSchemas[schemaName]
 		if !ok {
-			return nil, fmt.Errorf("unknown schema %q", schemaName)
+			return nil, fmt.Errorf("unknown schema %q", truncateValue(schemaName))
 		}
 		v, err := decodeWithSchema[T](sch, data, maxBytes)
 		if err != nil {
@@ -46,17 +54,45 @@ var boundedDecoders = map[string]boundedDecoder{
 	"wait-status.schema.json":        makeBoundedDecoder[WaitStatus]("wait-status.schema.json"),
 }
 
+// Decode strictly validates and decodes a hostres.v1 message against schema using
+// DefaultMaxMessageBytes. Unlike Decoders, it reads the unexported registry directly.
+func Decode(schema string, data []byte) (any, error) {
+	return DecodeWithLimit(schema, data, DefaultMaxMessageBytes)
+}
+
 // DecodeWithLimit strictly validates and decodes a hostres.v1 message against schema,
-// rejecting inputs larger than maxBytes before parsing (<= 0 uses DefaultMaxMessageBytes).
+// enforcing a byte budget of min(maxBytes, DefaultMaxMessageBytes) (<= 0 uses
+// DefaultMaxMessageBytes). maxBytes can only lower the 1 MiB cap, never raise it.
 func DecodeWithLimit(schema string, data []byte, maxBytes int) (any, error) {
 	if dec, ok := boundedDecoders[schema]; ok {
 		return dec(data, maxBytes)
 	}
-	return nil, fmt.Errorf("unknown schema %q", schema)
+	return nil, fmt.Errorf("unknown schema %q", truncateValue(schema))
+}
+
+// DecodeReader strictly validates and decodes one hostres.v1 message from r using
+// DefaultMaxMessageBytes without buffering past the cap.
+func DecodeReader(schema string, r io.Reader) (any, error) {
+	return DecodeReaderWithLimit(schema, r, DefaultMaxMessageBytes)
+}
+
+// DecodeReaderWithLimit strictly validates and decodes one hostres.v1 message from r,
+// reading through a bounded reader capped at min(maxBytes, DefaultMaxMessageBytes)
+// (<= 0 uses DefaultMaxMessageBytes) so nothing is buffered past the cap.
+func DecodeReaderWithLimit(schema string, r io.Reader, maxBytes int) (any, error) {
+	dec, ok := boundedDecoders[schema]
+	if !ok {
+		return nil, fmt.Errorf("unknown schema %q", truncateValue(schema))
+	}
+	data, err := readBounded(r, clampMaxBytes(maxBytes))
+	if err != nil {
+		return nil, err
+	}
+	return dec(data, maxBytes)
 }
 
 // Decoders maps each message schema file name of contracts/v1 to its strict wire decoder
-// using DefaultMaxMessageBytes; handlers needing a tighter budget call DecodeWithLimit.
+// using DefaultMaxMessageBytes; prefer Decode / DecodeWithLimit / DecodeReader in new code.
 var Decoders = func() map[string]func([]byte) (any, error) {
 	out := make(map[string]func([]byte) (any, error), len(boundedDecoders))
 	for name, dec := range boundedDecoders {

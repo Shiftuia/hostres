@@ -32,7 +32,7 @@
     },
     "host_id": { "type": "string", "format": "hostname", "minLength": 1, "maxLength": 63 },
     "boot_id": { "description": "/proc/sys/kernel/random/boot_id.", "type": "string", "format": "uuid" },
-    "timestamp": { "description": "RFC 3339 UTC with milliseconds. Display and restart only; deadlines run on the monotonic clock (ADR-0001 §2).", "type": "string", "format": "date-time", "goJSONSchema": { "type": "string" } },
+    "timestamp": { "description": "RFC 3339 date-time with explicit offset (Z or ±HH:MM) and optional fractional seconds; daemon-created timestamps use UTC milliseconds, and wire text is preserved verbatim. Display and restart only; deadlines run on the monotonic clock (ADR-0001 §2).", "type": "string", "format": "date-time", "goJSONSchema": { "type": "string" } },
     "request_id": { "description": "Client idempotency key, unique per session. The same request_id in another session is a new, unrelated request; the daemon never links the two. Opaque: compared whole, never parsed, never used in a unit name or path.", "type": "string", "minLength": 1, "maxLength": 128 },
     "label": { "description": "Display label. Never parsed, never used in a decision.", "type": "string", "minLength": 1, "maxLength": 200 },
     "note": { "description": "Display-only operator note. Never parsed, never used in a decision.", "type": "string", "maxLength": 500 },
@@ -44,8 +44,8 @@
       "required": ["major", "minor", "patch"],
       "properties": {
         "major": { "const": 1 },
-        "minor": { "type": "integer", "minimum": 0 },
-        "patch": { "type": "integer", "minimum": 0 }
+        "minor": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "patch": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
       }
     },
     "tenant": { "type": "string", "enum": ["faro", "video-studio", "variants", "adhoc"] },
@@ -91,17 +91,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "daemon_recovering": { "type": "integer", "minimum": 0 },
-        "enforcement_unavailable": { "type": "integer", "minimum": 0 },
-        "class_paused": { "type": "integer", "minimum": 0 },
-        "interactive_tenant_limit": { "type": "integer", "minimum": 0 },
-        "reserved_for_earlier": { "type": "integer", "minimum": 0 },
-        "gpu_held": { "type": "integer", "minimum": 0 },
-        "gpu_lock_delay": { "type": "integer", "minimum": 0 },
-        "cpu_capacity": { "type": "integer", "minimum": 0 },
-        "mem_capacity": { "type": "integer", "minimum": 0 },
-        "mem_live_floor": { "type": "integer", "minimum": 0 },
-        "grant_preparing": { "type": "integer", "minimum": 0 }
+        "daemon_recovering": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "enforcement_unavailable": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "class_paused": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "interactive_tenant_limit": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "reserved_for_earlier": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "gpu_held": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "gpu_lock_delay": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "cpu_capacity": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "mem_capacity": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "mem_live_floor": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "grant_preparing": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
       }
     },
     "actor": { "type": "string", "enum": ["dima", "randy", "faro", "hq", "cli", "system"] },
@@ -129,7 +129,7 @@
         "lease_id": { "$ref": "#/$defs/lease_id" },
         "seq": { "$ref": "#/$defs/lease_seq" },
         "state": { "$ref": "#/$defs/lease_state" },
-        "rev": { "type": "integer", "minimum": 0 }
+        "rev": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
       }
     },
     "unleased_gpu_holder": {
@@ -137,13 +137,13 @@
       "additionalProperties": false,
       "required": ["pid", "comm", "cgroup", "active", "first_seen"],
       "properties": {
-        "pid": { "type": "integer", "minimum": 1 },
+        "pid": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
         "comm": { "description": "Evidence only.", "type": "string", "maxLength": 64 },
         "cgroup": { "description": "Evidence only.", "type": "string", "maxLength": 1024 },
         "active": { "description": "Engine time grew since the previous scan.", "type": "boolean" },
         "first_seen": { "$ref": "#/$defs/timestamp" },
-        "engine_ns": { "type": ["integer", "null"], "minimum": 0 },
-        "vram_bytes": { "type": ["integer", "null"], "minimum": 0 }
+        "engine_ns": { "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+        "vram_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 }
       }
     },
     "unleased_slice": {
