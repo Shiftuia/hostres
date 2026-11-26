@@ -5,11 +5,11 @@
   "description": "Live state for HQ, faro and the CLI. leases holds every non-terminal lease: charged ones first by seq, then queued ones in queue order. switches holds every switch key exactly once (source row or default).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["host_id", "mode", "epoch", "boot_id", "contract_version", "now", "recovering", "capacity", "pauses", "switches", "leases", "unleased_slices", "psi"],
+  "required": ["host_id", "mode", "instance_id", "boot_id", "contract_version", "now", "recovering", "capacity", "switches", "leases", "unleased_slices", "psi"],
   "properties": {
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "mode": { "$ref": "common.schema.json#/$defs/mode" },
-    "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
+    "instance_id": { "$ref": "common.schema.json#/$defs/instance_id" },
     "boot_id": { "$ref": "common.schema.json#/$defs/boot_id" },
     "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
     "now": { "$ref": "common.schema.json#/$defs/timestamp" },
@@ -65,8 +65,7 @@
         }
       }
     },
-    "pauses": { "$ref": "pause-state.schema.json" },
-    "switches": { "type": "array", "items": { "$ref": "switch-record.schema.json" } },
+    "switches": { "description": "A class is paused when its pause_<class> switch is 1.", "type": "array", "items": { "$ref": "switch-record.schema.json" } },
     "leases": { "type": "array", "items": { "$ref": "lease.schema.json" } },
     "unleased_slices": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/unleased_slice" } },
     "psi": {

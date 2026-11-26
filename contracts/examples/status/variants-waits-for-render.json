@@ -1,7 +1,7 @@
 {
   "host_id": "homeserver",
   "mode": "cgroup",
-  "epoch": 3,
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
   "boot_id": "6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b",
   "contract_version": {
     "major": 1,
@@ -36,40 +36,6 @@
       }
     }
   },
-  "pauses": {
-    "interactive": {
-      "paused": false,
-      "since": null,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "switch_seq": null
-    },
-    "prod": {
-      "paused": false,
-      "since": null,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "switch_seq": null
-    },
-    "work": {
-      "paused": false,
-      "since": null,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "switch_seq": null
-    },
-    "bg": {
-      "paused": false,
-      "since": null,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "switch_seq": null
-    }
-  },
   "switches": [
     {
       "source": "row",
@@ -80,76 +46,6 @@
       "reason_code": "capacity_change",
       "note": "nproc, no overcommit",
       "at": "2026-11-26T08:00:00.000Z"
-    },
-    {
-      "source": "default",
-      "switch_seq": null,
-      "key": "mem_reserve_mib",
-      "value": 8192,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "at": null
-    },
-    {
-      "source": "default",
-      "switch_seq": null,
-      "key": "mem_live_floor_mib",
-      "value": 2048,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "at": null
-    },
-    {
-      "source": "default",
-      "switch_seq": null,
-      "key": "mem_max_pct",
-      "value": 150,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "at": null
-    },
-    {
-      "source": "default",
-      "switch_seq": null,
-      "key": "interactive_max_per_tenant",
-      "value": 1,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "at": null
-    },
-    {
-      "source": "default",
-      "switch_seq": null,
-      "key": "gpu_lock_delay_s",
-      "value": 15,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "at": null
-    },
-    {
-      "source": "default",
-      "switch_seq": null,
-      "key": "drain_alert_s",
-      "value": 300,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "at": null
-    },
-    {
-      "source": "default",
-      "switch_seq": null,
-      "key": "wait_alert_s",
-      "value": 14400,
-      "actor": null,
-      "reason_code": null,
-      "note": null,
-      "at": null
     },
     {
       "source": "default",
@@ -208,11 +104,12 @@
         "class": "work",
         "cpu_tokens": 4,
         "mem_mib": 8192,
-        "gpu": "none",
-        "profile_key": "faro:video-studio:checks"
+        "gpu": "none"
       },
       "enqueued_at": "2026-11-26T09:40:00.000Z",
       "granted_at": "2026-11-26T09:40:00.020Z",
+      "waited_ms": 0,
+      "wait_ms_by_reason": {},
       "grant": {
         "mode": "cgroup",
         "slice": "res-work-L0193a6dc11117aaa8bbbccccdddd0001.slice",
@@ -224,6 +121,7 @@
           "HOSTRES_LEASE": "0193a6dc-1111-7aaa-8bbb-ccccdddd0001",
           "HOSTRES_SLICE": "res-work-L0193a6dc11117aaa8bbbccccdddd0001.slice",
           "HOSTRES_CPU": "4",
+          "HOSTRES_MEM_MIB": "8192",
           "HOSTRES_GPU": "none",
           "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
           "OMP_NUM_THREADS": "4",
@@ -251,11 +149,12 @@
         "gpu": "exclusive",
         "max_hold_s": 3600,
         "wait_timeout_s": 3600,
-        "profile_key": "video-studio:render:final",
         "holder_label": "hs-render final"
       },
       "enqueued_at": "2026-11-26T09:49:00.000Z",
       "granted_at": "2026-11-26T09:50:00.000Z",
+      "waited_ms": 0,
+      "wait_ms_by_reason": {},
       "grant": {
         "mode": "cgroup",
         "slice": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
@@ -267,6 +166,7 @@
           "HOSTRES_LEASE": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
           "HOSTRES_SLICE": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
           "HOSTRES_CPU": "4",
+          "HOSTRES_MEM_MIB": "12288",
           "HOSTRES_GPU": "exclusive",
           "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
           "OMP_NUM_THREADS": "4",
@@ -294,7 +194,6 @@
         "gpu": "exclusive",
         "max_hold_s": 1800,
         "wait_timeout_s": 1680,
-        "profile_key": "variants:render",
         "holder_label": "variants job 8812"
       },
       "enqueued_at": "2026-11-26T10:00:00.000Z",

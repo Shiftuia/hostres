@@ -10,7 +10,7 @@
     "source": { "enum": ["row", "default"] },
     "switch_seq": { "oneOf": [ { "$ref": "common.schema.json#/$defs/switch_seq" }, { "type": "null" } ] },
     "key": { "$ref": "common.schema.json#/$defs/switch_key" },
-    "value": { "type": "integer", "minimum": 0, "maximum": 1048576 },
+    "value": { "type": "integer", "minimum": 0, "maximum": 256 },
     "actor": { "oneOf": [ { "$ref": "common.schema.json#/$defs/actor" }, { "type": "null" } ] },
     "reason_code": { "oneOf": [ { "$ref": "common.schema.json#/$defs/reason_code" }, { "type": "null" } ] },
     "note": { "oneOf": [ { "$ref": "common.schema.json#/$defs/note" }, { "type": "null" } ] },

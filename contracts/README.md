@@ -10,8 +10,8 @@ JSON Schema (draft 2020-12) for every message of the hostres API. Semantics: [AD
 - Go types are generated from these files (Ф2). The Python client checks its messages against the same files in its tests.
 
 ## Rules for every schema
-- **No regex.** JSON Schema regex keywords are forbidden (NFR-17; the checker enforces it). Identity is `format: uuid`; time is `format: date-time`; numbers are integers; anything else is either an `enum`, an object with named properties, or an opaque length-bounded string that is compared whole and never parsed (`request_id`, `profile_key`, secrets, labels, notes, unit names).
-- **Ids and order.** `lease_id`, `session_id`, `event_id` are UUIDv7 (identity only). `seq` fields are integers assigned by the daemon's single writer: lease `seq` orders the queue inside a class and is the fencing token; event `seq` is the SSE `id:` and the `since=` cursor; switch `seq` picks the current row.
+- **No regex.** JSON Schema regex keywords are forbidden (NFR-17; the checker enforces it). Identity is `format: uuid`; time is `format: date-time`; numbers are integers; anything else is either an `enum`, an object with named properties, or an opaque length-bounded string that is compared whole and never parsed (`request_id`, secrets, labels, notes, unit names).
+- **Ids and order.** `lease_id`, `session_id`, `event_id`, `instance_id` are UUIDv7 (identity only). `seq` fields are integers assigned by the daemon's single writer: lease `seq` orders the queue inside a class and is the fencing token; event `seq` is the SSE `id:` and, with `instance_id`, the resume cursor; switch `seq` picks the current row.
 - **Units:** memory in MiB (`*_mib`), time in seconds (`*_s`) or milliseconds (`*_ms`), durations of stall in µs (`*_usec`).
 - **Versions** are objects `{major, minor, patch}`, never strings to parse.
 
@@ -25,16 +25,15 @@ JSON Schema (draft 2020-12) for every message of the hostres API. Semantics: [AD
 | — → `lease` | client → daemon | `GET /v1/leases/{id}?wait_s=0..60&since_rev=N` (long-poll: returns when `rev > N` or after `wait_s`) |
 | `release-request` → `release-receipt` | client → daemon | `POST /v1/leases/{id}/release` (client) |
 | — → `lease` | `hostres exec` → daemon | `POST /v1/leases/{id}/confirm` (client socket, no bearer: authorised by the caller's cgroup, ADR-0001 §7) |
-| — → `event` (SSE stream) | daemon → client | `GET /v1/events?since=<seq>` (both) |
+| — → `event` (SSE stream) | daemon → client | `GET /v1/events?since=<seq>&instance=<instance_id>` (both; `since=0` needs no instance) |
 | — → `status` | any | `GET /v1/status` (both) |
-| — → `metrics` | any | `GET /v1/metrics?window_s=3600\|86400` (both) |
+| — → `metrics` | any | `GET /v1/metrics` (both) |
 | — → `health` | any | `GET /v1/health` (both) |
-| `pause-request` → `pause-state` | operator | `POST /v1/admin/pause` (admin only) |
-| `switch-set` → `switch-record` | operator | `POST /v1/admin/switches` (admin only) |
+| `switch-set` → `switch-record` | operator | `POST /v1/admin/switches` (admin only; also pause and resume, as `pause_<class>` = 1 or 0) |
 | `revoke-request` → `lease` | operator | `POST /v1/admin/leases/{id}/revoke` (admin only) |
 | `error` | daemon → any | every non-2xx reply |
 
-Embedded records: `grant`, `wait-status`, `usage-summary`, `switch-record`, `pause-state`.
+Embedded records: `grant`, `wait-status`, `usage-summary`, `switch-record`.
 
 Sockets: `$XDG_RUNTIME_DIR/hostres/hostres.sock` (clients) and `admin.sock` (operator), directory 0700, same uid only. Headers: `Authorization: Bearer <session secret>` on session and lease calls; tenant tokens go in `session-open.tenant_token`. `Hostres-Contract: 1.<minor>` is sent by clients and echoed by the daemon; it is parsed by splitting on `.` and reading integers.
 
@@ -46,16 +45,17 @@ Sockets: `$XDG_RUNTIME_DIR/hostres/hostres.sock` (clients) and `admin.sock` (ope
 | 403 | `forbidden` (other uid, admin call on the client socket), `not_owner`, `not_placed` (confirm from outside the lease slice) |
 | 404 | `unknown_session`, `unknown_lease` |
 | 409 | `idempotency_conflict`, `invalid_transition` (e.g. confirm on a `queued` or `draining` lease) |
-| 410 | `session_ended`, `lease_released`, `lease_expired`, `lease_cancelled`, `lease_timed_out`, `lease_revoked` (tombstones) |
+| 410 | `session_ended`, `lease_released`, `lease_expired`, `lease_cancelled`, `lease_timed_out`, `lease_revoked` (tombstones); `cursor_unknown` (event cursor not in this DB) |
 | 422 | `lease_rejected` (enqueue rule; the stored lease is in `lease_id`, the rule in `end_reason`) |
 | 426 | `unsupported_version` |
-| 503 | `daemon_recovering` (with `retry_after_s`) |
+| 503 | `daemon_recovering` (with `retry_after_s`; only before reclaim phase A commits, ADR-0001 §8) |
 | 500 | `internal` |
 
 ## Replay, cancel by request, sessions
 - **Replay.** `POST /v1/leases` with a known `(session, request_id)` and the same canonical body returns the lease view in its current state (200), whatever that state is; only `rejected` answers `lease_rejected` (422) again. A client therefore stores the request before its first submit and replays the stored bytes; it never recomputes a field for a retry.
 - **Cancel by request** (the client does not know whether its submit landed, or holds only `request_id`): replay the stored request, then `POST /v1/leases/{id}/release {outcome: abandoned}`. Both calls are idempotent and race-free: a delayed original submit and the replay are the same keyed operation, and a submit that arrives after the release replays the terminal lease. queued → `cancelled(client_cancel)`; granted → `released` (or `draining` if something was placed). A spawn that races the cancel is stopped by the confirm step (ADR-0001 §7): its `hostres exec` is denied.
-- **Ended sessions.** The secret of an ended session still authenticates reads (`GET /v1/leases/{id}` and release replays), so a client can collect a final receipt after its session ended. Calls that would change state answer the tombstone.
+- **Release and the terminal view (ADR-0001 §3).** Release answers a `release-receipt` only for the client's own ending: `cancelled(client_cancel)`, `released`/`draining(client_release)`, and their replays. A lease that ended any other way (session closed or expired, timeout, revoke, reset) answers its `410` tombstone; a lease draining for a session reason answers `409 invalid_transition`. Every lease view outside `queued` carries `waited_ms` and `wait_ms_by_reason`; a terminal lease that was granted carries `usage`. So `GET /v1/leases/{id}` is the one place to read how any lease ended.
+- **Ended sessions.** The secret of an ended session still authenticates reads (`GET /v1/leases/{id}` and release replays), so a client can collect the terminal view after its session ended. Calls that would change state answer the tombstone.
 - **New session, same `request_id`:** a new, unrelated request; hostres never links it to the old session's lease.
 
 ## What a client pins (faro, the Python client)
@@ -63,15 +63,15 @@ Pin the `v1/` files at one commit and validate against them directly; do not mir
 
 | direction | schemas | rule |
 |---|---|---|
-| sent | `session-open`, `heartbeat-request`, `session-close`, `lease-request`, `release-request` | validate every outbound body with the pinned file before sending (fail closed) |
+| sent | `session-open`, `heartbeat-request`, `session-close`, `lease-request`, `release-request` (admin tools also `switch-set`, `revoke-request`) | validate every outbound body with the pinned file before sending (fail closed) |
 | received | `session`, `heartbeat-response`, `lease`, `release-receipt`, `event`, `error`, `health`, `metrics`, `status` | tests validate every fixture in `examples/` strictly; at runtime decode leniently (unknown fields ignored, unknown daemon-sent enum values → `unknown`) |
 
 Shapes a client must handle (each has an example):
-- **Lease view per state:** `queued` (`variants-queued`), `granted` cgroup (`cgroup-granted-confirmed`) and slots (`slots-mode-granted`: `slice`, `cpu_weight`, memory limits `null`, no `HOSTRES_SLICE`), `draining` (`faro-draining-session-lost`), `released` (`render-released`), `expired` (`expired-after-drain`), `cancelled` (`cancelled-by-client`), `timed_out` (`try-once-timed-out`), `rejected` (`rejected-infeasible`), `revoked` (`revoked-draining`). Optional fields are fixed by state in `lease.schema.json`: `wait` only in `queued`/`timed_out`; `grant` only in `granted`/`draining`; `confirmed_at` only after a confirm; `usage` exactly in `released`/`expired` and in `revoked` after a grant.
-- **Wait status:** every reason carries `reason`, `resource`, `short_by`, `blocked_by`, `eta_at`, always present; `resource`, `short_by` and `eta_at` may be `null`, and `blocked_by` may be empty. An unknown `reason` → `unknown`, keep waiting.
-- **Release receipt:** `released`, `cancelled` (`usage: null`, `held_ms: null`), `draining` (`usage: null`). **Final usage after `draining`:** long-poll `GET /v1/leases/{id}?since_rev=R&wait_s=60` until the state is terminal and read `usage`; the terminal event (`lease_released`/`lease_expired`) carries the same object. A replayed release after that answers `released` with `usage` (`released-after-drain-replay`). Slots mode: `usage.sampled = false`, only `wall_ms` (`released-slots`).
+- **Lease view per state:** `queued` (`variants-queued`), `granted` cgroup (`cgroup-granted-confirmed`) and slots (`slots-mode-granted`: `slice`, `cpu_weight`, memory limits `null`, no `HOSTRES_SLICE`), `draining` (`faro-draining-session-lost`), `released` (`render-released`), `expired` (`expired-after-drain`), `cancelled` by the client (`cancelled-by-client`) and by session expiry (`cancelled-session-expired`), `timed_out` (`try-once-timed-out`), `rejected` (`rejected-infeasible`), `revoked` (`revoked-draining`). Optional fields are fixed by state in `lease.schema.json`: `wait` only in `queued`/`timed_out`; `waited_ms` and `wait_ms_by_reason` in every state but `queued`; `grant` only in `granted`/`draining`; `confirmed_at` only after a confirm; `usage` exactly in `released`/`expired` and in `revoked` after a grant.
+- **Wait status:** every reason carries `reason`, `resource`, `short_by`, `blocked_by` (sorted by holder `seq`), `eta_at`, always present; `resource`, `short_by` and `eta_at` may be `null`, and `blocked_by` may be empty. `grant_preparing` (`try-once-behind-preparation`) clears within 10 s. An unknown `reason` → `unknown`, keep waiting.
+- **Release receipt:** `released`, `cancelled` (`usage: null`), `draining` (`usage: null`); never another ending (`invalid-session-expired`). **Final usage after `draining`:** long-poll `GET /v1/leases/{id}?since_rev=R&wait_s=60` until the state is terminal and read `usage`; the terminal event carries the same object. A replayed release after that answers `released` with `usage` (`released-after-drain-replay`). Slots mode: `usage.measured = false`, only `wall_ms` (`released-slots`).
 - **Unknown values:** `end_reason` → act on `state`; `error_code` → by HTTP status (4xx do not retry, 5xx retry); event `kind` → ignore, except that `warning`/`alert` is forwarded as a generic alert.
-- **Events:** `(host_id, event_id)` is the idempotency key for an importer; `seq` is the cursor only (a DB restored from backup re-issues `seq`). Commit the imported event and the cursor in one transaction.
+- **Events:** `(host_id, event_id)` is the idempotency key for an importer. The cursor is `(instance_id, seq)` of the last imported event; commit it with the import in one transaction. Resume with `since=<seq>&instance=<instance_id>`. `410 cursor_unknown` (`cursor-unknown`) means this DB never wrote that event from that instance (it was restored from an older backup, or it is another DB): re-read from `since=0`; the idempotency key drops what was already imported.
 
 An enforcement failure is not an error reply: the request stays `queued` with wait reason `enforcement_unavailable` (a try-once request ends `timed_out` and keeps that reason in `wait`).
 
@@ -87,12 +87,20 @@ An enforcement failure is not an error reply: the request stays `queued` with wa
 - Requests are strict: `additionalProperties: false`, so the daemon rejects fields it does not know (fail closed). Clients send only fields of the minor version they pin.
 - Every client pins the contract version in its tests: faro (Go module version), the Python client (vendored copy of `v1/` plus its tests).
 
-## Switches: defaults and ranges
-Absent rows mean the default; `status.switches` shows each key once with `source: row | default`. Ranges are enforced by `switch-set` and by the DDL.
+## Switches and config
+**Runtime switches** (audited rows, `POST /v1/admin/switches`): absent rows mean the default; `status.switches` shows each key once with `source: row | default`. Ranges are enforced by `switch-set` and by the DDL.
 
 | key | default | range | meaning |
 |---|---|---|---|
 | `cpu_capacity_tokens` | 12 (`nproc`) | 1–256 | CPU token capacity C. No overcommit at start; raise above `nproc` only after measured data. |
+| `pause_<class>` | 0 | 0/1 | 1 = no grants for that class (ADR-0001 §10) |
+
+**Config** (`$XDG_CONFIG_HOME/hostres/hostres.toml`, read once at start; an unknown key or a value out of range fails the load; a restart keeps every session and lease):
+
+| key | default | range | meaning |
+|---|---|---|---|
+| `mode` | (required) | `cgroup` \| `slots` | ADR-0001 §9 |
+| `host_id` | hostname | hostname, ≤ 63 | carried by every wire record |
 | `mem_reserve_mib` | 8192 | 0–1048576 | host reserve; budget = MemTotal − reserve |
 | `mem_live_floor_mib` | 2048 | 0–1048576 | `MemAvailable − need` must stay at or above this |
 | `mem_max_pct` | 150 | 100–400 | `MemoryMax = mem_mib × pct / 100` (`MemoryHigh = mem_mib`) |
@@ -100,6 +108,5 @@ Absent rows mean the default; `status.switches` shows each key once with `source
 | `gpu_lock_delay_s` | 15 | 0–86400 | slots mode only: GPU not re-granted after an unclean end |
 | `drain_alert_s` | 300 | 0–86400 | `lease_zombie` after this long in `draining` |
 | `wait_alert_s` | 14400 | 60–604800 | `lease_wait_long` after this much eligible wait |
-| `pause_<class>` | 0 | 0/1 | written only by `POST /v1/admin/pause` |
 
-Fixed in code, not switchable: class rank and tenant rule (ADR-0001 §4), class slice weights and `res.slice` weight, the 10 s usage sample, the 30 s GPU scan, retention (NFR-14).
+Fixed in code: class rank and tenant rule (ADR-0001 §4), class slice weights and `res.slice` weight, the 10 s preparation bound, the 30 s GPU scan, retention (NFR-14).

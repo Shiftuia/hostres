@@ -17,7 +17,6 @@
     "gpu": "exclusive",
     "max_hold_s": 1800,
     "wait_timeout_s": 0,
-    "profile_key": "variants:render",
     "holder_label": "variants job 8812"
   },
   "enqueued_at": "2026-11-26T10:00:00.000Z",
@@ -26,7 +25,7 @@
     "position": 1,
     "class_position": 1,
     "eligible_wait_ms": 10,
-    "wait_deadline_at": "2026-11-26T10:28:00.000Z",
+    "wait_deadline_at": "2026-11-26T10:00:00.000Z",
     "wait_ms_by_reason": {
       "enforcement_unavailable": 10
     },
@@ -39,5 +38,9 @@
         "eta_at": null
       }
     ]
+  },
+  "waited_ms": 10,
+  "wait_ms_by_reason": {
+    "enforcement_unavailable": 10
   }
 }

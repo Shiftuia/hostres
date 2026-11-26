@@ -5,6 +5,5 @@
   "mem_mib": 8192,
   "gpu": "exclusive",
   "max_hold_s": 1800,
-  "wait_timeout_s": null,
-  "profile_key": "faro:video-studio:checks:test"
+  "wait_timeout_s": null
 }

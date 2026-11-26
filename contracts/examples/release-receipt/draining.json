@@ -7,6 +7,5 @@
   "replay": true,
   "waited_ms": 0,
   "wait_ms_by_reason": {},
-  "held_ms": 1200000,
   "usage": null
 }

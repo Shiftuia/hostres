@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/release-receipt.schema.json",
   "title": "POST /v1/leases/{id}/release reply",
-  "description": "state is released, cancelled (release of a queued lease) or draining (processes still run in the slice). usage is null for a lease never granted and while draining. After a draining receipt the final usage arrives once the slice empties, in two places with the same object: the lease view (GET /v1/leases/{id}, usage, long-poll on rev until the state is terminal) and the terminal lease_released or lease_expired event. A replayed release returns the receipt of the current state, so a release repeated after the slice emptied answers released with its usage.",
+  "description": "Only for the client's own ending (ADR-0001 §3): released or draining with client_release, cancelled with client_cancel, and replays of those (replay=true). A lease that ended any other way answers its 410 tombstone, and one draining for a session reason answers 409 invalid_transition; both carry lease_id, and the terminal view GET /v1/leases/{id} holds usage and waits. usage is null for a cancelled lease and while draining; once the slice empties, the lease view and the terminal event carry it, and a replayed release answers released with it.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["lease_id", "seq", "state", "end_reason", "outcome", "replay", "waited_ms", "wait_ms_by_reason", "held_ms", "usage"],
+  "required": ["lease_id", "seq", "state", "end_reason", "outcome", "replay", "waited_ms", "wait_ms_by_reason", "usage"],
   "properties": {
     "lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
     "seq": { "$ref": "common.schema.json#/$defs/lease_seq" },
@@ -15,18 +15,21 @@
     "replay": { "description": "true when this release was already applied.", "type": "boolean" },
     "waited_ms": { "type": "integer", "minimum": 0 },
     "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
-    "held_ms": { "type": ["integer", "null"], "minimum": 0 },
     "usage": { "oneOf": [ { "$ref": "usage-summary.schema.json" }, { "type": "null" } ] }
   },
   "allOf": [
     {
       "if": { "properties": { "state": { "const": "cancelled" } } },
-      "then": { "properties": { "end_reason": { "const": "client_cancel" }, "held_ms": { "type": "null" }, "usage": { "type": "null" } } },
-      "else": { "properties": { "end_reason": { "const": "client_release" }, "held_ms": { "type": "integer" } } }
+      "then": { "properties": { "end_reason": { "const": "client_cancel" }, "usage": { "type": "null" } } },
+      "else": { "properties": { "end_reason": { "const": "client_release" } } }
     },
     {
       "if": { "properties": { "state": { "const": "draining" } } },
       "then": { "properties": { "usage": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "state": { "const": "released" } } },
+      "then": { "properties": { "usage": { "type": "object" } } }
     }
   ]
 }

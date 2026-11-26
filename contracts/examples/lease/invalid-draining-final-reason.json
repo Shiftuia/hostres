@@ -14,11 +14,12 @@
     "class": "work",
     "cpu_tokens": 4,
     "mem_mib": 8192,
-    "gpu": "none",
-    "profile_key": "faro:automation:agent"
+    "gpu": "none"
   },
   "enqueued_at": "2026-11-26T09:54:00.000Z",
   "granted_at": "2026-11-26T09:55:00.000Z",
+  "waited_ms": 0,
+  "wait_ms_by_reason": {},
   "grant": {
     "mode": "cgroup",
     "slice": "res-work-L0193a6e922227aaa8bbbccccdddd0002.slice",
@@ -30,6 +31,7 @@
       "HOSTRES_LEASE": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
       "HOSTRES_SLICE": "res-work-L0193a6e922227aaa8bbbccccdddd0002.slice",
       "HOSTRES_CPU": "4",
+      "HOSTRES_MEM_MIB": "8192",
       "HOSTRES_GPU": "none",
       "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
       "OMP_NUM_THREADS": "4",

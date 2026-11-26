@@ -2,9 +2,9 @@
   "seq": 1190,
   "event_id": "0193a6f5-aaaa-7bbb-8ccc-dddddddd1190",
   "at": "2026-11-26T09:30:00.000Z",
-  "epoch": 3,
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
   "host_id": "homeserver",
-  "kind": "paused",
+  "kind": "switch_changed",
   "severity": "info",
   "payload": {
     "source": "row",

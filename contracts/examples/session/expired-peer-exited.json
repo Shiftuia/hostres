@@ -1,7 +1,6 @@
 {
   "session_id": "0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d",
   "host_id": "homeserver",
-  "epoch": 3,
   "tenant": "adhoc",
   "holder": "hostres run",
   "ttl_s": 30,

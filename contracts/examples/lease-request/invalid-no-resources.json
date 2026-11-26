@@ -3,6 +3,5 @@
   "class": "work",
   "cpu_tokens": 0,
   "mem_mib": 0,
-  "gpu": "none",
-  "profile_key": "adhoc:x"
+  "gpu": "none"
 }

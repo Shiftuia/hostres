@@ -16,11 +16,15 @@
     "gpu": "exclusive",
     "max_hold_s": 1800,
     "wait_timeout_s": 1680,
-    "profile_key": "variants:render",
     "holder_label": "variants job 8812"
   },
   "enqueued_at": "2026-11-26T10:00:00.000Z",
   "end_reason": "client_cancel",
   "outcome": "abandoned",
-  "ended_at": "2026-11-26T10:12:00.000Z"
+  "ended_at": "2026-11-26T10:12:00.000Z",
+  "waited_ms": 720000,
+  "wait_ms_by_reason": {
+    "gpu_held": 715000,
+    "grant_preparing": 5000
+  }
 }

@@ -1,0 +1,17 @@
+{
+  "seq": 1292,
+  "event_id": "0193a6f3-aaaa-7bbb-8ccc-dddddddd1292",
+  "at": "2026-11-26T10:09:00.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "reclaim_done",
+  "severity": "info",
+  "payload": {
+    "sessions_renewed": 2,
+    "sessions_ended": 0,
+    "slices_kept": 1,
+    "slices_stopped": 0,
+    "slices_orphaned": 0,
+    "leases_ended": 0
+  }
+}

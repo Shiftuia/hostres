@@ -1,17 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/metrics.schema.json",
-  "title": "GET /v1/metrics?window_s=3600|86400 reply",
-  "description": "Small JSON summary that faro and HQ poll (ADR-0001 §14). Computed from the leases, lease_waits, usage_receipts and events tables over the trailing window; no time series store. Wait figures cover requests that left the queue inside the window.",
+  "title": "GET /v1/metrics reply",
+  "description": "Minimal summary that faro and HQ poll (ADR-0001 §14): holdings and queue length now, and counters since the current daemon start (instance_id, started_at), which a restart resets. Quantiles and time integrals are deferred (ADR-0001 §17); each terminal lease view holds its own wait per reason.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["host_id", "mode", "now", "window_s", "started_at", "last_event_seq", "classes", "capacity", "memory", "alerts"],
+  "required": ["host_id", "mode", "instance_id", "now", "started_at", "last_event_seq", "classes", "capacity", "alerts"],
   "properties": {
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "mode": { "$ref": "common.schema.json#/$defs/mode" },
+    "instance_id": { "$ref": "common.schema.json#/$defs/instance_id" },
     "now": { "$ref": "common.schema.json#/$defs/timestamp" },
-    "window_s": { "enum": [3600, 86400] },
-    "started_at": { "description": "Daemon start of the current epoch.", "$ref": "common.schema.json#/$defs/timestamp" },
+    "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "last_event_seq": { "type": ["integer", "null"], "minimum": 1 },
     "classes": {
       "type": "object",
@@ -27,30 +27,17 @@
     "capacity": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["cpu_capacity_tokens", "cpu_charged_tokens", "mem_budget_mib", "mem_charged_mib", "gpu_held", "gpu_held_ms", "cpu_token_ms_charged"],
+      "required": ["cpu_capacity_tokens", "cpu_charged_tokens", "mem_budget_mib", "mem_charged_mib", "gpu_held"],
       "properties": {
         "cpu_capacity_tokens": { "type": "integer", "minimum": 1 },
         "cpu_charged_tokens": { "type": "integer", "minimum": 0 },
         "mem_budget_mib": { "type": "integer" },
         "mem_charged_mib": { "type": "integer", "minimum": 0 },
-        "gpu_held": { "type": "boolean" },
-        "gpu_held_ms": { "description": "GPU lease time inside the window.", "type": "integer", "minimum": 0 },
-        "cpu_token_ms_charged": { "description": "Integral of charged tokens inside the window.", "type": "integer", "minimum": 0 }
-      }
-    },
-    "memory": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["leases_throttled", "mem_high_events", "mem_max_events", "mem_oom_kills"],
-      "properties": {
-        "leases_throttled": { "description": "Leases with mem_high_events > 0 that ended in the window.", "type": "integer", "minimum": 0 },
-        "mem_high_events": { "type": "integer", "minimum": 0 },
-        "mem_max_events": { "type": "integer", "minimum": 0 },
-        "mem_oom_kills": { "type": "integer", "minimum": 0 }
+        "gpu_held": { "type": "boolean" }
       }
     },
     "alerts": {
-      "description": "Count of warning and alert events in the window, by kind. Absent key = 0.",
+      "description": "Count of warning and alert events since the start, by kind; absent key = 0. The keys are exactly the warning and alert kinds of event.schema.json (checked by scripts/check-contracts.py).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -58,6 +45,7 @@
         "hold_overdue": { "type": "integer", "minimum": 0 },
         "lease_wait_long": { "type": "integer", "minimum": 0 },
         "lease_mem_throttled": { "type": "integer", "minimum": 0 },
+        "lease_confirm_denied": { "type": "integer", "minimum": 0 },
         "gpu_unleased_detected": { "type": "integer", "minimum": 0 },
         "orphan_slice": { "type": "integer", "minimum": 0 },
         "enforcement_error": { "type": "integer", "minimum": 0 },
@@ -70,17 +58,12 @@
     "class_metrics": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["queued", "charged", "granted", "timed_out", "wait_ms_p50", "wait_ms_p90", "wait_ms_max", "oldest_queued_ms", "wait_ms_by_reason"],
+      "required": ["queued", "charged", "granted", "timed_out"],
       "properties": {
         "queued": { "description": "Now.", "type": "integer", "minimum": 0 },
         "charged": { "description": "Now.", "type": "integer", "minimum": 0 },
-        "granted": { "description": "Grants in the window.", "type": "integer", "minimum": 0 },
-        "timed_out": { "description": "Wait timeouts in the window.", "type": "integer", "minimum": 0 },
-        "wait_ms_p50": { "type": ["integer", "null"], "minimum": 0 },
-        "wait_ms_p90": { "type": ["integer", "null"], "minimum": 0 },
-        "wait_ms_max": { "type": ["integer", "null"], "minimum": 0 },
-        "oldest_queued_ms": { "description": "Eligible wait of the oldest request queued now.", "type": ["integer", "null"], "minimum": 0 },
-        "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" }
+        "granted": { "description": "Grants since the start.", "type": "integer", "minimum": 0 },
+        "timed_out": { "description": "Wait timeouts since the start.", "type": "integer", "minimum": 0 }
       }
     }
   }

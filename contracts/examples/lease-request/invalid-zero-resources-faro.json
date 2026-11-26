@@ -4,6 +4,5 @@
   "cpu_tokens": 0,
   "mem_mib": 0,
   "gpu": "none",
-  "wait_timeout_s": null,
-  "profile_key": "faro:automation:agent"
+  "wait_timeout_s": null
 }

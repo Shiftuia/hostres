@@ -28,7 +28,21 @@ H = "x'" + "00112233445566778899aabbccddeeff" * 2 + "'"
 S = "'0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d'"
 S2 = "'0193a5d0-0001-7000-8000-00000000fa20'"
 LID = lambda k: f"'0193a6f0-2a00-7b11-9c22-0d33e44f{k:04x}'"
-L = "insert into leases(id,host_id,session_id,tenant,request_id,request_sha256,profile_key,class,cpu_tokens,mem_mib,gpu"
+L = "insert into leases(id,session_id,tenant,request_id,request_sha256,class,cpu_tokens,mem_mib,gpu"
+I1 = "'0193a5c0-0000-7000-8000-000000000001'"
+I2 = "'0193a5c0-0000-7000-8000-000000000002'"
+DS = "insert into daemon_starts(instance_id,host_id,boot_id,manager_pid,manager_start_ticks,mode,reset_cause,contract_minor,contract_patch,started_at_ms"
+EV = "insert into events(id,at_ms,epoch,kind,severity,lease_id,session_id,contract_minor,payload_json)"
+EVN = "insert into events(id,at_ms,epoch,kind,severity,contract_minor,payload_json)"
+SW = "insert into switches(key,value,actor,reason_code,at_ms)"
+RC = "insert into usage_receipts(lease_id,measured,held_ms,cpu_usec,mem_peak_bytes,mem_high_events,mem_max_events,mem_oom_kills,finalized_at_ms)"
+
+
+def def_(k):
+    return f"'0193a6f3-aaaa-7bbb-8ccc-dddddddd{k:04d}'"
+
+
+
 
 
 def run(kind, name, sql):
@@ -51,46 +65,57 @@ def bad(name, sql):
     run("bad", name, sql)
 
 
-good("daemon start", "insert into daemon_starts(host_id,boot_id,manager_pid,manager_start_ticks,mode,reset_cause,contract_minor,contract_patch,started_at_ms) values('homeserver','6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b',1234,99,'cgroup','none',0,0,1)")
+good("daemon start", f"{DS}) values({I1},'homeserver','6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b',1234,99,'cgroup','none',0,0,1000)")
 good("session (unbound)", f"insert into sessions(id,secret_sha256,tenant,holder,ttl_s,bind_peer,state,opened_epoch,opened_at_ms,last_heartbeat_at_ms,expires_at_ms) values({S},{H},'variants','engine',60,0,'active',1,1,1,61)")
 good("session (peer-bound)", f"insert into sessions(id,secret_sha256,tenant,holder,ttl_s,bind_peer,peer_pid,peer_start_ticks,state,opened_epoch,opened_at_ms,last_heartbeat_at_ms,expires_at_ms) values({S2},{H},'adhoc','run',30,1,4242,777,'active',1,1,1,31)")
-good("queued interactive lease", f"{L},state,enqueued_at_ms,eligible_since_ms) values({LID(1)},'homeserver',{S},'variants','r1',{H},'variants:render','interactive',6,6144,'exclusive','queued',1,1)")
-good("granted lease", f"{L},state,enqueued_at_ms,granted_at_ms,mode,cpu_weight,mem_high_mib,mem_max_mib) values({LID(2)},'homeserver',{S},'variants','r2',{H},'p','prod',4,12288,'exclusive','granted',1,2,'cgroup',400,12288,18432)")
-good("slots grant", f"{L},state,enqueued_at_ms,granted_at_ms,mode) values({LID(3)},'homeserver',{S},'variants','r9',{H},'p','work',2,0,'none','granted',1,2,'slots')")
-good("same request_id, other session", f"{L},state,enqueued_at_ms) values({LID(4)},'homeserver',{S2},'adhoc','r1',{H},'adhoc:x','work',1,0,'none','queued',1)")
-good("GPU-only lease", f"{L},state,enqueued_at_ms) values({LID(5)},'homeserver',{S},'variants','r5',{H},'p','prod',0,0,'exclusive','queued',1)")
+good("queued interactive lease", f"{L},state,enqueued_at_ms) values({LID(1)},{S},'variants','r1',{H},'interactive',6,6144,'exclusive','queued',1)")
+good("granted lease", f"{L},state,enqueued_at_ms,granted_at_ms,mode,cpu_weight,mem_high_mib,mem_max_mib) values({LID(2)},{S},'variants','r2',{H},'prod',4,12288,'exclusive','granted',1,2,'cgroup',400,12288,18432)")
+good("slots grant", f"{L},state,enqueued_at_ms,granted_at_ms,mode) values({LID(3)},{S},'variants','r9',{H},'work',2,0,'none','granted',1,2,'slots')")
+good("same request_id, other session", f"{L},state,enqueued_at_ms) values({LID(4)},{S2},'adhoc','r1',{H},'work',1,0,'none','queued',1)")
+good("GPU-only lease", f"{L},state,enqueued_at_ms) values({LID(5)},{S},'variants','r5',{H},'prod',0,0,'exclusive','queued',1)")
 good("confirm after grant", f"update leases set confirmed_at_ms=3 where id={LID(2)}")
-good("rejected interactive from faro", f"{L},state,end_reason,enqueued_at_ms,ended_at_ms) values({LID(6)},'homeserver',{S2},'faro','r6',{H},'p','interactive',1,0,'none','rejected','class_not_allowed',1,1)")
+# G-3: a backward wall-clock step must never make a write fail; wall columns are records only.
+good("confirm, wall clock stepped back past the grant", f"update leases set confirmed_at_ms=1 where id={LID(3)}")
+good("granted, wall clock stepped back past the enqueue", f"{L},state,enqueued_at_ms,granted_at_ms,mode) values({LID(7)},{S},'variants','r7',{H},'work',1,0,'none','granted',5000,10,'slots')")
+good("wait_long marker after a backward step", f"update leases set wait_long_alerted_at_ms=9000 where id={LID(7)}")
+good("reclaim done, wall clock stepped back past the start", "update daemon_starts set reclaim_done_at_ms=10 where epoch=1")
+good("ended, wall clock stepped back past the grant", f"update leases set state='released', end_reason='client_release', ended_at_ms=3 where id={LID(7)}")
+good("rejected interactive from faro", f"{L},state,end_reason,enqueued_at_ms,ended_at_ms) values({LID(6)},{S2},'faro','r6',{H},'interactive',1,0,'none','rejected','class_not_allowed',1,1)")
 good("lease_waits row", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(2)},'gpu_held',60000)")
-good("switch", "insert into switches(key,value,actor,reason_code,at_ms) values('pause_work',1,'dima','maintenance',1)")
-good("wait_alert_s switch", "insert into switches(key,value,actor,reason_code,at_ms) values('wait_alert_s',14400,'dima','test',1)")
-good("event", f"insert into events(id,at_ms,epoch,kind,severity,lease_id,session_id,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1203',1,1,'lease_granted','info',{LID(2)},{S},0,'{{\"to_state\":\"granted\"}}')")
-good("confirm denied event", f"insert into events(id,at_ms,epoch,kind,severity,lease_id,session_id,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1205',1,1,'lease_confirm_denied','warning',{LID(2)},{S},0,'{{}}')")
-good("alert event", "insert into events(id,at_ms,epoch,kind,severity,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1204',1,1,'enforcement_error','alert',0,'{}')")
+good("lease_waits grant_preparing (G-4)", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(2)},'grant_preparing',800)")
+good("lease_waits fold (UPSERT adds)", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(2)},'gpu_held',500) on conflict(lease_id,reason) do update set wait_ms=wait_ms+excluded.wait_ms")
+good("pause switch", f"{SW} values('pause_work',1,'dima','maintenance',1)")
+good("capacity switch", f"{SW} values('cpu_capacity_tokens',10,'hq','capacity_change',1)")
+good("event", f"{EV} values({def_(1203)},1,1,'lease_granted','info',{LID(2)},{S},0,'{{\"to_state\":\"granted\"}}')")
+good("confirm denied event", f"{EV} values({def_(1205)},1,1,'lease_confirm_denied','warning',{LID(2)},{S},0,'{{}}')")
+good("alert event", f"{EVN} values({def_(1204)},1,1,'enforcement_error','alert',0,'{{}}')")
+good("switch_changed event", f"{EVN} values({def_(1206)},1,1,'switch_changed','info',0,'{{}}')")
 good("granted -> draining (pending reason)", f"update leases set state='draining', end_reason='session_expired', outcome=NULL where id={LID(2)}")
 good("draining zombie marker", f"update leases set zombie_alerted_at_ms=400000 where id={LID(2)}")
 good("draining -> expired", f"update leases set state='expired', ended_at_ms=9 where id={LID(2)}")
-good("receipt", f"insert into usage_receipts(lease_id,sampled,samples,waited_ms,held_ms,cpu_usec,mem_peak_bytes,mem_high_events,mem_max_events,mem_oom_kills,finalized_at_ms) values({LID(2)},1,3,1,7,100,5,0,0,0,9)")
-good("usage sample", f"insert into usage(lease_id,sampled_at_ms,cpu_usage_usec,mem_current_bytes,mem_peak_bytes,mem_events_high,mem_events_max,mem_events_oom_kill) values({LID(1)},10,5,5,5,0,0,0)")
+good("receipt read at lease end", f"{RC} values({LID(2)},1,7,100,5,0,0,0,9)")
+good("slots receipt", f"insert into usage_receipts(lease_id,measured,held_ms,finalized_at_ms) values({LID(7)},0,1200,9)")
+good("second daemon start", f"{DS}) values({I2},'homeserver','6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b',1234,99,'cgroup','none',0,0,5)")
 good("current switches view", "select * from switches_current")
 
-bad("unknown class", f"{L},state,enqueued_at_ms) values({LID(20)},'h',{S},'variants','r20',{H},'p','urgent',1,0,'none','queued',1)")
-bad("unknown tenant", f"{L},state,enqueued_at_ms) values({LID(21)},'h',{S},'shuffler','r21',{H},'p','work',1,0,'none','queued',1)")
-bad("interactive from faro, queued", f"{L},state,enqueued_at_ms) values({LID(22)},'h',{S2},'faro','r22',{H},'p','interactive',1,0,'none','queued',1)")
-bad("no resources", f"{L},state,enqueued_at_ms) values({LID(23)},'h',{S},'variants','r23',{H},'p','work',0,0,'none','queued',1)")
-bad("missing profile_key", f"insert into leases(id,host_id,session_id,tenant,request_id,request_sha256,class,cpu_tokens,mem_mib,gpu,state,enqueued_at_ms) values({LID(24)},'h',{S},'variants','r24',{H},'work',1,0,'none','queued',1)")
-bad("duplicate request id in session", f"{L},state,enqueued_at_ms) values({LID(25)},'h',{S},'variants','r1',{H},'p','work',1,0,'none','queued',1)")
-bad("id with dashes removed", f"{L},state,enqueued_at_ms) values('0193a6f02a007b119c220d33e44f0099','h',{S},'variants','r26',{H},'p','work',1,0,'none','queued',1)")
-bad("uppercase id", f"{L},state,enqueued_at_ms) values(upper({LID(27)}),'h',{S},'variants','r27',{H},'p','work',1,0,'none','queued',1)")
-bad("removed column parent_lease_id", f"{L},state,enqueued_at_ms,parent_lease_id) values({LID(28)},'h',{S},'variants','r28',{H},'p','work',0,0,'exclusive','queued',1,{LID(3)})")
+bad("unknown class", f"{L},state,enqueued_at_ms) values({LID(20)},{S},'variants','r20',{H},'urgent',1,0,'none','queued',1)")
+bad("unknown tenant", f"{L},state,enqueued_at_ms) values({LID(21)},{S},'shuffler','r21',{H},'work',1,0,'none','queued',1)")
+bad("interactive from faro, queued", f"{L},state,enqueued_at_ms) values({LID(22)},{S2},'faro','r22',{H},'interactive',1,0,'none','queued',1)")
+bad("no resources", f"{L},state,enqueued_at_ms) values({LID(23)},{S},'variants','r23',{H},'work',0,0,'none','queued',1)")
+bad("removed column profile_key (G-16)", f"{L},state,enqueued_at_ms,profile_key) values({LID(24)},{S},'variants','r24',{H},'work',1,0,'none','queued',1,'p')")
+bad("removed column eligible_since_ms (G-3, G-14)", f"{L},state,enqueued_at_ms,eligible_since_ms) values({LID(29)},{S},'variants','r29',{H},'work',1,0,'none','queued',1,1)")
+bad("removed column wait_deadline_ms (G-3)", f"{L},state,enqueued_at_ms,wait_deadline_ms) values({LID(30)},{S},'variants','r30',{H},'work',1,0,'none','queued',1,1)")
+bad("duplicate request id in session", f"{L},state,enqueued_at_ms) values({LID(25)},{S},'variants','r1',{H},'work',1,0,'none','queued',1)")
+bad("id with dashes removed", f"{L},state,enqueued_at_ms) values('0193a6f02a007b119c220d33e44f0099',{S},'variants','r26',{H},'work',1,0,'none','queued',1)")
+bad("uppercase id", f"{L},state,enqueued_at_ms) values(upper({LID(27)}),{S},'variants','r27',{H},'work',1,0,'none','queued',1)")
+bad("removed column parent_lease_id", f"{L},state,enqueued_at_ms,parent_lease_id) values({LID(28)},{S},'variants','r28',{H},'work',0,0,'exclusive','queued',1,{LID(3)})")
 bad("confirm on queued lease", f"update leases set confirmed_at_ms=5 where id={LID(1)}")
-bad("confirm before grant", f"update leases set confirmed_at_ms=1 where id={LID(3)}")
 bad("removed end_reason parent_ended", f"update leases set state='released', end_reason='parent_ended', ended_at_ms=5 where id={LID(3)}")
-bad("granted without grant columns", f"update leases set state='granted', eligible_since_ms=NULL where id={LID(1)}")
+bad("granted without grant columns", f"update leases set state='granted' where id={LID(1)}")
 bad("expired with client_release", f"update leases set state='expired', end_reason='client_release', ended_at_ms=5 where id={LID(3)}")
 bad("draining with final-only reason", f"update leases set state='draining', end_reason='wait_timeout' where id={LID(3)}")
 bad("draining without reason", f"update leases set state='draining' where id={LID(3)}")
-bad("terminal without end_reason", f"update leases set state='cancelled', ended_at_ms=5, eligible_since_ms=NULL where id={LID(1)}")
+bad("terminal without end_reason", f"update leases set state='cancelled', ended_at_ms=5 where id={LID(1)}")
 bad("cancelled with granted_at", f"update leases set state='cancelled', end_reason='client_cancel', ended_at_ms=5 where id={LID(3)}")
 bad("queued with end_reason", f"update leases set end_reason='client_cancel' where id={LID(1)}")
 bad("old outcome yielded", f"update leases set outcome='yielded' where id={LID(3)}")
@@ -99,25 +124,31 @@ bad("mem_high without mem_max", f"update leases set mem_max_mib=NULL where id={L
 bad("zombie marker on granted", f"update leases set zombie_alerted_at_ms=1 where id={LID(3)}")
 bad("lease_waits unknown reason", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(1)},'borrow_cap',5)")
 bad("lease_waits zero", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(1)},'cpu_capacity',0)")
-bad("pause value 2", "insert into switches(key,value,actor,reason_code,at_ms) values('pause_bg',2,'dima','maintenance',1)")
-bad("removed switch key", "insert into switches(key,value,actor,reason_code,at_ms) values('cpu_overcommit_pct',150,'dima','test',1)")
-bad("capacity 0", "insert into switches(key,value,actor,reason_code,at_ms) values('cpu_capacity_tokens',0,'dima','test',1)")
-bad("wait_alert_s too small", "insert into switches(key,value,actor,reason_code,at_ms) values('wait_alert_s',10,'dima','test',1)")
-bad("unknown actor", "insert into switches(key,value,actor,reason_code,at_ms) values('pause_bg',1,'someone','maintenance',1)")
+bad("pause value 2", f"{SW} values('pause_bg',2,'dima','maintenance',1)")
+bad("removed switch key cpu_overcommit_pct", f"{SW} values('cpu_overcommit_pct',150,'dima','test',1)")
+bad("config key as switch wait_alert_s (G-16)", f"{SW} values('wait_alert_s',14400,'dima','test',1)")
+bad("config key as switch mem_reserve_mib (G-16)", f"{SW} values('mem_reserve_mib',8192,'dima','test',1)")
+bad("capacity 0", f"{SW} values('cpu_capacity_tokens',0,'dima','test',1)")
+bad("capacity 300", f"{SW} values('cpu_capacity_tokens',300,'dima','test',1)")
+bad("unknown actor", f"{SW} values('pause_bg',1,'someone','maintenance',1)")
 bad("event update", "update events set kind='lease_released' where seq=1")
-bad("event bad kind", "insert into events(id,at_ms,epoch,kind,severity,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1301',1,1,'loan_opened','info',0,'{}')")
-bad("lease event without session", f"insert into events(id,at_ms,epoch,kind,severity,lease_id,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1302',1,1,'hold_overdue','warning',{LID(2)},0,'{{}}')")
-bad("confirm denied as info", f"insert into events(id,at_ms,epoch,kind,severity,lease_id,session_id,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1305',1,1,'lease_confirm_denied','info',{LID(2)},{S},0,'{{}}')")
-bad("event wrong severity", "insert into events(id,at_ms,epoch,kind,severity,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1303',1,1,'enforcement_error','info',0,'{}')")
-bad("event payload not object", "insert into events(id,at_ms,epoch,kind,severity,contract_minor,payload_json) values('0193a6f3-aaaa-7bbb-8ccc-dddddddd1304',1,1,'paused','info',0,'[1]')")
+bad("event bad kind", f"{EVN} values({def_(1301)},1,1,'loan_opened','info',0,'{{}}')")
+bad("removed event kind paused", f"{EVN} values({def_(1306)},1,1,'paused','info',0,'{{}}')")
+bad("lease event without session", f"insert into events(id,at_ms,epoch,kind,severity,lease_id,contract_minor,payload_json) values({def_(1302)},1,1,'hold_overdue','warning',{LID(2)},0,'{{}}')")
+bad("confirm denied as info", f"{EV} values({def_(1305)},1,1,'lease_confirm_denied','info',{LID(2)},{S},0,'{{}}')")
+bad("event wrong severity", f"{EVN} values({def_(1303)},1,1,'enforcement_error','info',0,'{{}}')")
+bad("event payload not object", f"{EVN} values({def_(1304)},1,1,'switch_changed','info',0,'[1]')")
 bad("session closed by ttl", f"update sessions set state='closed', end_reason='ttl_elapsed', ended_at_ms=5 where id={S}")
 bad("peer_exited on unbound session", f"update sessions set state='expired', end_reason='peer_exited', ended_at_ms=5 where id={S}")
 bad("bound session without peer", f"update sessions set peer_pid=NULL, peer_start_ticks=NULL where id={S2}")
 bad("session active with end", f"update sessions set ended_at_ms=5 where id={S}")
-bad("slots start with manager", "insert into daemon_starts(host_id,boot_id,manager_pid,manager_start_ticks,mode,reset_cause,contract_minor,contract_patch,started_at_ms) values('h','6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b',1,1,'slots','none',0,0,1)")
-bad("receipt unsampled with cpu", f"insert into usage_receipts(lease_id,sampled,samples,waited_ms,held_ms,cpu_usec,finalized_at_ms) values({LID(3)},0,0,1,1,100,9)")
-bad("receipt sampled without mem events", f"insert into usage_receipts(lease_id,sampled,samples,waited_ms,held_ms,cpu_usec,mem_peak_bytes,finalized_at_ms) values({LID(3)},1,1,1,1,100,5,9)")
-bad("usage FK", "insert into usage(lease_id,sampled_at_ms,cpu_usage_usec,mem_current_bytes,mem_peak_bytes,mem_events_high,mem_events_max,mem_events_oom_kill) values('0193a6f0-2a00-7b11-9c22-0d33e44fffff',10,5,5,5,0,0,0)")
+bad("slots start with manager", f"{DS}) values('0193a5c0-0000-7000-8000-000000000003','h','6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b',1,1,'slots','none',0,0,1)")
+bad("duplicate instance_id (G-13)", f"{DS}) values({I1},'homeserver','6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b',1234,99,'cgroup','none',0,0,7)")
+bad("start without instance_id (G-13)", "insert into daemon_starts(host_id,boot_id,mode,reset_cause,contract_minor,contract_patch,started_at_ms) values('h','6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b','slots','none',0,0,1)")
+bad("receipt unmeasured with cpu", f"insert into usage_receipts(lease_id,measured,held_ms,cpu_usec,finalized_at_ms) values({LID(3)},0,1,100,9)")
+bad("receipt measured without mem events", f"insert into usage_receipts(lease_id,measured,held_ms,cpu_usec,mem_peak_bytes,finalized_at_ms) values({LID(3)},1,1,100,5,9)")
+bad("removed receipt column cpu_cores_p90_milli (G-16)", f"insert into usage_receipts(lease_id,measured,held_ms,cpu_cores_p90_milli,finalized_at_ms) values({LID(3)},0,1,5,9)")
+bad("removed table usage (G-16)", f"insert into usage(lease_id,sampled_at_ms) values({LID(1)},10)")
 
 db.executescript(down)
 left = db.execute("select count(*) from sqlite_master where name not like 'sqlite_%'").fetchone()[0]

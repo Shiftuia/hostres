@@ -9,6 +9,5 @@
   "wait_ms_by_reason": {
     "gpu_held": 90000
   },
-  "held_ms": null,
   "usage": null
 }

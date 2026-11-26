@@ -5,6 +5,5 @@
   "mem_mib": 4096,
   "gpu": "none",
   "max_hold_s": 5400,
-  "wait_timeout_s": null,
-  "profile_key": "faro:automation:agent"
+  "wait_timeout_s": null
 }

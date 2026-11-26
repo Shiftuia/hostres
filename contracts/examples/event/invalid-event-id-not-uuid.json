@@ -2,7 +2,7 @@
   "seq": 1203,
   "event_id": "1203",
   "at": "2026-11-26T09:50:00.000Z",
-  "epoch": 3,
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
   "host_id": "homeserver",
   "kind": "lease_granted",
   "severity": "info",

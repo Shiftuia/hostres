@@ -8,6 +8,7 @@
   "env": {
     "HOSTRES_LEASE": "0193a6f2-5555-7aaa-8bbb-ccccdddd0005",
     "HOSTRES_CPU": "2",
+    "HOSTRES_MEM_MIB": "0",
     "HOSTRES_GPU": "none",
     "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
     "OMP_NUM_THREADS": "2",

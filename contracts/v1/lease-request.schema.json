@@ -5,7 +5,7 @@
   "description": "A lease request on behalf of the calling session (tenant comes from the session). It declares the holder's whole need: all resources are granted at once or not at all, and there are no nested or child leases (ADR-0001 §2). Idempotency key: (session, request_id); the replay check compares the SHA-256 of this request after defaults are applied and re-encoded canonically, so spelling a default out or reordering keys is still a replay. A client stores the request it sends before the first submit and replays it byte-for-byte; it never recomputes a field (for example wait_timeout_s) for a retry. Rules checked at enqueue (ADR-0001 §5.2) return lease_rejected with an end_reason.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["request_id", "class", "cpu_tokens", "mem_mib", "gpu", "profile_key"],
+  "required": ["request_id", "class", "cpu_tokens", "mem_mib", "gpu"],
   "properties": {
     "request_id": { "$ref": "common.schema.json#/$defs/request_id" },
     "class": { "$ref": "common.schema.json#/$defs/class" },
@@ -13,8 +13,7 @@
     "mem_mib": { "description": "Declared memory in MiB; MemoryHigh = mem_mib, MemoryMax = mem_mib x mem_max_pct/100.", "type": "integer", "minimum": 0, "maximum": 1048576 },
     "gpu": { "$ref": "common.schema.json#/$defs/gpu" },
     "max_hold_s": { "description": "Declared upper bound on hold time; used for ETAs and the hold_overdue alert. Never enforced by killing.", "type": "integer", "minimum": 1, "maximum": 604800 },
-    "wait_timeout_s": { "description": "null or absent = wait without bound; 0 = try once. Counted from the first enqueue; a replay does not restart it.", "type": ["integer", "null"], "minimum": 0, "maximum": 604800 },
-    "profile_key": { "$ref": "common.schema.json#/$defs/profile_key" },
+    "wait_timeout_s": { "description": "null or absent = wait without bound; 0 = try once (it waits out an in-flight grant preparation, at most 10 s). Compared with the lease's waited_ms; a replay does not restart it.", "type": ["integer", "null"], "minimum": 0, "maximum": 604800 },
     "holder_label": { "$ref": "common.schema.json#/$defs/label" }
   },
   "allOf": [

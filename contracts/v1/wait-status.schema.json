@@ -9,8 +9,8 @@
   "properties": {
     "position": { "description": "1-based position in queue order over all classes (ADR-0001 §5.3).", "type": "integer", "minimum": 1 },
     "class_position": { "description": "1-based position among queued requests of the same class.", "type": "integer", "minimum": 1 },
-    "eligible_wait_ms": { "description": "Wait excluding time while the class was paused; never negative.", "type": "integer", "minimum": 0 },
-    "wait_deadline_at": { "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] },
+    "eligible_wait_ms": { "description": "Waited time minus the time attributed to class_paused; never negative.", "type": "integer", "minimum": 0 },
+    "wait_deadline_at": { "description": "Display: now plus the wait left (wait_timeout_s x 1000 - waited ms); the timeout itself runs on waited time, not on this timestamp.", "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] },
     "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
     "reasons": {
       "description": "Every reason that applies now, in wait_reason precedence order; the first is the primary reason. Never empty.",
@@ -22,10 +22,10 @@
         "required": ["reason", "resource", "short_by", "blocked_by", "eta_at"],
         "properties": {
           "reason": { "$ref": "common.schema.json#/$defs/wait_reason" },
-          "resource": { "description": "null for reasons that name no resource (daemon_recovering, enforcement_unavailable, class_paused, interactive_tenant_limit).", "oneOf": [ { "$ref": "common.schema.json#/$defs/resource" }, { "type": "null" } ] },
+          "resource": { "description": "null for reasons that name no resource (daemon_recovering, enforcement_unavailable, class_paused, interactive_tenant_limit, grant_preparing).", "oneOf": [ { "$ref": "common.schema.json#/$defs/resource" }, { "type": "null" } ] },
           "short_by": { "description": "Shortfall in the resource's unit (tokens, MiB, or 1 for the GPU); null when resource is null.", "type": ["integer", "null"], "minimum": 1 },
-          "blocked_by": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/lease_id" }, "uniqueItems": true },
-          "eta_at": { "description": "Upper-bound estimate from holders' max_hold_s; null when unknown.", "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] }
+          "blocked_by": { "description": "Sorted by the holder's lease seq, so the digest is stable. grant_preparing: the lease being prepared (empty for that lease itself).", "type": "array", "items": { "$ref": "common.schema.json#/$defs/lease_id" }, "uniqueItems": true },
+          "eta_at": { "description": "Upper-bound estimate from holders' max_hold_s, or the 10 s preparation bound for grant_preparing; null when unknown.", "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] }
         }
       }
     }

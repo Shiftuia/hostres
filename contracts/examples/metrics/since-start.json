@@ -1,0 +1,25 @@
+{
+  "host_id": "homeserver",
+  "mode": "cgroup",
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+  "now": "2026-11-26T10:00:42.000Z",
+  "started_at": "2026-11-26T08:00:00.000Z",
+  "last_event_seq": 1250,
+  "classes": {
+    "interactive": { "queued": 1, "charged": 0, "granted": 3, "timed_out": 0 },
+    "prod": { "queued": 0, "charged": 1, "granted": 1, "timed_out": 0 },
+    "work": { "queued": 0, "charged": 2, "granted": 9, "timed_out": 1 },
+    "bg": { "queued": 0, "charged": 0, "granted": 0, "timed_out": 0 }
+  },
+  "capacity": {
+    "cpu_capacity_tokens": 12,
+    "cpu_charged_tokens": 8,
+    "mem_budget_mib": 37888,
+    "mem_charged_mib": 20480,
+    "gpu_held": true
+  },
+  "alerts": {
+    "lease_mem_throttled": 1,
+    "lease_confirm_denied": 2
+  }
+}

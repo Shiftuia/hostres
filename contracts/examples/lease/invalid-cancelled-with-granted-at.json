@@ -18,10 +18,11 @@
     "gpu": "exclusive",
     "max_hold_s": 3600,
     "wait_timeout_s": 3600,
-    "profile_key": "video-studio:render:final",
     "holder_label": "hs-render final"
   },
   "enqueued_at": "2026-11-26T09:49:00.000Z",
   "granted_at": "2026-11-26T09:50:00.000Z",
-  "ended_at": "2026-11-26T10:21:02.000Z"
+  "ended_at": "2026-11-26T10:21:02.000Z",
+  "waited_ms": 0,
+  "wait_ms_by_reason": {}
 }

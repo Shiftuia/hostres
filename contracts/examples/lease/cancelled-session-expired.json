@@ -1,0 +1,28 @@
+{
+  "lease_id": "0193a6f0-2a00-7b11-9c22-0d33e44f5a77",
+  "seq": 53,
+  "host_id": "homeserver",
+  "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+  "tenant": "faro",
+  "session_holder": "faro",
+  "class": "work",
+  "state": "cancelled",
+  "rev": 3,
+  "request": {
+    "request_id": "0193a6ef-0000-7000-8000-00000000c0c1",
+    "class": "work",
+    "cpu_tokens": 4,
+    "mem_mib": 8192,
+    "gpu": "none",
+    "wait_timeout_s": null,
+    "holder_label": "faro steps hostres:test"
+  },
+  "enqueued_at": "2026-11-26T10:00:00.000Z",
+  "end_reason": "session_expired",
+  "ended_at": "2026-11-26T10:09:00.000Z",
+  "waited_ms": 480000,
+  "wait_ms_by_reason": {
+    "cpu_capacity": 300000,
+    "class_paused": 180000
+  }
+}

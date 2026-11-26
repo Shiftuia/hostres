@@ -5,12 +5,11 @@
   "description": "secret is returned once, by open. A client that wants to survive its own restart stores session_id and secret (0600) and resumes with a heartbeat.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["session_id", "host_id", "epoch", "tenant", "holder", "ttl_s", "bind_peer", "state", "opened_at", "expires_at"],
+  "required": ["session_id", "host_id", "tenant", "holder", "ttl_s", "bind_peer", "state", "opened_at", "expires_at"],
   "properties": {
     "session_id": { "$ref": "common.schema.json#/$defs/session_id" },
     "secret": { "$ref": "common.schema.json#/$defs/secret" },
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
-    "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
     "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
     "holder": { "$ref": "common.schema.json#/$defs/label" },
     "ttl_s": { "type": "integer", "minimum": 10, "maximum": 600 },

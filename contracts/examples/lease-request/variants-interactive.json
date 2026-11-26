@@ -6,6 +6,5 @@
   "gpu": "exclusive",
   "max_hold_s": 1800,
   "wait_timeout_s": 1680,
-  "profile_key": "variants:render",
   "holder_label": "variants job 8812"
 }

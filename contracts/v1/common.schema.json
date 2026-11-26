@@ -13,15 +13,15 @@
     },
     "lease_id": { "description": "Lease identity (UUIDv7).", "$ref": "#/$defs/uuid" },
     "session_id": { "description": "Session identity (UUIDv7).", "$ref": "#/$defs/uuid" },
-    "event_id": { "description": "Event identity (UUIDv7). (host_id, event_id) is the idempotency key for anyone who imports events (faro, HQ); seq is only a cursor, because a DB restored from backup re-issues seq values.", "$ref": "#/$defs/uuid" },
+    "event_id": { "description": "Event identity (UUIDv7). (host_id, event_id) is the idempotency key for anyone who imports events (faro, HQ). The resume cursor is (instance_id, seq) of the last imported event (ADR-0001 §14).", "$ref": "#/$defs/uuid" },
     "lease_seq": {
       "description": "Integer assigned by the single writer at enqueue; strictly increasing per host and never reused. It orders the queue inside a class and is the lease's fencing token (there is no separate fence field).",
       "type": "integer",
       "minimum": 1
     },
-    "event_seq": { "description": "Integer assigned by the single writer; strictly increasing. SSE `id:` and the `since=` cursor.", "type": "integer", "minimum": 1 },
+    "event_seq": { "description": "Integer assigned by the single writer; strictly increasing. SSE `id:`; with instance_id it forms the resume cursor.", "type": "integer", "minimum": 1 },
     "switch_seq": { "description": "Integer assigned by the single writer to each switch row; the current value of a key is its row with the highest seq.", "type": "integer", "minimum": 1 },
-    "epoch": { "description": "Daemon start counter (daemon_starts.epoch).", "type": "integer", "minimum": 1 },
+    "instance_id": { "description": "UUIDv7 of one daemon start (daemon_starts.instance_id), new on every start. Every event carries the instance that wrote it. A DB restored from backup lacks the newer starts, so it answers cursor_unknown to a cursor from them.", "$ref": "#/$defs/uuid" },
     "secret": {
       "description": "Opaque bearer secret (session secret or tenant token). 128 random bits, sent back verbatim; the daemon compares SHA-256 digests and never parses it.",
       "type": "string",
@@ -32,7 +32,6 @@
     "boot_id": { "description": "/proc/sys/kernel/random/boot_id.", "type": "string", "format": "uuid" },
     "timestamp": { "description": "RFC 3339 UTC with milliseconds. Display and restart only; deadlines run on the monotonic clock (ADR-0001 §2).", "type": "string", "format": "date-time" },
     "request_id": { "description": "Client idempotency key, unique per session. The same request_id in another session is a new, unrelated request; the daemon never links the two. Opaque: compared whole, never parsed, never used in a unit name or path.", "type": "string", "minLength": 1, "maxLength": 128 },
-    "profile_key": { "description": "Usage grouping key for Ф6 measured admission, e.g. faro:<repo>:<step>. Opaque: grouped by equality, never parsed.", "type": "string", "minLength": 1, "maxLength": 200 },
     "label": { "description": "Display label. Never parsed, never used in a decision.", "type": "string", "minLength": 1, "maxLength": 200 },
     "note": { "description": "Display-only operator note. Never parsed, never used in a decision.", "type": "string", "maxLength": 500 },
     "unit_name": { "description": "systemd unit name derived by the daemon (ADR-0001 §4). Clients pass it through; they never parse it.", "type": "string", "minLength": 1, "maxLength": 255 },
@@ -77,15 +76,16 @@
     "session_end_reason": { "type": "string", "enum": ["client_close", "ttl_elapsed", "peer_exited", "host_reboot"] },
     "outcome": { "description": "Client-reported outcome at release. Informational.", "type": "string", "enum": ["success", "failure", "abandoned"] },
     "wait_reason": {
-      "description": "Order of this list is the precedence used to attribute wait time to one primary reason (ADR-0001 §5.4).",
+      "description": "Order of this list is the precedence used to attribute wait time to one primary reason (ADR-0001 §5.4). grant_preparing: the request would be picked but for the one grant preparation in flight (at most 10 s).",
       "type": "string",
       "enum": [
         "daemon_recovering", "enforcement_unavailable", "class_paused", "interactive_tenant_limit",
-        "reserved_for_earlier", "gpu_held", "gpu_lock_delay", "cpu_capacity", "mem_capacity", "mem_live_floor"
+        "reserved_for_earlier", "gpu_held", "gpu_lock_delay", "cpu_capacity", "mem_capacity", "mem_live_floor",
+        "grant_preparing"
       ]
     },
     "wait_ms_by_reason": {
-      "description": "Milliseconds of wait attributed to each primary wait reason. Absent key = 0. The values sum to the waited time.",
+      "description": "Monotonic milliseconds of wait attributed to each primary wait reason (lease_waits). Absent key = 0. The values sum to waited_ms; daemon downtime is attributed to no reason.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -98,26 +98,16 @@
         "gpu_lock_delay": { "type": "integer", "minimum": 0 },
         "cpu_capacity": { "type": "integer", "minimum": 0 },
         "mem_capacity": { "type": "integer", "minimum": 0 },
-        "mem_live_floor": { "type": "integer", "minimum": 0 }
+        "mem_live_floor": { "type": "integer", "minimum": 0 },
+        "grant_preparing": { "type": "integer", "minimum": 0 }
       }
     },
     "actor": { "type": "string", "enum": ["dima", "randy", "faro", "hq", "cli", "system"] },
     "reason_code": { "type": "string", "enum": ["maintenance", "incident", "deploy", "capacity_change", "test", "operator_request"] },
     "switch_key": {
+      "description": "Runtime switches only (ADR-0001 §10). Every other knob is config, read at start (contracts/README.md).",
       "type": "string",
-      "enum": [
-        "cpu_capacity_tokens", "mem_reserve_mib", "mem_live_floor_mib", "mem_max_pct",
-        "interactive_max_per_tenant", "gpu_lock_delay_s", "drain_alert_s", "wait_alert_s",
-        "pause_interactive", "pause_prod", "pause_work", "pause_bg"
-      ]
-    },
-    "settable_switch_key": {
-      "description": "Keys writable through POST /v1/admin/switches. pause_* keys change only through POST /v1/admin/pause.",
-      "type": "string",
-      "enum": [
-        "cpu_capacity_tokens", "mem_reserve_mib", "mem_live_floor_mib", "mem_max_pct",
-        "interactive_max_per_tenant", "gpu_lock_delay_s", "drain_alert_s", "wait_alert_s"
-      ]
+      "enum": ["cpu_capacity_tokens", "pause_interactive", "pause_prod", "pause_work", "pause_bg"]
     },
     "error_code": {
       "type": "string",
@@ -125,7 +115,7 @@
         "invalid_request", "unauthorized", "forbidden", "unsupported_version",
         "unknown_session", "session_ended", "unknown_lease", "not_owner",
         "lease_released", "lease_expired", "lease_cancelled", "lease_timed_out", "lease_rejected", "lease_revoked",
-        "invalid_transition", "idempotency_conflict", "not_placed",
+        "invalid_transition", "idempotency_conflict", "not_placed", "cursor_unknown",
         "daemon_recovering", "internal"
       ]
     },

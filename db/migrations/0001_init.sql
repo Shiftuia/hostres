@@ -1,26 +1,30 @@
--- hostres schema v1 (ADR-0001). One writer: the daemon. Times are Unix epoch milliseconds (INTEGER), for display and
--- restart only; live deadlines run on the monotonic clock (ADR-0001 §2).
+-- hostres schema v1 (ADR-0001). One writer: the daemon. *_at_ms columns are Unix epoch milliseconds (INTEGER), recorded
+-- for display only: no CHECK compares two of them and no decision reads them (ADR-0001 §2 Clock). Durations that
+-- decisions use are monotonic and stored as durations (lease_waits.wait_ms).
 -- Identity ids are UUIDv7 as canonical lowercase TEXT (36 chars). Ordering, cursors and fencing use INTEGER seq columns
 -- assigned by the single writer (AUTOINCREMENT: never reused inside this database).
 -- Every enum is a CHECK ... IN (...) with the same values as contracts/v1/common.schema.json. No GLOB, LIKE or regex.
 -- Free text exists only as opaque keys, display labels/notes and evidence (never read by a decision):
---   sessions.holder, leases.request_id, leases.holder_label, leases.profile_key, switches.note,
+--   sessions.holder, leases.request_id, leases.holder_label, switches.note,
 --   events.payload_json (validated against contracts/v1/event.schema.json by kind before insert).
 
 -- +goose Up
 
+-- One row per daemon start. instance_id is on every event of that start; an event cursor is (instance_id, seq),
+-- so a DB restored from backup, which lacks the newer starts, rejects a newer cursor (ADR-0001 §14).
 CREATE TABLE daemon_starts (
     epoch               INTEGER PRIMARY KEY AUTOINCREMENT,
+    instance_id         TEXT    NOT NULL UNIQUE CHECK (length(instance_id) = 36 AND lower(instance_id) = instance_id),
     host_id             TEXT    NOT NULL CHECK (length(host_id) BETWEEN 1 AND 63),
     boot_id             TEXT    NOT NULL CHECK (length(boot_id) = 36),
-    manager_pid         INTEGER CHECK (manager_pid IS NULL OR manager_pid > 0),          -- user manager identity (cgroup mode)
+    manager_pid         INTEGER CHECK (manager_pid IS NULL OR manager_pid > 0),          -- user manager identity (procfs)
     manager_start_ticks INTEGER CHECK (manager_start_ticks IS NULL OR manager_start_ticks >= 0),
     mode                TEXT    NOT NULL CHECK (mode IN ('cgroup', 'slots')),
     reset_cause         TEXT    NOT NULL CHECK (reset_cause IN ('none', 'new_boot', 'manager_restarted')),
     contract_minor      INTEGER NOT NULL CHECK (contract_minor >= 0),
     contract_patch      INTEGER NOT NULL CHECK (contract_patch >= 0),
-    started_at_ms       INTEGER NOT NULL,
-    reclaim_done_at_ms  INTEGER CHECK (reclaim_done_at_ms IS NULL OR reclaim_done_at_ms >= started_at_ms),
+    started_at_ms       INTEGER NOT NULL,   -- phase A commit (this row, reset, session renewal) is one transaction
+    reclaim_done_at_ms  INTEGER,            -- phase B (unit listing) committed; NULL = grants still wait
     CHECK ((mode = 'cgroup') = (manager_pid IS NOT NULL)),
     CHECK ((manager_pid IS NULL) = (manager_start_ticks IS NULL))
 ) STRICT;
@@ -39,7 +43,7 @@ CREATE TABLE sessions (
     opened_epoch        INTEGER NOT NULL REFERENCES daemon_starts (epoch),
     opened_at_ms        INTEGER NOT NULL,
     last_heartbeat_at_ms INTEGER NOT NULL,
-    expires_at_ms       INTEGER NOT NULL,
+    expires_at_ms       INTEGER NOT NULL,   -- display; the live deadline is monotonic
     ended_at_ms         INTEGER,
     CHECK ((bind_peer = 1) = (peer_pid IS NOT NULL)),
     CHECK ((peer_pid IS NULL) = (peer_start_ticks IS NULL)),
@@ -50,20 +54,18 @@ CREATE TABLE sessions (
     CHECK (end_reason IS NULL OR end_reason <> 'peer_exited' OR bind_peer = 1)
 ) STRICT;
 
--- One row per request; the same row carries the lease after grant. There are no nested or child leases (ADR-0001 §2),
--- so a row references no other lease and a rejected request stores every field it was sent.
+-- One row per request; the same row carries the lease after grant. No nested or child leases (ADR-0001 §2).
 -- seq orders the queue inside a class and is the fencing token; id is the identity used on the wire and in unit names.
 -- A grant in preparation (D-Bus job in flight, ADR-0001 §7) is in-memory only; the row stays 'queued' until commit.
+-- Wait time, eligible wait and the wait deadline are derived from lease_waits (ADR-0001 §5.4); nothing else stores them.
 CREATE TABLE leases (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
-    host_id             TEXT    NOT NULL CHECK (length(host_id) BETWEEN 1 AND 63),
     session_id          TEXT    NOT NULL REFERENCES sessions (id),
     tenant              TEXT    NOT NULL CHECK (tenant IN ('faro', 'video-studio', 'variants', 'adhoc')),
     request_id          TEXT    NOT NULL CHECK (length(request_id) BETWEEN 1 AND 128),
     request_sha256      BLOB    NOT NULL CHECK (length(request_sha256) = 32),      -- of the canonical request after defaults
     holder_label        TEXT    CHECK (holder_label IS NULL OR length(holder_label) BETWEEN 1 AND 200),
-    profile_key         TEXT    NOT NULL CHECK (length(profile_key) BETWEEN 1 AND 200),
     class               TEXT    NOT NULL CHECK (class IN ('interactive', 'prod', 'work', 'bg')),
     cpu_tokens          INTEGER NOT NULL CHECK (cpu_tokens BETWEEN 0 AND 256),
     mem_mib             INTEGER NOT NULL CHECK (mem_mib BETWEEN 0 AND 1048576),
@@ -79,9 +81,6 @@ CREATE TABLE leases (
                                                       'class_not_allowed')),
     outcome             TEXT    CHECK (outcome IN ('success', 'failure', 'abandoned')),   -- as reported by the client
     enqueued_at_ms      INTEGER NOT NULL,
-    eligible_wait_ms    INTEGER NOT NULL DEFAULT 0 CHECK (eligible_wait_ms >= 0),     -- folded at pause and at restart
-    eligible_since_ms   INTEGER,            -- NULL while the class is paused or the request is not queued
-    wait_deadline_ms    INTEGER,
     granted_at_ms       INTEGER,
     confirmed_at_ms     INTEGER,            -- first hostres exec confirm (ADR-0001 §7); NULL = no payload ever started
     ended_at_ms         INTEGER,
@@ -91,7 +90,7 @@ CREATE TABLE leases (
     cpu_weight          INTEGER CHECK (cpu_weight IS NULL OR cpu_weight BETWEEN 1 AND 10000),
     mem_high_mib        INTEGER CHECK (mem_high_mib IS NULL OR mem_high_mib >= 1),
     mem_max_mib         INTEGER CHECK (mem_max_mib IS NULL OR mem_max_mib >= mem_high_mib),
-    -- "exactly once" alert markers
+    -- "exactly once" alert markers (only their nullness is checked)
     zombie_alerted_at_ms        INTEGER,
     hold_overdue_alerted_at_ms  INTEGER,
     wait_long_alerted_at_ms     INTEGER,
@@ -105,14 +104,11 @@ CREATE TABLE leases (
     CHECK (state NOT IN ('granted', 'draining') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('released', 'expired') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('queued', 'rejected', 'cancelled', 'timed_out') OR (granted_at_ms IS NULL AND mode IS NULL)),
-    CHECK (confirmed_at_ms IS NULL OR (granted_at_ms IS NOT NULL AND confirmed_at_ms >= granted_at_ms)),
-    CHECK (state = 'queued' OR eligible_since_ms IS NULL),
-    CHECK (eligible_since_ms IS NULL OR eligible_since_ms >= enqueued_at_ms),
+    CHECK (confirmed_at_ms IS NULL OR granted_at_ms IS NOT NULL),
     CHECK (mode IS NULL OR mode = 'slots' OR cpu_weight IS NOT NULL),
     CHECK (mode IS NULL OR mode = 'cgroup' OR (cpu_weight IS NULL AND mem_high_mib IS NULL AND mem_max_mib IS NULL)),
     CHECK ((mem_high_mib IS NULL) = (mem_max_mib IS NULL)),
     CHECK (zombie_alerted_at_ms IS NULL OR state IN ('draining', 'released', 'expired', 'revoked')),
-    CHECK (wait_long_alerted_at_ms IS NULL OR granted_at_ms IS NULL OR wait_long_alerted_at_ms <= granted_at_ms),
     -- state <=> end_reason pairs (ADR-0001 §3); draining holds the pending reason
     CHECK (state <> 'draining'  OR end_reason IN ('client_release', 'session_closed', 'session_expired')),
     CHECK (state <> 'released'  OR end_reason IN ('client_release', 'session_closed')),
@@ -125,45 +121,28 @@ CREATE TABLE leases (
 
 CREATE INDEX leases_active ON leases (state) WHERE state IN ('queued', 'granted', 'draining');
 CREATE INDEX leases_session ON leases (session_id);
-CREATE INDEX leases_profile ON leases (tenant, profile_key, ended_at_ms);
 CREATE INDEX leases_ended ON leases (ended_at_ms) WHERE ended_at_ms IS NOT NULL;
 
--- Wait time per primary wait reason, written when the request leaves the queue (ADR-0001 §5.4, §14).
+-- Monotonic wait time per primary wait reason (ADR-0001 §5.4). The writer adds to a row (UPSERT) in the transaction
+-- that publishes a wait change and in the one that ends the queued phase; there is no in-memory accumulator.
+-- waited_ms = sum(wait_ms) of the lease; daemon downtime is attributed to no reason.
 CREATE TABLE lease_waits (
     lease_id            TEXT    NOT NULL REFERENCES leases (id),
     reason              TEXT    NOT NULL CHECK (reason IN ('daemon_recovering', 'enforcement_unavailable', 'class_paused',
                                                            'interactive_tenant_limit', 'reserved_for_earlier', 'gpu_held',
-                                                           'gpu_lock_delay', 'cpu_capacity', 'mem_capacity', 'mem_live_floor')),
+                                                           'gpu_lock_delay', 'cpu_capacity', 'mem_capacity', 'mem_live_floor',
+                                                           'grant_preparing')),
     wait_ms             INTEGER NOT NULL CHECK (wait_ms >= 1),
     PRIMARY KEY (lease_id, reason)
 ) STRICT, WITHOUT ROWID;
 
--- 10 s samples of a charged lease slice (cgroup mode). Counters are raw cgroup totals; receipts hold the deltas.
-CREATE TABLE usage (
-    lease_id            TEXT    NOT NULL REFERENCES leases (id),
-    sampled_at_ms       INTEGER NOT NULL,
-    cpu_usage_usec      INTEGER NOT NULL CHECK (cpu_usage_usec >= 0),
-    mem_current_bytes   INTEGER NOT NULL CHECK (mem_current_bytes >= 0),
-    mem_peak_bytes      INTEGER NOT NULL CHECK (mem_peak_bytes >= 0),
-    cpu_pressure_some_usec INTEGER CHECK (cpu_pressure_some_usec IS NULL OR cpu_pressure_some_usec >= 0),
-    mem_pressure_some_usec INTEGER CHECK (mem_pressure_some_usec IS NULL OR mem_pressure_some_usec >= 0),
-    mem_events_high     INTEGER NOT NULL CHECK (mem_events_high >= 0),
-    mem_events_max      INTEGER NOT NULL CHECK (mem_events_max >= 0),
-    mem_events_oom_kill INTEGER NOT NULL CHECK (mem_events_oom_kill >= 0),
-    PRIMARY KEY (lease_id, sampled_at_ms)
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX usage_time ON usage (sampled_at_ms);
-
--- One summary per lease that was granted, written when it ends (B15). Kept with the lease.
+-- One receipt per lease that was granted, read once from the slice when the lease ends (ADR-0001 §13; B15).
+-- measured = 0 in slots mode: only held_ms is known.
 CREATE TABLE usage_receipts (
     lease_id            TEXT    PRIMARY KEY REFERENCES leases (id),
-    sampled             INTEGER NOT NULL CHECK (sampled IN (0, 1)),
-    samples             INTEGER NOT NULL CHECK (samples >= 0),
-    waited_ms           INTEGER NOT NULL CHECK (waited_ms >= 0),
-    held_ms             INTEGER NOT NULL CHECK (held_ms >= 0),
+    measured            INTEGER NOT NULL CHECK (measured IN (0, 1)),
+    held_ms             INTEGER NOT NULL CHECK (held_ms >= 0),   -- monotonic within one start, else wall difference clamped at 0
     cpu_usec            INTEGER CHECK (cpu_usec IS NULL OR cpu_usec >= 0),
-    cpu_cores_p90_milli INTEGER CHECK (cpu_cores_p90_milli IS NULL OR cpu_cores_p90_milli >= 0),
     mem_peak_bytes      INTEGER CHECK (mem_peak_bytes IS NULL OR mem_peak_bytes >= 0),
     cpu_pressure_some_usec INTEGER CHECK (cpu_pressure_some_usec IS NULL OR cpu_pressure_some_usec >= 0),
     mem_pressure_some_usec INTEGER CHECK (mem_pressure_some_usec IS NULL OR mem_pressure_some_usec >= 0),
@@ -171,14 +150,14 @@ CREATE TABLE usage_receipts (
     mem_max_events      INTEGER CHECK (mem_max_events IS NULL OR mem_max_events >= 0),
     mem_oom_kills       INTEGER CHECK (mem_oom_kills IS NULL OR mem_oom_kills >= 0),
     finalized_at_ms     INTEGER NOT NULL,
-    CHECK (sampled = 1 OR (samples = 0 AND cpu_usec IS NULL AND cpu_cores_p90_milli IS NULL AND mem_peak_bytes IS NULL
-                           AND cpu_pressure_some_usec IS NULL AND mem_pressure_some_usec IS NULL
-                           AND mem_high_events IS NULL AND mem_max_events IS NULL AND mem_oom_kills IS NULL)),
-    CHECK (sampled = 0 OR (cpu_usec IS NOT NULL AND mem_peak_bytes IS NOT NULL AND mem_high_events IS NOT NULL
-                           AND mem_max_events IS NOT NULL AND mem_oom_kills IS NOT NULL))
+    CHECK (measured = 1 OR (cpu_usec IS NULL AND mem_peak_bytes IS NULL
+                            AND cpu_pressure_some_usec IS NULL AND mem_pressure_some_usec IS NULL
+                            AND mem_high_events IS NULL AND mem_max_events IS NULL AND mem_oom_kills IS NULL)),
+    CHECK (measured = 0 OR (cpu_usec IS NOT NULL AND mem_peak_bytes IS NOT NULL AND mem_high_events IS NOT NULL
+                            AND mem_max_events IS NOT NULL AND mem_oom_kills IS NOT NULL))
 ) STRICT;
 
--- Append-only event log; the SSE stream, /v1/metrics and HQ read it. seq is the SSE id and the since= cursor.
+-- Append-only event log; the SSE stream and HQ read it. seq is the SSE id; (instance_id of epoch, seq) is the cursor.
 CREATE TABLE events (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
@@ -189,8 +168,7 @@ CREATE TABLE events (
         'lease_queued', 'lease_rejected', 'lease_granted', 'lease_wait_changed', 'lease_released', 'lease_cancelled',
         'lease_timed_out', 'lease_expired', 'lease_draining', 'lease_revoked',
         'lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'lease_confirm_denied',
-        'gpu_unleased_detected', 'gpu_unleased_cleared', 'orphan_slice',
-        'switch_changed', 'paused', 'resumed',
+        'gpu_unleased_detected', 'gpu_unleased_cleared', 'orphan_slice', 'switch_changed',
         'daemon_started', 'reclaim_done', 'enforcement_error', 'clock_rebased', 'writer_stall')),
     severity            TEXT    NOT NULL CHECK (severity IN ('info', 'warning', 'alert')),
     lease_id            TEXT    REFERENCES leases (id),
@@ -207,14 +185,13 @@ CREATE TABLE events (
     CHECK (severity = CASE
         WHEN kind IN ('gpu_unleased_detected', 'enforcement_error') THEN 'alert'
         WHEN kind IN ('lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'lease_confirm_denied',
-                      'orphan_slice',
-                      'clock_rebased', 'writer_stall') THEN 'warning'
+                      'orphan_slice', 'clock_rebased', 'writer_stall') THEN 'warning'
         ELSE 'info' END)
 ) STRICT;
 
 CREATE INDEX events_lease ON events (lease_id) WHERE lease_id IS NOT NULL;
 CREATE INDEX events_time ON events (at_ms);
-CREATE INDEX events_alerts ON events (at_ms, kind) WHERE severity <> 'info';
+CREATE INDEX events_epoch_kind ON events (epoch, kind) WHERE severity <> 'info';
 
 -- +goose StatementBegin
 CREATE TRIGGER events_append_only BEFORE UPDATE ON events
@@ -223,25 +200,20 @@ BEGIN
 END;
 -- +goose StatementEnd
 
--- Audited integer switches; the current value of a key is its row with the highest seq.
--- Defaults (used when a key has no row) are in contracts/README.md.
+-- Audited runtime switches; the current value of a key is its row with the highest seq. Defaults: contracts/README.md.
+-- Every other knob is config, read at start (ADR-0001 §10).
 CREATE TABLE switches (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     key                 TEXT    NOT NULL CHECK (key IN (
-        'cpu_capacity_tokens', 'mem_reserve_mib', 'mem_live_floor_mib', 'mem_max_pct',
-        'interactive_max_per_tenant', 'gpu_lock_delay_s', 'drain_alert_s', 'wait_alert_s',
-        'pause_interactive', 'pause_prod', 'pause_work', 'pause_bg')),
-    value               INTEGER NOT NULL CHECK (value BETWEEN 0 AND 1048576),
+        'cpu_capacity_tokens', 'pause_interactive', 'pause_prod', 'pause_work', 'pause_bg')),
+    value               INTEGER NOT NULL CHECK (value BETWEEN 0 AND 256),
     actor               TEXT    NOT NULL CHECK (actor IN ('dima', 'randy', 'faro', 'hq', 'cli', 'system')),
     reason_code         TEXT    NOT NULL CHECK (reason_code IN ('maintenance', 'incident', 'deploy', 'capacity_change',
                                                                 'test', 'operator_request')),
     note                TEXT    CHECK (note IS NULL OR length(note) <= 500),   -- display only
     at_ms               INTEGER NOT NULL,
-    CHECK (key NOT IN ('pause_interactive', 'pause_prod', 'pause_work', 'pause_bg') OR value IN (0, 1)),
-    CHECK (key NOT IN ('cpu_capacity_tokens', 'interactive_max_per_tenant') OR value BETWEEN 1 AND 256),
-    CHECK (key <> 'mem_max_pct' OR value BETWEEN 100 AND 400),
-    CHECK (key NOT IN ('gpu_lock_delay_s', 'drain_alert_s') OR value <= 86400),
-    CHECK (key <> 'wait_alert_s' OR value BETWEEN 60 AND 604800)
+    CHECK (key = 'cpu_capacity_tokens' OR value IN (0, 1)),
+    CHECK (key <> 'cpu_capacity_tokens' OR value >= 1)
 ) STRICT;
 
 CREATE INDEX switches_key ON switches (key, seq);
@@ -257,7 +229,6 @@ DROP TABLE switches;
 DROP TRIGGER events_append_only;
 DROP TABLE events;
 DROP TABLE usage_receipts;
-DROP TABLE usage;
 DROP TABLE lease_waits;
 DROP TABLE leases;
 DROP TABLE sessions;

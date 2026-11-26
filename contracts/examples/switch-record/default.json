@@ -1,8 +1,8 @@
 {
   "source": "default",
   "switch_seq": null,
-  "key": "wait_alert_s",
-  "value": 14400,
+  "key": "pause_bg",
+  "value": 0,
   "actor": null,
   "reason_code": null,
   "note": null,

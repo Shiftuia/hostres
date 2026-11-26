@@ -9,6 +9,7 @@
     "HOSTRES_LEASE": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
     "HOSTRES_SLICE": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
     "HOSTRES_CPU": "4",
+    "HOSTRES_MEM_MIB": "12288",
     "HOSTRES_GPU": "exclusive",
     "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
     "OMP_NUM_THREADS": "4",

@@ -6,6 +6,5 @@
   "gpu": "exclusive",
   "max_hold_s": 3600,
   "wait_timeout_s": 3600,
-  "profile_key": "video-studio:render:final",
   "holder_label": "hs-render final"
 }

@@ -3,7 +3,8 @@
 
 It checks that every schema is valid draft 2020-12, that no schema uses `pattern` or
 `patternProperties` (NFR-17), that every $ref resolves, that every example under
-contracts/examples/<schema>/ validates, and that every invalid-*.json example is rejected.
+contracts/examples/<schema>/ validates, that every invalid-*.json example is rejected, and that
+metrics.alerts has exactly the warning and alert event kinds (NFR-18).
 With -v it prints the first error of each invalid example, so the intended rule can be read off.
 
 No regular expressions: the formats used by the contracts (date-time, uuid, hostname, uri)
@@ -147,6 +148,18 @@ for sub in sorted(p for p in example_dir.iterdir() if p.is_dir()):
 for n in sorted(schemas):
     if n != "common.schema.json" and not (example_dir / n[: -len(".schema.json")]).is_dir():
         failures.append(f"{n}: no examples directory")
+
+# metrics.alerts must list exactly the event kinds whose fixed severity is warning or alert (G-12).
+loud = set()
+for rule in schemas["event.schema.json"]["allOf"]:
+    severity = rule["then"].get("properties", {}).get("severity", {}).get("const")
+    kind = rule["if"]["properties"]["kind"]
+    if severity in ("warning", "alert"):
+        loud |= set(kind.get("enum", [kind.get("const")]))
+alert_keys = set(schemas["metrics.schema.json"]["properties"]["alerts"]["properties"])
+if alert_keys != loud:
+    failures.append(f"metrics.alerts keys differ from warning/alert kinds: missing {sorted(loud - alert_keys)}, extra {sorted(alert_keys - loud)}")
+print(f"metrics.alerts = warning/alert event kinds ({len(loud)})")
 
 print(f"schemas: {len(schemas)}, examples checked: {checked}")
 for f in failures:

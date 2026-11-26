@@ -2,7 +2,7 @@
   "seq": 1260,
   "event_id": "0193a6f6-aaaa-7bbb-8ccc-dddddddd1260",
   "at": "2026-11-26T10:03:10.000Z",
-  "epoch": 3,
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
   "host_id": "homeserver",
   "kind": "lease_mem_throttled",
   "severity": "warning",

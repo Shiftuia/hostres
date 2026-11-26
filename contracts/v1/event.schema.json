@@ -2,15 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/event.schema.json",
   "title": "Event (one SSE message of GET /v1/events?since=<seq>; one row of the events table)",
-  "description": "Append-only. The SSE id field equals seq, so a client resumes with since=<last seq>. event_id is the identity, and (host_id, event_id) is the idempotency key for an importer; seq is a cursor only. The payload shape and the severity are fixed by kind (ADR-0001 §14). A client ignores a kind it does not know unless its severity is warning or alert, which it forwards as a generic alert.",
+  "description": "Append-only. The SSE id field equals seq. A client resumes with since=<seq>&instance=<instance_id> of the last event it imported; a DB that does not hold that event from that instance (restored from backup, or another DB) answers 410 cursor_unknown, and the client re-reads from since=0. event_id is the identity, and (host_id, event_id) is the idempotency key for an importer. The payload shape and the severity are fixed by kind (ADR-0001 §14). A client ignores a kind it does not know unless its severity is warning or alert, which it forwards as a generic alert.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["seq", "event_id", "at", "epoch", "host_id", "kind", "severity", "payload"],
+  "required": ["seq", "event_id", "at", "instance_id", "host_id", "kind", "severity", "payload"],
   "properties": {
     "seq": { "$ref": "common.schema.json#/$defs/event_seq" },
     "event_id": { "$ref": "common.schema.json#/$defs/event_id" },
     "at": { "$ref": "common.schema.json#/$defs/timestamp" },
-    "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
+    "instance_id": { "description": "The daemon start that wrote this event.", "$ref": "common.schema.json#/$defs/instance_id" },
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "kind": { "$ref": "#/$defs/kind" },
     "severity": { "$ref": "common.schema.json#/$defs/severity" },
@@ -39,7 +39,7 @@
       "then": { "properties": { "severity": { "const": "info" } } } },
     { "if": { "properties": { "kind": { "const": "orphan_slice" } } },
       "then": { "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "common.schema.json#/$defs/unleased_slice" } } } },
-    { "if": { "properties": { "kind": { "enum": ["switch_changed", "paused", "resumed"] } } },
+    { "if": { "properties": { "kind": { "const": "switch_changed" } } },
       "then": { "properties": { "severity": { "const": "info" }, "payload": { "$ref": "switch-record.schema.json" } } } },
     { "if": { "properties": { "kind": { "const": "daemon_started" } } },
       "then": { "properties": { "severity": { "const": "info" }, "payload": { "$ref": "#/$defs/daemon_payload" } } } },
@@ -60,8 +60,7 @@
         "lease_queued", "lease_rejected", "lease_granted", "lease_wait_changed", "lease_released", "lease_cancelled",
         "lease_timed_out", "lease_expired", "lease_draining", "lease_revoked",
         "lease_zombie", "hold_overdue", "lease_wait_long", "lease_mem_throttled", "lease_confirm_denied",
-        "gpu_unleased_detected", "gpu_unleased_cleared", "orphan_slice",
-        "switch_changed", "paused", "resumed",
+        "gpu_unleased_detected", "gpu_unleased_cleared", "orphan_slice", "switch_changed",
         "daemon_started", "reclaim_done", "enforcement_error", "clock_rebased", "writer_stall"
       ]
     },
@@ -89,10 +88,12 @@
         "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
         "end_reason": { "description": "Final reason, or the pending reason for lease_draining.", "oneOf": [ { "$ref": "common.schema.json#/$defs/end_reason" }, { "type": "null" } ] },
         "outcome": { "$ref": "common.schema.json#/$defs/outcome" },
-        "waited_ms": { "description": "On the event that leaves the queue (granted, cancelled, timed_out, revoked, ...).", "type": "integer", "minimum": 0 },
+        "waited_ms": { "description": "On every transition to a state other than queued, whatever caused it; the same values as the lease view.", "type": "integer", "minimum": 0 },
         "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
         "usage": { "description": "On lease_released, lease_expired and lease_revoked of a lease that was granted (the usage_receipts row); the same object as the lease view's usage.", "$ref": "usage-summary.schema.json" }
-      }
+      },
+      "if": { "properties": { "to_state": { "const": "queued" } } },
+      "else": { "required": ["waited_ms", "wait_ms_by_reason"] }
     },
     "overdue_payload": {
       "type": "object",

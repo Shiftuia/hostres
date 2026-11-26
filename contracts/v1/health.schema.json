@@ -5,14 +5,14 @@
   "description": "status = ok when every applicable check passes; degraded when the daemon serves requests but a check fails (for example D-Bus down in cgroup mode: requests wait with enforcement_unavailable; the daemon never switches to slots mode); failing when the DB is not writable.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "contract_version", "host_id", "mode", "epoch", "recovering", "started_at", "checks"],
+  "required": ["status", "contract_version", "host_id", "mode", "instance_id", "recovering", "started_at", "checks"],
   "properties": {
     "status": { "enum": ["ok", "degraded", "failing"] },
     "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "mode": { "description": "Configured mode (explicit per host).", "$ref": "common.schema.json#/$defs/mode" },
-    "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
-    "recovering": { "type": "boolean" },
+    "instance_id": { "$ref": "common.schema.json#/$defs/instance_id" },
+    "recovering": { "description": "Reclaim phase B (unit listing) has not committed: grants wait; every other call is served (ADR-0001 §8).", "type": "boolean" },
     "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "checks": {
       "type": "array",
