@@ -1,0 +1,10 @@
+{
+  "source": "default",
+  "switch_seq": null,
+  "key": "wait_alert_s",
+  "value": 14400,
+  "actor": null,
+  "reason_code": null,
+  "note": null,
+  "at": null
+}

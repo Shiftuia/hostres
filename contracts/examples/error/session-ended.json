@@ -1,0 +1,5 @@
+{
+  "code": "session_ended",
+  "message": "session expired",
+  "session_end_reason": "ttl_elapsed"
+}

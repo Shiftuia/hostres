@@ -1,0 +1,40 @@
+{
+  "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+  "seq": 47,
+  "host_id": "homeserver",
+  "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+  "tenant": "faro",
+  "session_holder": "faro",
+  "class": "work",
+  "state": "draining",
+  "rev": 5,
+  "request": {
+    "request_id": "01JDGH9B",
+    "class": "work",
+    "cpu_tokens": 4,
+    "mem_mib": 8192,
+    "gpu": "none",
+    "profile_key": "faro:automation:agent"
+  },
+  "enqueued_at": "2026-11-26T09:54:00.000Z",
+  "granted_at": "2026-11-26T09:55:00.000Z",
+  "grant": {
+    "mode": "cgroup",
+    "slice": "res-work-L0193a6e922227aaa8bbbccccdddd0002.slice",
+    "cpu_weight": 400,
+    "mem_high_mib": 8192,
+    "mem_max_mib": 12288,
+    "threads": 4,
+    "env": {
+      "HOSTRES_LEASE": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+      "HOSTRES_SLICE": "res-work-L0193a6e922227aaa8bbbccccdddd0002.slice",
+      "HOSTRES_CPU": "4",
+      "HOSTRES_GPU": "none",
+      "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
+      "OMP_NUM_THREADS": "4",
+      "OPENBLAS_NUM_THREADS": "4",
+      "MKL_NUM_THREADS": "4",
+      "NUMEXPR_MAX_THREADS": "4"
+    }
+  }
+}

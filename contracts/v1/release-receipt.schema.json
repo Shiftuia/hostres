@@ -2,34 +2,31 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/release-receipt.schema.json",
   "title": "POST /v1/leases/{id}/release reply",
-  "description": "state is released, cancelled (release of a queued lease) or draining (processes still run in the slice; the final usage then appears in the lease_released event). usage is null for a lease never granted.",
+  "description": "state is released, cancelled (release of a queued lease) or draining (processes still run in the slice; the final usage then appears in the lease_released event). usage is null for a lease never granted and while draining.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["lease_id", "state", "outcome", "replay", "waited_ms", "held_ms", "usage", "lent_cpu_token_ms", "borrowed_cpu_token_ms"],
+  "required": ["lease_id", "seq", "state", "end_reason", "outcome", "replay", "waited_ms", "wait_ms_by_reason", "held_ms", "usage"],
   "properties": {
     "lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
+    "seq": { "$ref": "common.schema.json#/$defs/lease_seq" },
     "state": { "enum": ["released", "cancelled", "draining"] },
-    "end_reason": { "enum": ["client_release", "client_cancel"] },
+    "end_reason": { "description": "For draining, the pending reason.", "enum": ["client_release", "client_cancel"] },
     "outcome": { "$ref": "common.schema.json#/$defs/outcome" },
     "replay": { "description": "true when this release was already applied.", "type": "boolean" },
     "waited_ms": { "type": "integer", "minimum": 0 },
+    "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
     "held_ms": { "type": ["integer", "null"], "minimum": 0 },
-    "usage": { "oneOf": [ { "$ref": "usage-summary.schema.json" }, { "type": "null" } ] },
-    "lent_cpu_token_ms": { "type": "integer", "minimum": 0 },
-    "borrowed_cpu_token_ms": { "type": "integer", "minimum": 0 }
+    "usage": { "oneOf": [ { "$ref": "usage-summary.schema.json" }, { "type": "null" } ] }
   },
   "allOf": [
     {
       "if": { "properties": { "state": { "const": "cancelled" } } },
-      "then": { "required": ["end_reason"], "properties": { "end_reason": { "const": "client_cancel" }, "held_ms": { "type": "null" }, "usage": { "type": "null" } } }
-    },
-    {
-      "if": { "properties": { "state": { "const": "released" } } },
-      "then": { "required": ["end_reason"], "properties": { "end_reason": { "const": "client_release" }, "held_ms": { "type": "integer" } } }
+      "then": { "properties": { "end_reason": { "const": "client_cancel" }, "held_ms": { "type": "null" }, "usage": { "type": "null" } } },
+      "else": { "properties": { "end_reason": { "const": "client_release" }, "held_ms": { "type": "integer" } } }
     },
     {
       "if": { "properties": { "state": { "const": "draining" } } },
-      "then": { "not": { "required": ["end_reason"] }, "properties": { "held_ms": { "type": "integer" } } }
+      "then": { "properties": { "usage": { "type": "null" } } }
     }
   ]
 }

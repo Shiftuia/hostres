@@ -1,16 +1,19 @@
 {
-  "event_id": 4000,
-  "at": "2026-11-26T10:00:00.000Z",
+  "seq": 1190,
+  "event_id": "0193a6f5-aaaa-7bbb-8ccc-dddddddd1190",
+  "at": "2026-11-26T09:30:00.000Z",
   "epoch": 3,
   "host_id": "homeserver",
   "kind": "paused",
+  "severity": "info",
   "payload": {
-    "switch_id": 40,
+    "source": "row",
+    "switch_seq": 8,
     "key": "pause_work",
     "value": 1,
     "actor": "dima",
     "reason_code": "maintenance",
     "note": "kernel update",
-    "at": "2026-11-26T10:00:00.000Z"
+    "at": "2026-11-26T09:30:00.000Z"
   }
 }

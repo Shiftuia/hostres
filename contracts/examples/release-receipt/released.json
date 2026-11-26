@@ -1,21 +1,26 @@
 {
-  "lease_id": 104,
+  "lease_id": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+  "seq": 44,
   "state": "released",
   "end_reason": "client_release",
   "outcome": "success",
   "replay": false,
-  "waited_ms": 201000,
-  "held_ms": 842000,
+  "waited_ms": 60000,
+  "wait_ms_by_reason": {
+    "gpu_held": 60000
+  },
+  "held_ms": 1862000,
   "usage": {
     "sampled": true,
-    "samples": 84,
-    "wall_ms": 842000,
-    "cpu_usec": 4610000000,
-    "cpu_cores_p90_milli": 5900,
-    "mem_peak_bytes": 4831838208,
-    "gpu_engine_ns": 512000000000,
-    "gpu_vram_peak_bytes": 1073741824
-  },
-  "lent_cpu_token_ms": 0,
-  "borrowed_cpu_token_ms": 1684000
+    "samples": 186,
+    "wall_ms": 1862000,
+    "cpu_usec": 5821000000,
+    "cpu_cores_p90_milli": 3820,
+    "mem_peak_bytes": 9663676416,
+    "cpu_pressure_some_usec": 41000000,
+    "mem_pressure_some_usec": 0,
+    "mem_high_events": 0,
+    "mem_max_events": 0,
+    "mem_oom_kills": 0
+  }
 }

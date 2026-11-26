@@ -1,46 +1,54 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/event.schema.json",
-  "title": "Event (one SSE message of GET /v1/events?since=<event_id>; one row of the events table)",
-  "description": "Append-only. The SSE id field equals event_id, so a client resumes with since=<last id>. The payload shape is fixed by kind.",
+  "title": "Event (one SSE message of GET /v1/events?since=<seq>; one row of the events table)",
+  "description": "Append-only. The SSE id field equals seq, so a client resumes with since=<last seq>. event_id is the identity. The payload shape and the severity are fixed by kind (ADR-0001 §14).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["event_id", "at", "epoch", "host_id", "kind", "payload"],
+  "required": ["seq", "event_id", "at", "epoch", "host_id", "kind", "severity", "payload"],
   "properties": {
+    "seq": { "$ref": "common.schema.json#/$defs/event_seq" },
     "event_id": { "$ref": "common.schema.json#/$defs/event_id" },
     "at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "kind": { "$ref": "#/$defs/kind" },
+    "severity": { "$ref": "common.schema.json#/$defs/severity" },
     "lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
     "session_id": { "$ref": "common.schema.json#/$defs/session_id" },
     "payload": { "type": "object" }
   },
   "allOf": [
     { "if": { "properties": { "kind": { "enum": ["session_opened", "session_closed", "session_expired"] } } },
-      "then": { "required": ["session_id"], "properties": { "payload": { "$ref": "#/$defs/session_payload" } } } },
+      "then": { "required": ["session_id"], "properties": { "severity": { "const": "info" }, "payload": { "$ref": "#/$defs/session_payload" } } } },
     { "if": { "properties": { "kind": { "enum": ["lease_queued", "lease_rejected", "lease_granted", "lease_released", "lease_cancelled", "lease_timed_out", "lease_expired", "lease_draining", "lease_revoked"] } } },
-      "then": { "required": ["lease_id", "session_id"], "properties": { "payload": { "$ref": "#/$defs/transition_payload" } } } },
+      "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "info" }, "payload": { "$ref": "#/$defs/transition_payload" } } } },
     { "if": { "properties": { "kind": { "const": "lease_wait_changed" } } },
-      "then": { "required": ["lease_id"], "properties": { "payload": { "$ref": "wait-status.schema.json" } } } },
-    { "if": { "properties": { "kind": { "enum": ["lease_zombie", "hold_overdue"] } } },
-      "then": { "required": ["lease_id"], "properties": { "payload": { "$ref": "#/$defs/overdue_payload" } } } },
-    { "if": { "properties": { "kind": { "enum": ["loan_opened", "loan_closed", "loan_overdue"] } } },
-      "then": { "required": ["lease_id"], "properties": { "payload": { "$ref": "loan.schema.json" } } } },
-    { "if": { "properties": { "kind": { "enum": ["yield_requested", "yield_acked", "yield_withdrawn", "yield_completed", "yield_overdue"] } } },
-      "then": { "required": ["lease_id"], "properties": { "payload": { "$ref": "yield-request.schema.json" } } } },
+      "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "info" }, "payload": { "$ref": "wait-status.schema.json" } } } },
+    { "if": { "properties": { "kind": { "enum": ["lease_zombie", "hold_overdue", "lease_wait_long"] } } },
+      "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/overdue_payload" } } } },
+    { "if": { "properties": { "kind": { "const": "lease_mem_throttled" } } },
+      "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/throttle_payload" } } } },
     { "if": { "properties": { "kind": { "enum": ["gpu_unleased_detected", "gpu_unleased_cleared"] } } },
       "then": { "properties": { "payload": { "$ref": "#/$defs/gpu_unleased_payload" } } } },
+    { "if": { "properties": { "kind": { "const": "gpu_unleased_detected" } } },
+      "then": { "properties": { "severity": { "const": "alert" } } } },
+    { "if": { "properties": { "kind": { "const": "gpu_unleased_cleared" } } },
+      "then": { "properties": { "severity": { "const": "info" } } } },
     { "if": { "properties": { "kind": { "const": "orphan_slice" } } },
-      "then": { "properties": { "payload": { "$ref": "common.schema.json#/$defs/unleased_slice" } } } },
+      "then": { "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "common.schema.json#/$defs/unleased_slice" } } } },
     { "if": { "properties": { "kind": { "enum": ["switch_changed", "paused", "resumed"] } } },
-      "then": { "properties": { "payload": { "$ref": "switch-record.schema.json" } } } },
+      "then": { "properties": { "severity": { "const": "info" }, "payload": { "$ref": "switch-record.schema.json" } } } },
     { "if": { "properties": { "kind": { "const": "daemon_started" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/daemon_payload" } } } },
+      "then": { "properties": { "severity": { "const": "info" }, "payload": { "$ref": "#/$defs/daemon_payload" } } } },
     { "if": { "properties": { "kind": { "const": "reclaim_done" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/reclaim_payload" } } } },
+      "then": { "properties": { "severity": { "const": "info" }, "payload": { "$ref": "#/$defs/reclaim_payload" } } } },
     { "if": { "properties": { "kind": { "const": "enforcement_error" } } },
-      "then": { "properties": { "payload": { "$ref": "#/$defs/enforcement_payload" } } } }
+      "then": { "properties": { "severity": { "const": "alert" }, "payload": { "$ref": "#/$defs/enforcement_payload" } } } },
+    { "if": { "properties": { "kind": { "const": "clock_rebased" } } },
+      "then": { "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/clock_payload" } } } },
+    { "if": { "properties": { "kind": { "const": "writer_stall" } } },
+      "then": { "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/stall_payload" } } } }
   ],
   "$defs": {
     "kind": {
@@ -48,37 +56,40 @@
       "enum": [
         "session_opened", "session_closed", "session_expired",
         "lease_queued", "lease_rejected", "lease_granted", "lease_wait_changed", "lease_released", "lease_cancelled",
-        "lease_timed_out", "lease_expired", "lease_draining", "lease_zombie", "lease_revoked", "hold_overdue",
-        "loan_opened", "loan_closed", "loan_overdue",
-        "yield_requested", "yield_acked", "yield_withdrawn", "yield_completed", "yield_overdue",
+        "lease_timed_out", "lease_expired", "lease_draining", "lease_revoked",
+        "lease_zombie", "hold_overdue", "lease_wait_long", "lease_mem_throttled",
         "gpu_unleased_detected", "gpu_unleased_cleared", "orphan_slice",
         "switch_changed", "paused", "resumed",
-        "daemon_started", "reclaim_done", "enforcement_error"
+        "daemon_started", "reclaim_done", "enforcement_error", "clock_rebased", "writer_stall"
       ]
     },
     "session_payload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tenant", "holder", "ttl_s"],
+      "required": ["tenant", "holder", "ttl_s", "bind_peer"],
       "properties": {
         "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
         "holder": { "$ref": "common.schema.json#/$defs/label" },
         "ttl_s": { "type": "integer", "minimum": 10, "maximum": 600 },
+        "bind_peer": { "type": "boolean" },
         "end_reason": { "$ref": "common.schema.json#/$defs/session_end_reason" }
       }
     },
     "transition_payload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["from_state", "to_state", "class", "tenant", "end_reason", "drain_cause"],
+      "required": ["seq", "from_state", "to_state", "class", "tenant", "end_reason"],
       "properties": {
+        "seq": { "$ref": "common.schema.json#/$defs/lease_seq" },
         "from_state": { "oneOf": [ { "$ref": "common.schema.json#/$defs/lease_state" }, { "type": "null" } ] },
         "to_state": { "$ref": "common.schema.json#/$defs/lease_state" },
         "class": { "$ref": "common.schema.json#/$defs/class" },
         "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
-        "end_reason": { "oneOf": [ { "$ref": "common.schema.json#/$defs/end_reason" }, { "type": "null" } ] },
-        "drain_cause": { "oneOf": [ { "$ref": "common.schema.json#/$defs/drain_cause" }, { "type": "null" } ] },
-        "usage": { "description": "Present on lease_released, lease_expired and lease_revoked of a lease that was granted (the usage_receipts row).", "$ref": "usage-summary.schema.json" }
+        "end_reason": { "description": "Final reason, or the pending reason for lease_draining.", "oneOf": [ { "$ref": "common.schema.json#/$defs/end_reason" }, { "type": "null" } ] },
+        "outcome": { "$ref": "common.schema.json#/$defs/outcome" },
+        "waited_ms": { "description": "On the event that leaves the queue (granted, cancelled, timed_out, revoked, ...).", "type": "integer", "minimum": 0 },
+        "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
+        "usage": { "description": "On lease_released, lease_expired and lease_revoked of a lease that was granted (the usage_receipts row).", "$ref": "usage-summary.schema.json" }
       }
     },
     "overdue_payload": {
@@ -90,6 +101,18 @@
         "overdue_s": { "type": "integer", "minimum": 0 }
       }
     },
+    "throttle_payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mem_high_events", "mem_max_events", "mem_oom_kills", "mem_high_mib", "mem_current_bytes"],
+      "properties": {
+        "mem_high_events": { "type": "integer", "minimum": 0 },
+        "mem_max_events": { "type": "integer", "minimum": 0 },
+        "mem_oom_kills": { "type": "integer", "minimum": 0 },
+        "mem_high_mib": { "type": "integer", "minimum": 1 },
+        "mem_current_bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
     "gpu_unleased_payload": {
       "type": "object",
       "additionalProperties": false,
@@ -99,25 +122,25 @@
     "daemon_payload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["boot_id", "mode", "contract_version", "new_boot"],
+      "required": ["boot_id", "mode", "contract_version", "reset_cause"],
       "properties": {
         "boot_id": { "$ref": "common.schema.json#/$defs/boot_id" },
         "mode": { "$ref": "common.schema.json#/$defs/mode" },
         "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
-        "new_boot": { "type": "boolean" }
+        "reset_cause": { "description": "Why leases of earlier epochs were ended as host_reboot, if they were.", "enum": ["none", "new_boot", "manager_restarted"] }
       }
     },
     "reclaim_payload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sessions_renewed", "slices_kept", "slices_recreated", "slices_stopped", "slices_orphaned", "leases_ended_by_reboot"],
+      "required": ["sessions_renewed", "sessions_ended", "slices_kept", "slices_stopped", "slices_orphaned", "leases_ended"],
       "properties": {
         "sessions_renewed": { "type": "integer", "minimum": 0 },
+        "sessions_ended": { "type": "integer", "minimum": 0 },
         "slices_kept": { "type": "integer", "minimum": 0 },
-        "slices_recreated": { "type": "integer", "minimum": 0 },
         "slices_stopped": { "type": "integer", "minimum": 0 },
         "slices_orphaned": { "type": "integer", "minimum": 0 },
-        "leases_ended_by_reboot": { "type": "integer", "minimum": 0 }
+        "leases_ended": { "type": "integer", "minimum": 0 }
       }
     },
     "enforcement_payload": {
@@ -125,9 +148,24 @@
       "additionalProperties": false,
       "required": ["operation", "unit", "dbus_error"],
       "properties": {
-        "operation": { "enum": ["start_unit", "set_property", "stop_unit", "list_units", "read_cgroup"] },
-        "unit": { "type": "string", "maxLength": 256 },
-        "dbus_error": { "description": "D-Bus error name, evidence only.", "type": "string", "maxLength": 256 }
+        "operation": { "enum": ["start_unit", "set_property", "stop_unit", "list_units", "read_cgroup", "job_wait"] },
+        "unit": { "$ref": "common.schema.json#/$defs/unit_name" },
+        "dbus_error": { "description": "D-Bus error name or job result, evidence only.", "type": "string", "maxLength": 256 }
+      }
+    },
+    "clock_payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wall_minus_mono_ms"],
+      "properties": { "wall_minus_mono_ms": { "description": "Divergence that triggered the re-base (signed).", "type": "integer" } }
+    },
+    "stall_payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stall_ms", "sessions_extended"],
+      "properties": {
+        "stall_ms": { "type": "integer", "minimum": 1000 },
+        "sessions_extended": { "type": "integer", "minimum": 0 }
       }
     }
   }

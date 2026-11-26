@@ -1,0 +1,5 @@
+{
+  "code": "enforcement_unavailable",
+  "message": "d-bus down",
+  "retry_after_s": 5
+}

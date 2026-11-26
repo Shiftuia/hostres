@@ -1,0 +1,10 @@
+{
+  "status": "ok",
+  "contract_version": "1.0.0",
+  "host_id": "homeserver",
+  "mode": "cgroup",
+  "epoch": 3,
+  "recovering": false,
+  "started_at": "2026-11-26T08:00:00.000Z",
+  "checks": []
+}

@@ -2,17 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/health.schema.json",
   "title": "GET /v1/health reply",
-  "description": "status = ok when every check passes; degraded when the daemon serves requests but a check fails (for example D-Bus down: no grants); failing when the DB is not writable.",
+  "description": "status = ok when every applicable check passes; degraded when the daemon serves requests but a check fails (for example D-Bus down in cgroup mode: requests wait with enforcement_unavailable; the daemon never switches to slots mode); failing when the DB is not writable.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "contract_version", "host_id", "mode", "epoch", "recovering", "checks"],
+  "required": ["status", "contract_version", "host_id", "mode", "epoch", "recovering", "started_at", "checks"],
   "properties": {
     "status": { "enum": ["ok", "degraded", "failing"] },
     "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
-    "mode": { "$ref": "common.schema.json#/$defs/mode" },
+    "mode": { "description": "Configured mode (explicit per host).", "$ref": "common.schema.json#/$defs/mode" },
     "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
     "recovering": { "type": "boolean" },
+    "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "checks": {
       "type": "array",
       "items": {
@@ -20,7 +21,10 @@
         "additionalProperties": false,
         "required": ["check", "result"],
         "properties": {
-          "check": { "enum": ["db_writable", "dbus_reachable", "class_slices_present", "gpu_scan", "recovery_done", "clock_monotonic"] },
+          "check": {
+            "description": "clock_monotonic: no wall/monotonic divergence > 2 s in the last 10 min. mode_prerequisites: cgroup v2, user manager on D-Bus, cpu+memory delegated (cgroup mode only).",
+            "enum": ["db_writable", "dbus_reachable", "mode_prerequisites", "class_slices_present", "gpu_scan", "recovery_done", "clock_monotonic"]
+          },
           "result": { "enum": ["ok", "failed", "not_applicable"] }
         }
       }

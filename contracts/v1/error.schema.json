@@ -12,6 +12,7 @@
     "lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
     "lease_state": { "$ref": "common.schema.json#/$defs/lease_state" },
     "end_reason": { "$ref": "common.schema.json#/$defs/end_reason" },
+    "session_end_reason": { "$ref": "common.schema.json#/$defs/session_end_reason" },
     "retry_after_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
     "field_errors": {
       "type": "array",
@@ -20,7 +21,7 @@
         "additionalProperties": false,
         "required": ["pointer", "keyword"],
         "properties": {
-          "pointer": { "description": "JSON Pointer into the request body.", "type": "string" },
+          "pointer": { "description": "JSON Pointer into the request body.", "type": "string", "maxLength": 512 },
           "keyword": { "description": "The failing JSON Schema keyword, or a daemon rule name.", "type": "string", "maxLength": 64 }
         }
       }
@@ -32,7 +33,11 @@
       "then": { "required": ["lease_id", "lease_state", "end_reason"] }
     },
     {
-      "if": { "properties": { "code": { "enum": ["daemon_recovering", "enforcement_unavailable"] } } },
+      "if": { "properties": { "code": { "const": "session_ended" } } },
+      "then": { "required": ["session_end_reason"] }
+    },
+    {
+      "if": { "properties": { "code": { "const": "daemon_recovering" } } },
       "then": { "required": ["retry_after_s"] }
     }
   ]

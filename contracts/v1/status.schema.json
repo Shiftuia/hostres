@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/status.schema.json",
   "title": "GET /v1/status reply",
-  "description": "Live state for HQ, faro and the CLI. leases holds every non-terminal lease: charged ones first by lease_id, then queued ones in queue order.",
+  "description": "Live state for HQ, faro and the CLI. leases holds every non-terminal lease: charged ones first by seq, then queued ones in queue order. switches holds every switch key exactly once (source row or default).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["host_id", "mode", "epoch", "boot_id", "contract_version", "now", "recovering", "capacity", "pauses", "switches", "leases", "loans", "unleased_slices", "psi"],
+  "required": ["host_id", "mode", "epoch", "boot_id", "contract_version", "now", "recovering", "capacity", "pauses", "switches", "leases", "unleased_slices", "psi"],
   "properties": {
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "mode": { "$ref": "common.schema.json#/$defs/mode" },
@@ -22,39 +22,35 @@
         "cpu": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["capacity_tokens", "overcommit_pct", "effective_tokens", "charged_tokens", "free_tokens", "borrowed_open_tokens"],
+          "required": ["capacity_tokens", "charged_tokens", "free_tokens"],
           "properties": {
             "capacity_tokens": { "type": "integer", "minimum": 1 },
-            "overcommit_pct": { "type": "integer", "minimum": 50 },
-            "effective_tokens": { "type": "integer", "minimum": 1 },
             "charged_tokens": { "type": "integer", "minimum": 0 },
-            "free_tokens": { "description": "Negative while an interactive lease is over capacity on loans.", "type": "integer" },
-            "borrowed_open_tokens": { "type": "integer", "minimum": 0 }
+            "free_tokens": { "description": "Negative only after an operator lowered capacity below the charge.", "type": "integer" }
           }
         },
         "mem": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["total_mb", "reserve_mb", "budget_mb", "charged_mb", "free_mb", "available_mb", "borrowed_open_mb"],
+          "required": ["total_mib", "reserve_mib", "budget_mib", "charged_mib", "free_mib", "available_mib"],
           "properties": {
-            "total_mb": { "type": "integer", "minimum": 0 },
-            "reserve_mb": { "type": "integer", "minimum": 0 },
-            "budget_mb": { "type": "integer" },
-            "charged_mb": { "type": "integer", "minimum": 0 },
-            "free_mb": { "type": "integer" },
-            "available_mb": { "description": "Live MemAvailable.", "type": "integer", "minimum": 0 },
-            "borrowed_open_mb": { "type": "integer", "minimum": 0 }
+            "total_mib": { "type": "integer", "minimum": 0 },
+            "reserve_mib": { "type": "integer", "minimum": 0 },
+            "budget_mib": { "type": "integer" },
+            "charged_mib": { "type": "integer", "minimum": 0 },
+            "free_mib": { "type": "integer" },
+            "available_mib": { "description": "Live MemAvailable.", "type": "integer", "minimum": 0 }
           }
         },
         "gpu": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["present", "device", "holder_lease_id", "lock_delay_until", "scan"],
+          "required": ["present", "render_minor", "holder_lease_id", "lock_delay_until", "scan"],
           "properties": {
             "present": { "type": "boolean" },
-            "device": { "type": ["string", "null"], "pattern": "^/dev/dri/renderD[0-9]+$" },
+            "render_minor": { "description": "Device /dev/dri/renderD<render_minor>; null when absent.", "type": ["integer", "null"], "minimum": 128, "maximum": 255 },
             "holder_lease_id": { "oneOf": [ { "$ref": "common.schema.json#/$defs/lease_id" }, { "type": "null" } ] },
-            "lock_delay_until": { "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] },
+            "lock_delay_until": { "description": "Slots mode only; always null in cgroup mode.", "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] },
             "scan": {
               "type": "object",
               "additionalProperties": false,
@@ -70,9 +66,8 @@
       }
     },
     "pauses": { "$ref": "pause-state.schema.json" },
-    "switches": { "description": "Current value of every switch key (latest row).", "type": "array", "items": { "$ref": "switch-record.schema.json" } },
+    "switches": { "type": "array", "items": { "$ref": "switch-record.schema.json" } },
     "leases": { "type": "array", "items": { "$ref": "lease.schema.json" } },
-    "loans": { "description": "Open loans.", "type": "array", "items": { "$ref": "loan.schema.json" } },
     "unleased_slices": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/unleased_slice" } },
     "psi": {
       "description": "Host PSI some avg10 in basis points (1/100 %); null in slots mode or when unreadable.",

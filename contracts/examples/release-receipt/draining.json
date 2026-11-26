@@ -1,0 +1,12 @@
+{
+  "lease_id": "0193a6dc-1111-7aaa-8bbb-ccccdddd0001",
+  "seq": 41,
+  "state": "draining",
+  "end_reason": "client_release",
+  "outcome": "failure",
+  "replay": true,
+  "waited_ms": 0,
+  "wait_ms_by_reason": {},
+  "held_ms": 1200000,
+  "usage": null
+}

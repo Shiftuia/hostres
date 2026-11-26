@@ -1,0 +1,10 @@
+{
+  "request_id": "studio:render:2f9c",
+  "class": "prod",
+  "cpu_tokens": 4,
+  "mem_mib": 12288,
+  "gpu": "exclusive",
+  "max_hold_s": 3600,
+  "wait_timeout_s": 3600,
+  "holder_label": "hs-render final"
+}

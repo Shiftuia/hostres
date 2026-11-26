@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/switch-set.schema.json",
-  "title": "POST /v1/admin/switches request",
-  "description": "Sets one integer switch, audited. Ranges per key are in contracts/README.md and in the DDL CHECK; out-of-range values fail with invalid_request. Reply: switch-record.",
+  "title": "POST /v1/admin/switches request (admin socket only)",
+  "description": "Sets one integer switch, audited. Ranges per key are in contracts/README.md and in the DDL CHECK; out-of-range values fail with invalid_request. Reply: switch-record with source=row.",
   "type": "object",
   "additionalProperties": false,
   "required": ["key", "value", "actor", "reason_code"],
@@ -15,32 +15,20 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "key": { "enum": ["gpu_block_on_unleased", "interactive_allow_faro", "interactive_allow_video_studio", "interactive_allow_variants", "interactive_allow_adhoc"] } } },
-      "then": { "properties": { "value": { "enum": [0, 1] } } }
-    },
-    {
       "if": { "properties": { "key": { "enum": ["cpu_capacity_tokens", "interactive_max_per_tenant"] } } },
       "then": { "properties": { "value": { "minimum": 1, "maximum": 256 } } }
-    },
-    {
-      "if": { "properties": { "key": { "const": "cpu_overcommit_pct" } } },
-      "then": { "properties": { "value": { "minimum": 50, "maximum": 300 } } }
     },
     {
       "if": { "properties": { "key": { "const": "mem_max_pct" } } },
       "then": { "properties": { "value": { "minimum": 100, "maximum": 400 } } }
     },
     {
-      "if": { "properties": { "key": { "const": "max_borrow_cpu_tokens" } } },
-      "then": { "properties": { "value": { "maximum": 256 } } }
-    },
-    {
-      "if": { "properties": { "key": { "enum": ["gpu_yield_max_s", "gpu_holder_max_ttl_s", "gpu_lock_delay_s", "drain_alert_s", "loan_alert_s"] } } },
+      "if": { "properties": { "key": { "enum": ["gpu_lock_delay_s", "drain_alert_s"] } } },
       "then": { "properties": { "value": { "maximum": 86400 } } }
     },
     {
-      "if": { "properties": { "key": { "enum": ["gpu_yield_max_s", "gpu_holder_max_ttl_s"] } } },
-      "then": { "properties": { "value": { "minimum": 10 } } }
+      "if": { "properties": { "key": { "const": "wait_alert_s" } } },
+      "then": { "properties": { "value": { "minimum": 60, "maximum": 604800 } } }
     }
   ]
 }

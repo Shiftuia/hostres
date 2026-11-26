@@ -1,8 +1,0 @@
-{
-  "request_id": "x",
-  "class": "work",
-  "cpu_tokens": 2,
-  "mem_mb": 0,
-  "gpu": "exclusive",
-  "yield_mode": "safe_point"
-}

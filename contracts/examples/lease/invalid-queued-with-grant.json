@@ -1,84 +1,62 @@
 {
-  "lease_id": 104,
+  "lease_id": "0193a6f0-2a00-7b11-9c22-0d33e44f5a66",
+  "seq": 52,
   "host_id": "homeserver",
-  "session_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "session_id": "0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d",
   "tenant": "variants",
-  "holder": "automation-video-variant",
+  "session_holder": "video-variant-engine",
   "class": "interactive",
   "state": "queued",
-  "rev": 4,
+  "rev": 1,
   "request": {
-    "request_id": "variants:job-8f2c:1",
+    "request_id": "variants:job-8812:0193a6f0",
     "class": "interactive",
     "cpu_tokens": 6,
-    "mem_mb": 6144,
+    "mem_mib": 6144,
     "gpu": "exclusive",
-    "wait_timeout_s": 1500,
-    "max_hold_s": 1200,
+    "max_hold_s": 1800,
+    "wait_timeout_s": 1680,
     "profile_key": "variants:render",
-    "holder_label": "variants:job-8f2c"
+    "holder_label": "variants job 8812"
   },
   "enqueued_at": "2026-11-26T10:00:00.000Z",
-  "granted_at": "2026-11-26T10:03:21.000Z",
-  "grant": {
-    "mode": "cgroup",
-    "fence": 104,
-    "slice": "res-interactive-L104.slice",
-    "cpu_weight": 600,
-    "mem_high_mb": 6144,
-    "mem_max_mb": 9216,
-    "env": {
-      "HOSTRES_LEASE": "104",
-      "HOSTRES_FENCE": "104",
-      "HOSTRES_SLICE": "res-interactive-L104.slice",
-      "HOSTRES_CPU": "6",
-      "HOSTRES_GPU": "exclusive",
-      "HOSTRES_ENDPOINT": "unix:/run/user/1000/hostres/hostres.sock",
-      "OMP_NUM_THREADS": "6",
-      "OPENBLAS_NUM_THREADS": "6",
-      "MKL_NUM_THREADS": "6",
-      "NUMEXPR_MAX_THREADS": "6"
-    }
-  },
-  "borrow": {
-    "borrowed_cpu_tokens": 2,
-    "borrowed_mem_mb": 0,
-    "loans": [
-      {
-        "loan_id": 31,
-        "borrower_lease_id": 104,
-        "lender_lease_id": 102,
-        "resource": "cpu",
-        "amount": 2,
-        "opened_at": "2026-11-26T10:03:21.000Z",
-        "closed_at": null,
-        "close_reason": null
-      }
-    ]
-  },
   "wait": {
     "position": 1,
-    "score": 10000,
-    "eligible_wait_ms": 0,
-    "wait_deadline_at": "2026-11-26T10:25:00.000Z",
+    "class_position": 1,
+    "eligible_wait_ms": 42000,
+    "wait_deadline_at": "2026-11-26T10:28:00.000Z",
+    "wait_ms_by_reason": {
+      "gpu_held": 42000
+    },
     "reasons": [
       {
         "reason": "gpu_held",
         "resource": "gpu",
         "short_by": 1,
         "blocked_by": [
-          103
+          "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7"
         ],
-        "eta_s": 200
-      },
-      {
-        "reason": "gpu_yield_pending",
-        "resource": "gpu",
-        "blocked_by": [
-          103
-        ],
-        "eta_s": 200
+        "eta_at": "2026-11-26T10:20:00.000Z"
       }
     ]
+  },
+  "grant": {
+    "mode": "cgroup",
+    "slice": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
+    "cpu_weight": 400,
+    "mem_high_mib": 12288,
+    "mem_max_mib": 18432,
+    "threads": 4,
+    "env": {
+      "HOSTRES_LEASE": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+      "HOSTRES_SLICE": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
+      "HOSTRES_CPU": "4",
+      "HOSTRES_GPU": "exclusive",
+      "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
+      "OMP_NUM_THREADS": "4",
+      "OPENBLAS_NUM_THREADS": "4",
+      "MKL_NUM_THREADS": "4",
+      "NUMEXPR_MAX_THREADS": "4"
+    }
   }
 }

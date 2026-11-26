@@ -13,20 +13,20 @@
   },
   "$defs": {
     "entry": {
-      "description": "Last pause_<class> switch row. since/actor/reason_code are null only if the class was never paused or resumed.",
+      "description": "Last pause_<class> switch row. since/actor/reason_code/switch_seq are null only if the class was never paused or resumed.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["paused", "since", "actor", "reason_code", "note", "switch_id"],
+      "required": ["paused", "since", "actor", "reason_code", "note", "switch_seq"],
       "properties": {
         "paused": { "type": "boolean" },
         "since": { "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] },
         "actor": { "oneOf": [ { "$ref": "common.schema.json#/$defs/actor" }, { "type": "null" } ] },
         "reason_code": { "oneOf": [ { "$ref": "common.schema.json#/$defs/reason_code" }, { "type": "null" } ] },
         "note": { "oneOf": [ { "$ref": "common.schema.json#/$defs/note" }, { "type": "null" } ] },
-        "switch_id": { "oneOf": [ { "$ref": "common.schema.json#/$defs/switch_id" }, { "type": "null" } ] }
+        "switch_seq": { "oneOf": [ { "$ref": "common.schema.json#/$defs/switch_seq" }, { "type": "null" } ] }
       },
       "if": { "properties": { "paused": { "const": true } } },
-      "then": { "properties": { "since": { "type": "string" }, "actor": { "type": "string" }, "reason_code": { "type": "string" }, "switch_id": { "type": "integer" } } }
+      "then": { "properties": { "since": { "type": "string" }, "actor": { "type": "string" }, "reason_code": { "type": "string" }, "switch_seq": { "type": "integer" } } }
     }
   }
 }

@@ -1,25 +1,20 @@
 {
   "position": 1,
-  "score": 10000,
-  "eligible_wait_ms": 0,
-  "wait_deadline_at": "2026-11-26T10:25:00.000Z",
+  "class_position": 1,
+  "eligible_wait_ms": 42000,
+  "wait_deadline_at": "2026-11-26T10:28:00.000Z",
+  "wait_ms_by_reason": {
+    "gpu_held": 42000
+  },
   "reasons": [
     {
       "reason": "gpu_held",
       "resource": "gpu",
       "short_by": 1,
       "blocked_by": [
-        103
+        "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7"
       ],
-      "eta_s": 200
-    },
-    {
-      "reason": "gpu_yield_pending",
-      "resource": "gpu",
-      "blocked_by": [
-        103
-      ],
-      "eta_s": 200
+      "eta_at": "2026-11-26T10:20:00.000Z"
     }
   ]
 }

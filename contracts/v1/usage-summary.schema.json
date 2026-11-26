@@ -1,20 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/usage-summary.schema.json",
-  "title": "Usage summary of one lease (receipt, status)",
-  "description": "From 10 s samples of the lease slice (cgroup mode). In slots mode sampled=false and only wall_ms is known. Input for Ф6 measured admission, grouped by (tenant, profile_key).",
+  "title": "Usage summary of one granted lease (receipt)",
+  "description": "From 10 s samples of the lease slice (cgroup mode): cpu.stat, memory.current/peak, memory.events and the slice's cpu/memory.pressure totals. In slots mode sampled=false and only wall_ms is known. mem_high_events > 0 means the lease was throttled above its declared memory (MemoryHigh). Input for Ф6 measured admission, grouped by (tenant, profile_key).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["sampled", "samples", "wall_ms", "cpu_usec", "cpu_cores_p90_milli", "mem_peak_bytes", "gpu_engine_ns", "gpu_vram_peak_bytes"],
+  "required": ["sampled", "samples", "wall_ms", "cpu_usec", "cpu_cores_p90_milli", "mem_peak_bytes", "cpu_pressure_some_usec", "mem_pressure_some_usec", "mem_high_events", "mem_max_events", "mem_oom_kills"],
   "properties": {
     "sampled": { "type": "boolean" },
     "samples": { "type": "integer", "minimum": 0 },
-    "wall_ms": { "type": "integer", "minimum": 0 },
-    "cpu_usec": { "type": ["integer", "null"], "minimum": 0 },
+    "wall_ms": { "description": "Held time: grant to end.", "type": "integer", "minimum": 0 },
+    "cpu_usec": { "description": "cpu.stat usage_usec over the lease.", "type": ["integer", "null"], "minimum": 0 },
     "cpu_cores_p90_milli": { "description": "p90 over sample intervals of cores used, x1000.", "type": ["integer", "null"], "minimum": 0 },
     "mem_peak_bytes": { "type": ["integer", "null"], "minimum": 0 },
-    "gpu_engine_ns": { "type": ["integer", "null"], "minimum": 0 },
-    "gpu_vram_peak_bytes": { "type": ["integer", "null"], "minimum": 0 }
+    "cpu_pressure_some_usec": { "description": "Growth of cpu.pressure some total over the lease (PSI stall time).", "type": ["integer", "null"], "minimum": 0 },
+    "mem_pressure_some_usec": { "description": "Growth of memory.pressure some total over the lease.", "type": ["integer", "null"], "minimum": 0 },
+    "mem_high_events": { "description": "Growth of memory.events high (throttling above MemoryHigh).", "type": ["integer", "null"], "minimum": 0 },
+    "mem_max_events": { "description": "Growth of memory.events max (allocation hit MemoryMax).", "type": ["integer", "null"], "minimum": 0 },
+    "mem_oom_kills": { "description": "Growth of memory.events oom_kill.", "type": ["integer", "null"], "minimum": 0 }
   },
   "if": { "properties": { "sampled": { "const": false } } },
   "then": {
@@ -23,8 +26,20 @@
       "cpu_usec": { "type": "null" },
       "cpu_cores_p90_milli": { "type": "null" },
       "mem_peak_bytes": { "type": "null" },
-      "gpu_engine_ns": { "type": "null" },
-      "gpu_vram_peak_bytes": { "type": "null" }
+      "cpu_pressure_some_usec": { "type": "null" },
+      "mem_pressure_some_usec": { "type": "null" },
+      "mem_high_events": { "type": "null" },
+      "mem_max_events": { "type": "null" },
+      "mem_oom_kills": { "type": "null" }
+    }
+  },
+  "else": {
+    "properties": {
+      "cpu_usec": { "type": "integer" },
+      "mem_peak_bytes": { "type": "integer" },
+      "mem_high_events": { "type": "integer" },
+      "mem_max_events": { "type": "integer" },
+      "mem_oom_kills": { "type": "integer" }
     }
   }
 }

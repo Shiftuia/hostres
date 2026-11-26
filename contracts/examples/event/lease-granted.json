@@ -1,17 +1,23 @@
 {
-  "event_id": 5010,
-  "at": "2026-11-26T10:03:21.000Z",
+  "seq": 1203,
+  "event_id": "0193a6f3-aaaa-7bbb-8ccc-dddddddd1203",
+  "at": "2026-11-26T09:50:00.000Z",
   "epoch": 3,
   "host_id": "homeserver",
   "kind": "lease_granted",
-  "lease_id": 104,
-  "session_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "severity": "info",
+  "lease_id": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+  "session_id": "0193a5d0-0002-7000-8000-0000000b21d6",
   "payload": {
+    "seq": 44,
     "from_state": "queued",
     "to_state": "granted",
-    "class": "interactive",
-    "tenant": "variants",
+    "class": "prod",
+    "tenant": "video-studio",
     "end_reason": null,
-    "drain_cause": null
+    "waited_ms": 60000,
+    "wait_ms_by_reason": {
+      "gpu_held": 60000
+    }
   }
 }

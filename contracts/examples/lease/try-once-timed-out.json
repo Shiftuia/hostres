@@ -1,0 +1,40 @@
+{
+  "lease_id": "0193a6c0-3333-7aaa-8bbb-ccccdddd0003",
+  "seq": 30,
+  "host_id": "homeserver",
+  "session_id": "0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d",
+  "tenant": "variants",
+  "session_holder": "video-variant-engine",
+  "class": "interactive",
+  "state": "timed_out",
+  "end_reason": "wait_timeout",
+  "rev": 3,
+  "request": {
+    "request_id": "variants:try",
+    "class": "interactive",
+    "cpu_tokens": 6,
+    "mem_mib": 6144,
+    "gpu": "exclusive",
+    "max_hold_s": 1800,
+    "wait_timeout_s": 0,
+    "profile_key": "variants:render",
+    "holder_label": "variants job 8812"
+  },
+  "enqueued_at": "2026-11-26T10:00:00.000Z",
+  "ended_at": "2026-11-26T10:00:00.010Z",
+  "wait": {
+    "position": 1,
+    "class_position": 1,
+    "eligible_wait_ms": 10,
+    "wait_deadline_at": "2026-11-26T10:28:00.000Z",
+    "wait_ms_by_reason": {
+      "enforcement_unavailable": 10
+    },
+    "reasons": [
+      {
+        "reason": "enforcement_unavailable",
+        "blocked_by": []
+      }
+    ]
+  }
+}

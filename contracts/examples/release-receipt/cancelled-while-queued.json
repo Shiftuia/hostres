@@ -1,12 +1,14 @@
 {
-  "lease_id": 105,
+  "lease_id": "0193a6f0-2a00-7b11-9c22-0d33e44f5a66",
+  "seq": 52,
   "state": "cancelled",
   "end_reason": "client_cancel",
   "outcome": "abandoned",
   "replay": false,
-  "waited_ms": 30000,
+  "waited_ms": 90000,
+  "wait_ms_by_reason": {
+    "gpu_held": 90000
+  },
   "held_ms": null,
-  "usage": null,
-  "lent_cpu_token_ms": 0,
-  "borrowed_cpu_token_ms": 0
+  "usage": null
 }

@@ -1,0 +1,14 @@
+{
+  "seq": 1261,
+  "event_id": "0193a6f6-aaaa-7bbb-8ccc-dddddddd1261",
+  "at": "2026-11-26T10:03:10.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "enforcement_error",
+  "severity": "info",
+  "payload": {
+    "operation": "start_unit",
+    "unit": "res-work-L0193a6e922227aaa8bbbccccdddd0002.slice",
+    "dbus_error": "org.freedesktop.DBus.Error.NoReply"
+  }
+}

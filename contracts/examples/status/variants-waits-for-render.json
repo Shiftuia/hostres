@@ -1,0 +1,328 @@
+{
+  "host_id": "homeserver",
+  "mode": "cgroup",
+  "epoch": 3,
+  "boot_id": "6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b",
+  "contract_version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "now": "2026-11-26T10:00:42.000Z",
+  "recovering": false,
+  "capacity": {
+    "cpu": {
+      "capacity_tokens": 12,
+      "charged_tokens": 8,
+      "free_tokens": 4
+    },
+    "mem": {
+      "total_mib": 46080,
+      "reserve_mib": 8192,
+      "budget_mib": 37888,
+      "charged_mib": 20480,
+      "free_mib": 17408,
+      "available_mib": 21000
+    },
+    "gpu": {
+      "present": true,
+      "render_minor": 128,
+      "holder_lease_id": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+      "lock_delay_until": null,
+      "scan": {
+        "scan_scope": "own_uid",
+        "scanned_at": "2026-11-26T10:00:30.000Z",
+        "unleased": []
+      }
+    }
+  },
+  "pauses": {
+    "interactive": {
+      "paused": false,
+      "since": null,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "switch_seq": null
+    },
+    "prod": {
+      "paused": false,
+      "since": null,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "switch_seq": null
+    },
+    "work": {
+      "paused": false,
+      "since": null,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "switch_seq": null
+    },
+    "bg": {
+      "paused": false,
+      "since": null,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "switch_seq": null
+    }
+  },
+  "switches": [
+    {
+      "source": "row",
+      "switch_seq": 3,
+      "key": "cpu_capacity_tokens",
+      "value": 12,
+      "actor": "dima",
+      "reason_code": "capacity_change",
+      "note": "nproc, no overcommit",
+      "at": "2026-11-26T08:00:00.000Z"
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "mem_reserve_mib",
+      "value": 8192,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "mem_live_floor_mib",
+      "value": 2048,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "mem_max_pct",
+      "value": 150,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "interactive_max_per_tenant",
+      "value": 1,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "gpu_lock_delay_s",
+      "value": 15,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "drain_alert_s",
+      "value": 300,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "wait_alert_s",
+      "value": 14400,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "pause_interactive",
+      "value": 0,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "pause_prod",
+      "value": 0,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "pause_work",
+      "value": 0,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    },
+    {
+      "source": "default",
+      "switch_seq": null,
+      "key": "pause_bg",
+      "value": 0,
+      "actor": null,
+      "reason_code": null,
+      "note": null,
+      "at": null
+    }
+  ],
+  "leases": [
+    {
+      "lease_id": "0193a6dc-1111-7aaa-8bbb-ccccdddd0001",
+      "seq": 41,
+      "host_id": "homeserver",
+      "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+      "tenant": "faro",
+      "session_holder": "faro",
+      "class": "work",
+      "state": "granted",
+      "rev": 2,
+      "request": {
+        "request_id": "01JDGH7Q4S2X9Y0ZB8C3D5E6F7",
+        "class": "work",
+        "cpu_tokens": 4,
+        "mem_mib": 8192,
+        "gpu": "none",
+        "profile_key": "faro:video-studio:checks"
+      },
+      "enqueued_at": "2026-11-26T09:40:00.000Z",
+      "granted_at": "2026-11-26T09:40:00.020Z",
+      "grant": {
+        "mode": "cgroup",
+        "slice": "res-work-L0193a6dc11117aaa8bbbccccdddd0001.slice",
+        "cpu_weight": 400,
+        "mem_high_mib": 8192,
+        "mem_max_mib": 12288,
+        "threads": 4,
+        "env": {
+          "HOSTRES_LEASE": "0193a6dc-1111-7aaa-8bbb-ccccdddd0001",
+          "HOSTRES_SLICE": "res-work-L0193a6dc11117aaa8bbbccccdddd0001.slice",
+          "HOSTRES_CPU": "4",
+          "HOSTRES_GPU": "none",
+          "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
+          "OMP_NUM_THREADS": "4",
+          "OPENBLAS_NUM_THREADS": "4",
+          "MKL_NUM_THREADS": "4",
+          "NUMEXPR_MAX_THREADS": "4"
+        }
+      }
+    },
+    {
+      "lease_id": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+      "seq": 44,
+      "host_id": "homeserver",
+      "session_id": "0193a5d0-0002-7000-8000-0000000b21d6",
+      "tenant": "video-studio",
+      "session_holder": "pipeline-bridge",
+      "class": "prod",
+      "state": "granted",
+      "rev": 2,
+      "request": {
+        "request_id": "studio:render:2f9c",
+        "class": "prod",
+        "cpu_tokens": 4,
+        "mem_mib": 12288,
+        "gpu": "exclusive",
+        "max_hold_s": 3600,
+        "wait_timeout_s": 3600,
+        "profile_key": "video-studio:render:final",
+        "holder_label": "hs-render final"
+      },
+      "enqueued_at": "2026-11-26T09:49:00.000Z",
+      "granted_at": "2026-11-26T09:50:00.000Z",
+      "grant": {
+        "mode": "cgroup",
+        "slice": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
+        "cpu_weight": 400,
+        "mem_high_mib": 12288,
+        "mem_max_mib": 18432,
+        "threads": 4,
+        "env": {
+          "HOSTRES_LEASE": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+          "HOSTRES_SLICE": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
+          "HOSTRES_CPU": "4",
+          "HOSTRES_GPU": "exclusive",
+          "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
+          "OMP_NUM_THREADS": "4",
+          "OPENBLAS_NUM_THREADS": "4",
+          "MKL_NUM_THREADS": "4",
+          "NUMEXPR_MAX_THREADS": "4"
+        }
+      }
+    },
+    {
+      "lease_id": "0193a6f0-2a00-7b11-9c22-0d33e44f5a66",
+      "seq": 52,
+      "host_id": "homeserver",
+      "session_id": "0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d",
+      "tenant": "variants",
+      "session_holder": "video-variant-engine",
+      "class": "interactive",
+      "state": "queued",
+      "rev": 1,
+      "request": {
+        "request_id": "variants:job-8812:0193a6f0",
+        "class": "interactive",
+        "cpu_tokens": 6,
+        "mem_mib": 6144,
+        "gpu": "exclusive",
+        "max_hold_s": 1800,
+        "wait_timeout_s": 1680,
+        "profile_key": "variants:render",
+        "holder_label": "variants job 8812"
+      },
+      "enqueued_at": "2026-11-26T10:00:00.000Z",
+      "wait": {
+        "position": 1,
+        "class_position": 1,
+        "eligible_wait_ms": 42000,
+        "wait_deadline_at": "2026-11-26T10:28:00.000Z",
+        "wait_ms_by_reason": {
+          "gpu_held": 42000
+        },
+        "reasons": [
+          {
+            "reason": "gpu_held",
+            "resource": "gpu",
+            "short_by": 1,
+            "blocked_by": [
+              "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7"
+            ],
+            "eta_at": "2026-11-26T10:20:00.000Z"
+          }
+        ]
+      }
+    }
+  ],
+  "unleased_slices": [],
+  "psi": {
+    "cpu_some_avg10_bp": 1250,
+    "mem_some_avg10_bp": 0
+  }
+}

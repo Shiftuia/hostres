@@ -2,63 +2,73 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/lease.schema.json",
   "title": "Lease view",
-  "description": "Reply to POST /v1/leases, GET /v1/leases/{id} (long-poll on rev), yield-ack and revoke. State tables: ADR-0001 §3. rev grows on every change of this view, including wait reasons.",
+  "description": "Reply to POST /v1/leases, GET /v1/leases/{id} (long-poll on rev) and revoke. State tables: ADR-0001 §3. lease_id is the identity; seq orders the queue and is the fencing token. rev grows on every state change and on every change of the wait-reason digest.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["lease_id", "host_id", "session_id", "tenant", "holder", "class", "state", "rev", "request", "enqueued_at"],
+  "required": ["lease_id", "seq", "host_id", "session_id", "tenant", "session_holder", "class", "state", "rev", "request", "enqueued_at"],
   "properties": {
     "lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
+    "seq": { "$ref": "common.schema.json#/$defs/lease_seq" },
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "session_id": { "$ref": "common.schema.json#/$defs/session_id" },
     "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
-    "holder": { "$ref": "common.schema.json#/$defs/label" },
+    "session_holder": { "description": "The session's holder label (the request's own label is request.holder_label).", "$ref": "common.schema.json#/$defs/label" },
     "class": { "$ref": "common.schema.json#/$defs/class" },
     "state": { "$ref": "common.schema.json#/$defs/lease_state" },
-    "end_reason": { "$ref": "common.schema.json#/$defs/end_reason" },
-    "drain_cause": { "$ref": "common.schema.json#/$defs/drain_cause" },
+    "end_reason": { "description": "Final reason in a terminal state; the pending reason while draining.", "$ref": "common.schema.json#/$defs/end_reason" },
+    "outcome": { "description": "Present once the client released or closed with an outcome.", "$ref": "common.schema.json#/$defs/outcome" },
     "rev": { "type": "integer", "minimum": 0 },
     "request": { "$ref": "lease-request.schema.json" },
     "enqueued_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "granted_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "ended_at": { "$ref": "common.schema.json#/$defs/timestamp" },
-    "wait": { "$ref": "wait-status.schema.json" },
-    "grant": { "$ref": "grant.schema.json" },
-    "yield": { "$ref": "yield-request.schema.json" },
-    "borrow": { "$ref": "borrow.schema.json" }
+    "wait": { "description": "Live wait status while queued; the last one for timed_out.", "$ref": "wait-status.schema.json" },
+    "grant": { "$ref": "grant.schema.json" }
   },
   "allOf": [
     {
       "if": { "properties": { "state": { "const": "queued" } } },
       "then": {
         "required": ["wait"],
-        "not": { "anyOf": [ { "required": ["grant"] }, { "required": ["granted_at"] }, { "required": ["end_reason"] }, { "required": ["ended_at"] }, { "required": ["yield"] }, { "required": ["borrow"] } ] }
+        "not": { "anyOf": [ { "required": ["grant"] }, { "required": ["granted_at"] }, { "required": ["end_reason"] }, { "required": ["ended_at"] }, { "required": ["outcome"] } ] }
       }
     },
     {
-      "if": { "properties": { "state": { "$ref": "common.schema.json#/$defs/charged_lease_state" } } },
+      "if": { "properties": { "state": { "const": "granted" } } },
       "then": {
         "required": ["grant", "granted_at"],
         "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["end_reason"] }, { "required": ["ended_at"] } ] }
       }
     },
     {
-      "if": { "properties": { "state": { "const": "yield_requested" } } },
-      "then": { "required": ["yield"] }
-    },
-    {
       "if": { "properties": { "state": { "const": "draining" } } },
-      "then": { "required": ["drain_cause"] },
-      "else": { "not": { "required": ["drain_cause"] } }
+      "then": {
+        "required": ["grant", "granted_at", "end_reason"],
+        "properties": { "end_reason": { "$ref": "common.schema.json#/$defs/pending_end_reason" } },
+        "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["ended_at"] } ] }
+      }
     },
     {
       "if": { "properties": { "state": { "$ref": "common.schema.json#/$defs/terminal_lease_state" } } },
-      "then": { "required": ["end_reason", "ended_at"], "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["grant"] } ] } }
+      "then": { "required": ["end_reason", "ended_at"], "not": { "required": ["grant"] } }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["rejected", "cancelled", "timed_out"] } } },
+      "then": { "not": { "required": ["granted_at"] } }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["released", "expired"] } } },
+      "then": { "required": ["granted_at"] }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["granted", "draining", "released", "expired", "cancelled", "rejected", "revoked"] } } },
+      "then": { "not": { "required": ["wait"] } }
     },
     { "if": { "properties": { "state": { "const": "released" } } }, "then": { "properties": { "end_reason": { "enum": ["client_release", "session_closed", "parent_ended"] } } } },
     { "if": { "properties": { "state": { "const": "expired" } } }, "then": { "properties": { "end_reason": { "enum": ["session_expired", "host_reboot"] } } } },
     { "if": { "properties": { "state": { "const": "cancelled" } } }, "then": { "properties": { "end_reason": { "enum": ["client_cancel", "session_closed", "session_expired", "parent_ended", "host_reboot"] } } } },
     { "if": { "properties": { "state": { "const": "timed_out" } } }, "then": { "properties": { "end_reason": { "const": "wait_timeout" } } } },
-    { "if": { "properties": { "state": { "const": "rejected" } } }, "then": { "properties": { "end_reason": { "enum": ["infeasible", "class_not_allowed", "gpu_yield_required", "parent_invalid"] } } } },
+    { "if": { "properties": { "state": { "const": "rejected" } } }, "then": { "properties": { "end_reason": { "enum": ["infeasible", "class_not_allowed", "parent_invalid"] } } } },
     { "if": { "properties": { "state": { "const": "revoked" } } }, "then": { "properties": { "end_reason": { "const": "operator_revoke" } } } }
   ]
 }

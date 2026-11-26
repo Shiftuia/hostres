@@ -1,20 +1,19 @@
 {
   "mode": "cgroup",
-  "fence": 104,
-  "slice": "res-interactive-L104.slice",
-  "cpu_weight": 600,
-  "mem_high_mb": 6144,
-  "mem_max_mb": 9216,
+  "slice": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
+  "cpu_weight": 400,
+  "mem_high_mib": 12288,
+  "mem_max_mib": 18432,
+  "threads": 4,
   "env": {
-    "HOSTRES_LEASE": "104",
-    "HOSTRES_FENCE": "104",
-    "HOSTRES_SLICE": "res-interactive-L104.slice",
-    "HOSTRES_CPU": "6",
+    "HOSTRES_LEASE": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+    "HOSTRES_SLICE": "res-prod-L0193a6e87f107c018d021e03f4a5b6c7.slice",
+    "HOSTRES_CPU": "4",
     "HOSTRES_GPU": "exclusive",
-    "HOSTRES_ENDPOINT": "unix:/run/user/1000/hostres/hostres.sock",
-    "OMP_NUM_THREADS": "6",
-    "OPENBLAS_NUM_THREADS": "6",
-    "MKL_NUM_THREADS": "6",
-    "NUMEXPR_MAX_THREADS": "6"
+    "HOSTRES_ENDPOINT": "unix:///run/user/1000/hostres/hostres.sock",
+    "OMP_NUM_THREADS": "4",
+    "OPENBLAS_NUM_THREADS": "4",
+    "MKL_NUM_THREADS": "4",
+    "NUMEXPR_MAX_THREADS": "4"
   }
 }

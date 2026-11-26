@@ -1,0 +1,18 @@
+{
+  "seq": 1260,
+  "event_id": "0193a6f6-aaaa-7bbb-8ccc-dddddddd1260",
+  "at": "2026-11-26T10:03:10.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "lease_mem_throttled",
+  "severity": "warning",
+  "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+  "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+  "payload": {
+    "mem_high_events": 37,
+    "mem_max_events": 0,
+    "mem_oom_kills": 0,
+    "mem_high_mib": 8192,
+    "mem_current_bytes": 8650752000
+  }
+}

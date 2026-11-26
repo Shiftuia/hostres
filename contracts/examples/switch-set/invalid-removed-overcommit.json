@@ -1,0 +1,6 @@
+{
+  "key": "cpu_overcommit_pct",
+  "value": 150,
+  "actor": "dima",
+  "reason_code": "test"
+}

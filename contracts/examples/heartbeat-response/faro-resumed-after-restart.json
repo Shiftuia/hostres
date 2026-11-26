@@ -1,0 +1,19 @@
+{
+  "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+  "state": "active",
+  "expires_at": "2026-11-26T09:12:00.000Z",
+  "leases": [
+    {
+      "lease_id": "0193a6dc-1111-7aaa-8bbb-ccccdddd0001",
+      "seq": 41,
+      "state": "granted",
+      "rev": 3
+    },
+    {
+      "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+      "seq": 47,
+      "state": "granted",
+      "rev": 2
+    }
+  ]
+}

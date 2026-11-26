@@ -2,17 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/session.schema.json",
   "title": "Session view (reply to open and close)",
+  "description": "secret is returned once, by open. A client that wants to survive its own restart stores session_id and secret (0600) and resumes with a heartbeat.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["session_id", "host_id", "epoch", "tenant", "holder", "ttl_s", "state", "opened_at", "expires_at"],
+  "required": ["session_id", "host_id", "epoch", "tenant", "holder", "ttl_s", "bind_peer", "state", "opened_at", "expires_at"],
   "properties": {
     "session_id": { "$ref": "common.schema.json#/$defs/session_id" },
-    "secret": { "$ref": "common.schema.json#/$defs/session_secret" },
+    "secret": { "$ref": "common.schema.json#/$defs/secret" },
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
     "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
     "holder": { "$ref": "common.schema.json#/$defs/label" },
     "ttl_s": { "type": "integer", "minimum": 10, "maximum": 600 },
+    "bind_peer": { "type": "boolean" },
     "state": { "$ref": "common.schema.json#/$defs/session_state" },
     "end_reason": { "$ref": "common.schema.json#/$defs/session_end_reason" },
     "opened_at": { "$ref": "common.schema.json#/$defs/timestamp" },
@@ -31,7 +33,11 @@
     },
     {
       "if": { "properties": { "state": { "const": "expired" } } },
-      "then": { "properties": { "end_reason": { "enum": ["ttl_elapsed", "pid_exited", "host_reboot"] } } }
+      "then": { "properties": { "end_reason": { "enum": ["ttl_elapsed", "peer_exited", "host_reboot"] } } }
+    },
+    {
+      "if": { "properties": { "end_reason": { "const": "peer_exited" } }, "required": ["end_reason"] },
+      "then": { "properties": { "bind_peer": { "const": true } } }
     }
   ]
 }

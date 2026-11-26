@@ -1,9 +1,10 @@
 {
-  "switch_id": 39,
+  "source": "row",
+  "switch_seq": 3,
   "key": "cpu_capacity_tokens",
   "value": 12,
-  "actor": "hq",
+  "actor": "dima",
   "reason_code": "capacity_change",
-  "note": null,
-  "at": "2026-11-26T10:00:00.000Z"
+  "note": "nproc, no overcommit",
+  "at": "2026-11-26T08:00:00.000Z"
 }

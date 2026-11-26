@@ -1,0 +1,14 @@
+{
+  "seq": 1262,
+  "event_id": "0193a6f6-aaaa-7bbb-8ccc-dddddddd1262",
+  "at": "2026-11-26T10:03:10.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "hold_overdue",
+  "severity": "warning",
+  "lease_id": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+  "payload": {
+    "since": "2026-11-26T09:50:00.000Z",
+    "overdue_s": 12
+  }
+}

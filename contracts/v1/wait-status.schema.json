@@ -1,17 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/wait-status.schema.json",
-  "title": "Wait status (part of a queued lease; computed from live state at read time)",
+  "title": "Wait status (part of a queued lease, and the last one of a timed_out lease)",
+  "description": "Computed from live state after each scheduler pass. The lease rev and the lease_wait_changed event change only when the digest of (reason, resource, blocked_by) changes; position, eta_at and the waited times are not part of the digest (ADR-0001 §5.4).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["position", "score", "eligible_wait_ms", "reasons", "wait_deadline_at"],
+  "required": ["position", "class_position", "eligible_wait_ms", "reasons", "wait_deadline_at", "wait_ms_by_reason"],
   "properties": {
-    "position": { "description": "1-based position in queue order (ADR-0001 §5.3).", "type": "integer", "minimum": 1 },
-    "score": { "type": "integer", "minimum": 1000, "maximum": 10000 },
-    "eligible_wait_ms": { "description": "Wait counted for aging; excludes time while the class was paused.", "type": "integer", "minimum": 0 },
+    "position": { "description": "1-based position in queue order over all classes (ADR-0001 §5.3).", "type": "integer", "minimum": 1 },
+    "class_position": { "description": "1-based position among queued requests of the same class.", "type": "integer", "minimum": 1 },
+    "eligible_wait_ms": { "description": "Wait excluding time while the class was paused; never negative.", "type": "integer", "minimum": 0 },
     "wait_deadline_at": { "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] },
+    "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
     "reasons": {
-      "description": "Every reason that applies now; never empty while queued.",
+      "description": "Every reason that applies now, in wait_reason precedence order; the first is the primary reason. Never empty.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -21,9 +23,9 @@
         "properties": {
           "reason": { "$ref": "common.schema.json#/$defs/wait_reason" },
           "resource": { "$ref": "common.schema.json#/$defs/resource" },
-          "short_by": { "description": "Shortfall in the resource's unit (tokens, MB, or 1 for the GPU).", "type": "integer", "minimum": 1 },
+          "short_by": { "description": "Shortfall in the resource's unit (tokens, MiB, or 1 for the GPU).", "type": "integer", "minimum": 1 },
           "blocked_by": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/lease_id" }, "uniqueItems": true },
-          "eta_s": { "description": "Upper-bound estimate from holders' max_hold_s or yield deadlines; null when unknown.", "type": ["integer", "null"], "minimum": 0 }
+          "eta_at": { "description": "Upper-bound estimate from holders' max_hold_s; null when unknown.", "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] }
         }
       }
     }

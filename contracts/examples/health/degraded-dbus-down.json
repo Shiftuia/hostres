@@ -1,0 +1,27 @@
+{
+  "status": "degraded",
+  "contract_version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "host_id": "homeserver",
+  "mode": "cgroup",
+  "epoch": 4,
+  "recovering": false,
+  "started_at": "2026-11-26T08:00:00.000Z",
+  "checks": [
+    {
+      "check": "db_writable",
+      "result": "ok"
+    },
+    {
+      "check": "dbus_reachable",
+      "result": "failed"
+    },
+    {
+      "check": "mode_prerequisites",
+      "result": "failed"
+    }
+  ]
+}

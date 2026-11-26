@@ -1,0 +1,24 @@
+{
+  "lease_id": "0193a6f0-2a00-7b11-9c22-0d33e44f5a66",
+  "seq": 52,
+  "state": "cancelled",
+  "end_reason": "client_cancel",
+  "outcome": "abandoned",
+  "replay": false,
+  "waited_ms": 1,
+  "wait_ms_by_reason": {},
+  "held_ms": null,
+  "usage": {
+    "sampled": true,
+    "samples": 186,
+    "wall_ms": 1862000,
+    "cpu_usec": 5821000000,
+    "cpu_cores_p90_milli": 3820,
+    "mem_peak_bytes": 9663676416,
+    "cpu_pressure_some_usec": 41000000,
+    "mem_pressure_some_usec": 0,
+    "mem_high_events": 0,
+    "mem_max_events": 0,
+    "mem_oom_kills": 0
+  }
+}

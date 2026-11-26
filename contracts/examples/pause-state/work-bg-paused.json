@@ -5,7 +5,7 @@
     "actor": null,
     "reason_code": null,
     "note": null,
-    "switch_id": null
+    "switch_seq": null
   },
   "prod": {
     "paused": false,
@@ -13,22 +13,22 @@
     "actor": null,
     "reason_code": null,
     "note": null,
-    "switch_id": null
+    "switch_seq": null
   },
   "work": {
     "paused": true,
-    "since": "2026-11-26T10:00:00.000Z",
+    "since": "2026-11-26T09:30:00.000Z",
     "actor": "dima",
     "reason_code": "maintenance",
     "note": "kernel update",
-    "switch_id": 40
+    "switch_seq": 8
   },
   "bg": {
     "paused": true,
-    "since": "2026-11-26T10:00:00.000Z",
+    "since": "2026-11-26T09:30:00.000Z",
     "actor": "dima",
     "reason_code": "maintenance",
     "note": "kernel update",
-    "switch_id": 41
+    "switch_seq": 9
   }
 }

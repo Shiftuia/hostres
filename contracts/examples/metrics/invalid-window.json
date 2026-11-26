@@ -1,0 +1,12 @@
+{
+  "host_id": "homeserver",
+  "mode": "cgroup",
+  "now": "2026-11-26T10:00:42.000Z",
+  "window_s": 600,
+  "started_at": "2026-11-26T08:00:00.000Z",
+  "last_event_seq": null,
+  "classes": {},
+  "capacity": {},
+  "memory": {},
+  "alerts": {}
+}

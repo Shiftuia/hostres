@@ -2,15 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/session-open.schema.json",
   "title": "POST /v1/sessions request",
+  "description": "Opens a session for a client identity (tenant + tenant token). A long-lived client (faro, the variants engine, the studio bridge) opens it with bind_peer=false, stores session_id and secret in a 0600 file, and after its own restart resumes by heartbeating with them (ADR-0001 §2). bind_peer=true ties the session to the calling process (taken from the socket peer, never declared): it ends when that process exits; hostres run and short scripts use it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["tenant", "holder"],
   "properties": {
     "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
+    "tenant_token": { "description": "Contents of the tenant's 0600 token file. Required for every tenant except adhoc.", "$ref": "common.schema.json#/$defs/secret" },
     "holder": { "$ref": "common.schema.json#/$defs/label" },
-    "ttl_s": { "description": "Session TTL; heartbeat every ttl_s/3.", "type": "integer", "minimum": 10, "maximum": 600, "default": 60 },
-    "pid": { "description": "Optional holder pid; the session ends when it exits (pidfd).", "type": "integer", "minimum": 1 },
-    "pid_start_ticks": { "description": "Field 22 of /proc/<pid>/stat, guards against pid reuse.", "type": "integer", "minimum": 0 }
+    "ttl_s": { "description": "Session TTL; heartbeat every ttl_s/3. A client that must survive its own restart picks a TTL longer than its restart time.", "type": "integer", "minimum": 10, "maximum": 600, "default": 60 },
+    "bind_peer": { "description": "End the session when the calling process exits (pidfd from SO_PEERPIDFD).", "type": "boolean", "default": false }
   },
-  "dependentRequired": { "pid": ["pid_start_ticks"], "pid_start_ticks": ["pid"] }
+  "if": { "properties": { "tenant": { "const": "adhoc" } } },
+  "then": { "not": { "required": ["tenant_token"] } },
+  "else": { "required": ["tenant_token"] }
 }

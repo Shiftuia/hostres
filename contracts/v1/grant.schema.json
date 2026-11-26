@@ -1,33 +1,33 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/grant.schema.json",
-  "title": "Grant record (part of a lease in granted, yield_requested or draining)",
+  "title": "Grant record (part of a lease in granted or draining)",
+  "description": "Typed values come first; env is the same data rendered as strings for exec. Cross-field invariants (env.HOSTRES_SLICE = slice, thread variables = decimal of threads, HOSTRES_CPU = decimal of the request's cpu_tokens, mem limits present iff cgroup mode and mem_mib > 0) are checked by Go tests, not by this schema.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["mode", "fence", "slice", "cpu_weight", "mem_high_mb", "mem_max_mb", "env"],
+  "required": ["mode", "slice", "cpu_weight", "mem_high_mib", "mem_max_mib", "threads", "env"],
   "properties": {
     "mode": { "$ref": "common.schema.json#/$defs/mode" },
-    "fence": { "description": "Fencing token; equals lease_id.", "$ref": "common.schema.json#/$defs/lease_id" },
-    "slice": { "type": ["string", "null"], "pattern": "^res-(interactive|prod|work|bg)-L[0-9]+\\.slice$" },
+    "slice": { "description": "Lease slice, e.g. res-prod-L<32 hex of lease_id>.slice (ADR-0001 §4). null in slots mode.", "oneOf": [ { "$ref": "common.schema.json#/$defs/unit_name" }, { "type": "null" } ] },
     "cpu_weight": { "type": ["integer", "null"], "minimum": 1, "maximum": 10000 },
-    "mem_high_mb": { "type": ["integer", "null"], "minimum": 1 },
-    "mem_max_mb": { "type": ["integer", "null"], "minimum": 1 },
+    "mem_high_mib": { "type": ["integer", "null"], "minimum": 1 },
+    "mem_max_mib": { "type": ["integer", "null"], "minimum": 1 },
+    "threads": { "description": "max(cpu_tokens, 1); the value of the thread variables in env.", "type": "integer", "minimum": 1, "maximum": 256 },
     "env": {
-      "description": "Environment the holder passes to its processes. Thread variables = max(cpu_tokens, 1) as decimal strings.",
+      "description": "Environment the holder passes to its processes.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["HOSTRES_LEASE", "HOSTRES_FENCE", "HOSTRES_CPU", "HOSTRES_GPU", "HOSTRES_ENDPOINT", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_MAX_THREADS"],
+      "required": ["HOSTRES_LEASE", "HOSTRES_CPU", "HOSTRES_GPU", "HOSTRES_ENDPOINT", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_MAX_THREADS"],
       "properties": {
-        "HOSTRES_LEASE": { "type": "string", "pattern": "^[1-9][0-9]*$" },
-        "HOSTRES_FENCE": { "type": "string", "pattern": "^[1-9][0-9]*$" },
-        "HOSTRES_SLICE": { "type": "string", "pattern": "^res-(interactive|prod|work|bg)-L[0-9]+\\.slice$" },
-        "HOSTRES_CPU": { "type": "string", "pattern": "^[0-9]+$" },
-        "HOSTRES_GPU": { "enum": ["none", "exclusive"] },
-        "HOSTRES_ENDPOINT": { "description": "unix:<socket path> or tcp://<host>:<port>.", "type": "string", "pattern": "^(unix:/|tcp://)" },
-        "OMP_NUM_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" },
-        "OPENBLAS_NUM_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" },
-        "MKL_NUM_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" },
-        "NUMEXPR_MAX_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" }
+        "HOSTRES_LEASE": { "$ref": "common.schema.json#/$defs/lease_id" },
+        "HOSTRES_SLICE": { "$ref": "common.schema.json#/$defs/unit_name" },
+        "HOSTRES_CPU": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "HOSTRES_GPU": { "$ref": "common.schema.json#/$defs/gpu" },
+        "HOSTRES_ENDPOINT": { "$ref": "common.schema.json#/$defs/endpoint" },
+        "OMP_NUM_THREADS": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "OPENBLAS_NUM_THREADS": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "MKL_NUM_THREADS": { "type": "string", "minLength": 1, "maxLength": 3 },
+        "NUMEXPR_MAX_THREADS": { "type": "string", "minLength": 1, "maxLength": 3 }
       }
     }
   },
@@ -38,8 +38,8 @@
         "properties": {
           "slice": { "type": "null" },
           "cpu_weight": { "type": "null" },
-          "mem_high_mb": { "type": "null" },
-          "mem_max_mb": { "type": "null" },
+          "mem_high_mib": { "type": "null" },
+          "mem_max_mib": { "type": "null" },
           "env": { "not": { "required": ["HOSTRES_SLICE"] } }
         }
       },

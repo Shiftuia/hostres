@@ -1,10 +1,15 @@
 {
   "status": "ok",
-  "contract_version": "1.0.0",
+  "contract_version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
   "host_id": "homeserver",
   "mode": "cgroup",
   "epoch": 3,
   "recovering": false,
+  "started_at": "2026-11-26T08:00:00.000Z",
   "checks": [
     {
       "check": "db_writable",
@@ -15,7 +20,23 @@
       "result": "ok"
     },
     {
+      "check": "mode_prerequisites",
+      "result": "ok"
+    },
+    {
+      "check": "class_slices_present",
+      "result": "ok"
+    },
+    {
+      "check": "gpu_scan",
+      "result": "ok"
+    },
+    {
       "check": "recovery_done",
+      "result": "ok"
+    },
+    {
+      "check": "clock_monotonic",
       "result": "ok"
     }
   ]

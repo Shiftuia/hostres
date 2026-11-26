@@ -1,10 +1,13 @@
 {
   "sampled": false,
   "samples": 0,
-  "wall_ms": 60000,
+  "wall_ms": 64000,
   "cpu_usec": null,
   "cpu_cores_p90_milli": null,
   "mem_peak_bytes": null,
-  "gpu_engine_ns": null,
-  "gpu_vram_peak_bytes": null
+  "cpu_pressure_some_usec": null,
+  "mem_pressure_some_usec": null,
+  "mem_high_events": null,
+  "mem_max_events": null,
+  "mem_oom_kills": null
 }

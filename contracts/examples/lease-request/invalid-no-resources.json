@@ -2,6 +2,7 @@
   "request_id": "x",
   "class": "work",
   "cpu_tokens": 0,
-  "mem_mb": 0,
-  "gpu": "none"
+  "mem_mib": 0,
+  "gpu": "none",
+  "profile_key": "adhoc:x"
 }

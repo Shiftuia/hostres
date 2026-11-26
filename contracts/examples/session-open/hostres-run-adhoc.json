@@ -1,0 +1,6 @@
+{
+  "tenant": "adhoc",
+  "holder": "hostres run (gpu-lock)",
+  "ttl_s": 30,
+  "bind_peer": true
+}
