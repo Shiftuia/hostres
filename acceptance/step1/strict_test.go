@@ -276,6 +276,54 @@ func TestFormatAndBoundViolationsRejected(t *testing.T) {
 	}
 }
 
+// uuidv7Rows set one identity of a valid example to a raw JSON string. accept says whether the decoder must accept
+// the result. Broker identities (everything through common.schema.json#/$defs/uuid) are canonical lowercase
+// UUIDv7: version nibble (index 14) 7, variant nibble (index 19) 8, 9, a or b. boot_id is a generic uuid.
+var uuidv7Rows = []struct {
+	dir, file, ptr, value string
+	accept                bool
+	why                   string
+}{
+	{"lease", "cgroup-granted-confirmed.json", "/lease_id", `"0193a6e9-2222-4aaa-8bbb-ccccdddd0002"`, false, "lease_id UUIDv4: version nibble must be 7"},
+	{"lease", "cgroup-granted-confirmed.json", "/lease_id", `"0193a6e9-2222-7aaa-cbbb-ccccdddd0002"`, false, "lease_id variant nibble c: must be 8, 9, a or b"},
+	{"lease", "cgroup-granted-confirmed.json", "/lease_id", `"0193A6E9-2222-7AAA-8BBB-CCCCDDDD0002"`, false, "lease_id uppercase: canonical lowercase only"},
+	{"lease", "cgroup-granted-confirmed.json", "/session_id", `"0193a5d0-0001-4000-8000-00000000fa20"`, false, "session_id UUIDv4"},
+	{"event", "lease-granted.json", "/event_id", `"0193a6f3-aaaa-7bbb-7ccc-dddddddd1203"`, false, "event_id variant nibble 7"},
+	{"event", "lease-granted.json", "/instance_id", `"0193a5c0-0000-1000-8000-000000000003"`, false, "instance_id UUIDv1"},
+	{"status", "variants-waits-for-render.json", "/capacity/gpu/holder_lease_id", `"0193a6e8-7f10-4c01-8d02-1e03f4a5b6c7"`, false, "holder_lease_id UUIDv4"},
+	{"lease", "cgroup-granted-confirmed.json", "/lease_id", `"0193a6e9-2222-7aaa-bbbb-ccccdddd0002"`, true, "lease_id UUIDv7 with variant b (control)"},
+	{"status", "variants-waits-for-render.json", "/boot_id", `"5e0b1c2d-3e4f-4a5b-9c6d-7e8f9a0b1c2d"`, true, "boot_id UUIDv4 stays a generic uuid"},
+}
+
+// TestBrokerIdentitiesMustBeUUIDv7 checks the uuidv7 format through the registry: a UUIDv4, a wrong variant, or an
+// uppercase broker identity is rejected; a valid UUIDv7 and a UUIDv4 boot_id are accepted.
+// Spec: review 0005 R-3 (broker identities are UUIDv7; boot_id stays uuid); NFR-11; NFR-17 (checked without regex).
+func TestBrokerIdentitiesMustBeUUIDv7(t *testing.T) {
+	for _, row := range uuidv7Rows {
+		name := row.dir + "/" + row.file + "#" + row.ptr + " (" + row.why + ")"
+		t.Run(name, func(t *testing.T) {
+			doc := mustParseJSON(t, "example", readExample(t, row.dir, row.file))
+			old, err := getPointer(doc, row.ptr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, isString := old.(string); !isString {
+				t.Fatalf("%s is a %s, not an identity string", row.ptr, kindOf(old))
+			}
+			if _, err := setPointer(doc, row.ptr, mustParseJSON(t, "replacement", []byte(row.value))); err != nil {
+				t.Fatal(err)
+			}
+			_, err = decoderFor(t, row.dir+schemaSuffix)(mustMarshal(t, doc))
+			switch {
+			case row.accept && err != nil:
+				t.Errorf("rejected %s at %s: %v; rule: %s", row.value, row.ptr, err, row.why)
+			case !row.accept && err == nil:
+				t.Errorf("accepted %s at %s; rule: %s", row.value, row.ptr, row.why)
+			}
+		})
+	}
+}
+
 // TestInputMustBeOneJSONObject feeds each strict decoder inputs that are not exactly one JSON object.
 // Surrounding whitespace is allowed; anything else after the value is not.
 // Spec: NFR-11 (fail closed); brief f2-01a item 3 (strict decoding); every message schema has type object.

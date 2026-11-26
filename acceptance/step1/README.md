@@ -1,6 +1,6 @@
 # Acceptance tests: Ф2 step 1 (Go module + contract types)
 
-These tests define "done" for ADR-0001 §16 row 1: the Go module, the `contractv1` types generated from `contracts/v1`, and the contract test of §15. They were written from the contracts and the spec before any implementation exists (brief `plan/f2-01a-acceptance.md`). **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+These tests define "done" for ADR-0001 §16 row 1: the Go module, the `contractv1` types generated from `contracts/v1`, and the contract test of §15. They were written from the contracts and the spec before any implementation exists (brief `plan/f2-01a-acceptance.md`), and amended once (see Amendments). **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
 
 ## Run
 ```
@@ -34,7 +34,7 @@ var Decoders = map[string]func([]byte) (any, error){
   - an unknown member in any object, at any depth: every object in `contracts/v1` is closed, event payloads included once `kind` selects their shape;
   - a member name in another case (`CLASS`, `hostres_lease`). Note that `encoding/json` v1 matches names case-insensitively;
   - an enum value outside the enum, and a wrong JSON type (a string for an integer, `1.5` for an integer, `1` for a boolean);
-  - `format` violations: `uuid` (8-4-4-4-12 hex groups), `date-time` (RFC 3339 with an offset), `hostname`, `uri`. These formats are checked without regex (NFR-17);
+  - `format` violations: `uuid` (8-4-4-4-12 lowercase hex groups), `uuidv7` (a `uuid` with version nibble `7` at index 14 and variant `8`, `9`, `a` or `b` at index 19), `date-time` (RFC 3339 with an offset), `hostname`, `uri`. These formats are checked without regex (NFR-17). Every broker identity (`lease_id`, `session_id`, `event_id`, `instance_id`: everything through `common.schema.json#/$defs/uuid`) is `format: uuidv7` in the schema itself; `boot_id` stays `uuid`. No schema uses an `x-` keyword;
   - violations of `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `uniqueItems` and `const`;
   - violations of the conditional rules (`if`/`then`/`else`, `not`, `dependentRequired`, `oneOf` with null);
   - input that is not exactly one JSON object: empty input, `null`, an array, a scalar, truncated JSON, or a second value or other bytes after the object. Surrounding whitespace is allowed.
@@ -68,7 +68,10 @@ For every string enum that a message can carry outside conditional rules, `contr
 | `TestFormatAndBoundViolationsRejected` | strict_test.go | brief item 3 (hand-written checks); contracts/README.md; NFR-11; NFR-17 |
 | `TestInputMustBeOneJSONObject` | strict_test.go | NFR-11 |
 | `TestSchemasUseNoRegexKeyword` | schema_rules_test.go | NFR-17; §15 |
-| `TestSchemaFormatsAreKnown` | schema_rules_test.go | contracts/README.md (formats by structure); NFR-17 |
+| `TestSchemaFormatsAreKnown` | schema_rules_test.go | contracts/README.md (formats by structure); NFR-17; ADR-0003 |
+| `TestBrokerIdentitiesAreUUIDv7` | schema_rules_test.go | review 0005 R-3 (amendment 1d) |
+| `TestSchemasUseNoExtensionKeyword` | schema_rules_test.go | review 0005 R-3 (amendment 1d); §15 |
+| `TestBrokerIdentitiesMustBeUUIDv7` | strict_test.go | review 0005 R-3 (amendment 1d); NFR-11; NFR-17 |
 | `TestSchemaIDsAndRefs` | schema_rules_test.go | contracts/README.md layout; §15 |
 | `TestEventSeveritiesMatchADR` | schema_rules_test.go | ADR-0001 §14; FR-86 |
 | `TestMetricsAlertsAreWarningAndAlertKinds` | schema_rules_test.go | NFR-18; §15; FR-90 |
@@ -94,15 +97,15 @@ Every message schema goes through the registry (`TestRegistryCoversEveryMessageS
 
 | schema | valid | invalid | enum | bound | other tests |
 |---|---|---|---|---|---|
-| `common.schema.json` | (through every message) | | (all its enums, through messages) | uuid, date-time, hostname, uri, secret, label, note, request_id, seq | `TestSchemaEnumsEqualDDLChecks`, `TestSchemaEnumsAreTypedConstants`, `TestSchemasUseNoRegexKeyword`, `TestSchemaFormatsAreKnown`, `TestSchemaIDsAndRefs` |
+| `common.schema.json` | (through every message) | | (all its enums, through messages) | uuid, uuidv7, date-time, hostname, uri, secret, label, note, request_id, seq | `TestSchemaEnumsEqualDDLChecks`, `TestSchemaEnumsAreTypedConstants`, `TestSchemasUseNoRegexKeyword`, `TestSchemaFormatsAreKnown`, `TestSchemaIDsAndRefs`, `TestBrokerIdentitiesAreUUIDv7`, `TestSchemasUseNoExtensionKeyword` |
 | `error.schema.json` | 5 | 2 | 4 | 1 | |
-| `event.schema.json` | 7 | 9 | 15 | 4 | `TestEventSeveritiesMatchADR`, `TestMetricsAlertsAreWarningAndAlertKinds`, `TestSchemaEnumsEqualDDLChecks` (kind), `TestDDLSeverityMatchesEventSchema` |
+| `event.schema.json` | 7 | 9 | 15 | 4 | `TestEventSeveritiesMatchADR`, `TestMetricsAlertsAreWarningAndAlertKinds`, `TestSchemaEnumsEqualDDLChecks` (kind), `TestDDLSeverityMatchesEventSchema`, `TestBrokerIdentitiesMustBeUUIDv7` (2) |
 | `grant.schema.json` | 2 | 2 | 2 | 2 | also inside `lease` and `status` |
 | `health.schema.json` | 2 | 2 | 4 | 4 | |
 | `heartbeat-request.schema.json` | 1 | 0 | – | – | unknown members, case, framing |
 | `heartbeat-response.schema.json` | 1 | 0 | 2 | 2 | |
 | `lease-request.schema.json` | 4 | 5 | 2 | 9 | also inside `lease` |
-| `lease.schema.json` | 12 | 9 | 11 | 16 | also inside `status` |
+| `lease.schema.json` | 12 | 9 | 11 | 16 | also inside `status`; `TestBrokerIdentitiesMustBeUUIDv7` (5) |
 | `metrics.schema.json` | 1 | 2 | 1 | 1 | `TestMetricsAlertsAreWarningAndAlertKinds` |
 | `release-receipt.schema.json` | 5 | 2 | 3 | 1 | |
 | `release-request.schema.json` | 1 | 1 | 1 | 1 | |
@@ -110,13 +113,21 @@ Every message schema goes through the registry (`TestRegistryCoversEveryMessageS
 | `session-close.schema.json` | 1 | 0 | 1 | 1 | |
 | `session-open.schema.json` | 3 | 3 | 1 | 5 | top-level defaults in the round trip |
 | `session.schema.json` | 2 | 2 | 3 | 1 | |
-| `status.schema.json` | 1 | 0 | 15 | 2 | |
+| `status.schema.json` | 1 | 0 | 15 | 2 | `TestBrokerIdentitiesMustBeUUIDv7` (2: holder_lease_id, boot_id) |
 | `switch-record.schema.json` | 2 | 2 | 4 | 1 | also inside `status` and the `switch_changed` event |
 | `switch-set.schema.json` | 2 | 4 | 3 | 5 | |
 | `usage-summary.schema.json` | 2 | 1 | – | 2 | also inside `lease`, `release-receipt` and events |
 | `wait-status.schema.json` | 3 | 1 | 2 | 3 | also inside `lease`, `status` and the `lease_wait_changed` event |
 
 Every mutation row was checked against the schemas, using draft 2020-12 with the structural format checks of `scripts/check-contracts.py`, before it was committed. So no row asks for more than the contract says.
+
+## Amendments
+- **1d, `uuidv7` (brief `plan/f2-01d-acceptance-amend.md`).** Code review 0005, finding R-3, made broker identities UUIDv7. `TestSchemaFormatsAreKnown` knew only `uuid`, so the implementation marked them with an `x-format: uuidv7` annotation that its decoder promotes. That hides the rule from any plain draft 2020-12 validator, so the workaround goes. Changes:
+  - `uuidv7` joins `knownFormats`;
+  - `TestBrokerIdentitiesAreUUIDv7` and `TestSchemasUseNoExtensionKeyword` pin the schemas;
+  - `TestBrokerIdentitiesMustBeUUIDv7` pins the decoders (9 rows).
+
+  No existing test was weakened. The two schema tests fail until `common.schema.json#/$defs/uuid` says `format: uuidv7` with no `x-format`.
 
 ## Not covered here (later steps)
 - The cross-field invariants of `grant` (for example env `HOSTRES_SLICE` = `slice`, and the thread variables = `threads`). The schema leaves them to Go tests of the daemon's grant code (step 3 and step 4).

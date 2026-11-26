@@ -25,3 +25,31 @@ Go is not installed on this host, and the run may not install it, so the tests w
 - the Python mirror of the schema, DDL and enum logic passes on the current tree.
 
 The implementing run is the first to compile these tests.
+
+# Amendment: Ф2 step 1d (`uuidv7`)
+
+Brief: `plan/f2-01d-acceptance-amend.md`. Date: 2026-11-27.
+
+## Why
+Code review 0005, finding R-3, made every broker identity a UUIDv7. That covers `lease_id`, `session_id`, `event_id` and `instance_id`, which is everything through `common.schema.json#/$defs/uuid`. A UUIDv7 has version nibble `7` at index 14 and variant `8`, `9`, `a` or `b` at index 19. `boot_id` stays a generic `uuid`. `TestSchemaFormatsAreKnown` rejected `format: uuidv7`, so step 1c wrote `format: uuid` plus an `x-format: uuidv7` annotation, which its decoder promotes. That workaround goes: a plain draft 2020-12 validator must see the whole contract.
+
+## Changed (only `acceptance/step1/`)
+- `knownFormats` gains `uuidv7`. Its comment now names jsonschema/v6 with project formats (ADR-0003), not hand-written checks.
+- `TestBrokerIdentitiesAreUUIDv7` (schema_rules_test.go) checks four things:
+  - the common `$defs` `uuid`, `lease_id`, `session_id`, `event_id` and `instance_id` resolve to `format: uuidv7`;
+  - every property named `lease_id`, `session_id`, `event_id` or `instance_id`, or with one of those suffixes (`holder_lease_id`), in any schema resolves to `format: uuidv7`;
+  - `boot_id` resolves to `uuid`;
+  - no other node uses `format: uuid`.
+- `TestSchemasUseNoExtensionKeyword` (schema_rules_test.go) checks that no schema uses an `x-` keyword. Names under `properties`, `$defs`, `dependentRequired` and `dependentSchemas` are exempt.
+- `TestBrokerIdentitiesMustBeUUIDv7` (strict_test.go) runs 9 rows through the registry:
+  - rejected: a UUIDv4 `lease_id`, a variant `c`, an uppercase v7 id, a v4 `session_id`, a variant `7` `event_id`, a v1 `instance_id` and a v4 `holder_lease_id`;
+  - accepted: a v7 `lease_id` with variant `b` (a control) and a v4 `boot_id` in the status example.
+- `README.md`: an amendments section, the new format, and rows in both maps.
+
+No existing test or row was removed or relaxed.
+
+## Verified
+- Every new decoder row was checked with Python `jsonschema` 4.19 (draft 2020-12, structural `uuid` and `uuidv7` checks) against the schemas with the workaround replaced by `format: uuidv7`. All 9 rows matched.
+- `go test -count=1 -v ./acceptance/...` lists 29 tests. 27 pass: the 26 tests that already existed, and `TestBrokerIdentitiesMustBeUUIDv7`, which passes because the `x-format` promotion already enforces v7. **2 fail**, both new: `TestBrokerIdentitiesAreUUIDv7` and `TestSchemasUseNoExtensionKeyword`.
+- As a trial, `$defs/uuid` was temporarily rewritten to `format: uuidv7` with no `x-format`. With that change `go test -short ./acceptance/...` passed in full, so the new tests can be met. The file was then restored with `git checkout`.
+- `make check` passes generate+diff, vet and lint (0 issues), then fails at `go test` on the two tests above only, as the brief expects.

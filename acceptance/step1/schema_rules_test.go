@@ -43,11 +43,13 @@ func TestSchemasUseNoRegexKeyword(t *testing.T) {
 	}
 }
 
-// knownFormats are the formats the hand-written checks must implement without regex.
-var knownFormats = map[string]bool{"date-time": true, "uuid": true, "hostname": true, "uri": true}
+// knownFormats are the formats the strict decoders assert. The validator is jsonschema/v6 with these registered
+// as project formats, each checked by structure without regex (docs/adr/0003-codegen.md). uuidv7 is the broker
+// identity format (review 0005, R-3); uuid stays for identities the broker does not mint (boot_id).
+var knownFormats = map[string]bool{"date-time": true, "uuid": true, "uuidv7": true, "hostname": true, "uri": true}
 
-// TestSchemaFormatsAreKnown: every `format` is one the strict decoders check (date-time, uuid, hostname, uri).
-// Spec: contracts/README.md (formats checked by structure); NFR-17; brief f2-01a item 3 (hand-written checks).
+// TestSchemaFormatsAreKnown: every `format` is one the strict decoders check (date-time, uuid, uuidv7, hostname,
+// uri). Spec: contracts/README.md (formats checked by structure); NFR-17; docs/adr/0003-codegen.md; review 0005 R-3.
 func TestSchemaFormatsAreKnown(t *testing.T) {
 	for name, schema := range loadSchemas(t) {
 		walkSchema(schema, "#", func(ptr, key string, value any) {
@@ -56,6 +58,119 @@ func TestSchemaFormatsAreKnown(t *testing.T) {
 			}
 			if f, isString := value.(string); !isString || !knownFormats[f] {
 				t.Errorf("%s: format %v at %s has no structural check", name, value, ptr)
+			}
+		})
+	}
+}
+
+// brokerIdentityDefs are the common $defs of identities the broker mints. All of them are UUIDv7 (review 0005,
+// R-3). boot_id is read from the kernel, so it stays a generic uuid.
+var brokerIdentityDefs = []string{"uuid", "lease_id", "session_id", "event_id", "instance_id"}
+
+// isBrokerIdentityName reports whether a property name names a broker identity: lease_id, session_id, event_id,
+// instance_id, or one of them with a prefix (holder_lease_id).
+func isBrokerIdentityName(name string) bool {
+	for _, d := range brokerIdentityDefs[1:] {
+		if name == d || strings.HasSuffix(name, "_"+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvedFormat follows $ref, and a oneOf/anyOf whose only non-null branch is a schema, from node in file to
+// the first node that has a `format`, and returns that format and where it was found.
+func resolvedFormat(schemas map[string]any, file string, node any) (format, at string, err error) {
+	at = file + "#"
+	for range 16 {
+		m := object(node)
+		if m == nil {
+			return "", at, fmt.Errorf("%s is not an object", at)
+		}
+		if f, isString := m["format"].(string); isString {
+			return f, at, nil
+		}
+		if ref, isString := m["$ref"].(string); isString {
+			where, next, rerr := resolveRef(schemas, file, ref)
+			if rerr != nil {
+				return "", at, rerr
+			}
+			file, _, _ = strings.Cut(where, "#")
+			at, node = where, next
+			continue
+		}
+		var branches []any
+		for _, key := range []string{"oneOf", "anyOf"} {
+			list, _ := m[key].([]any)
+			for _, b := range list {
+				if dig(b, "type") != "null" {
+					branches = append(branches, b)
+				}
+			}
+		}
+		if len(branches) != 1 {
+			return "", at, nil
+		}
+		node = branches[0]
+	}
+	return "", at, fmt.Errorf("$ref chain too deep at %s", at)
+}
+
+// TestBrokerIdentitiesAreUUIDv7: every broker identity resolves to `format: uuidv7`: the common $defs uuid,
+// lease_id, session_id, event_id and instance_id, and every property in any schema named so (or *_lease_id and
+// the like). boot_id resolves to the generic `format: uuid`, and no other node uses `format: uuid`, so no broker
+// identity is left generic. Spec: review 0005 R-3 (identities are UUIDv7: version nibble 7, variant 8/9/a/b);
+// common.schema.json descriptions ("UUIDv7 identity").
+func TestBrokerIdentitiesAreUUIDv7(t *testing.T) {
+	schemas := loadSchemas(t)
+	for _, def := range brokerIdentityDefs {
+		node := dig(schemas[commonSchema], "$defs", def)
+		if node == nil {
+			t.Errorf("%s: no $defs/%s", commonSchema, def)
+			continue
+		}
+		if f, at, err := resolvedFormat(schemas, commonSchema, node); err != nil || f != "uuidv7" {
+			t.Errorf("%s#/$defs/%s resolves to format %q at %s (err %v), want uuidv7", commonSchema, def, f, at, err)
+		}
+	}
+	if f, at, err := resolvedFormat(schemas, commonSchema, dig(schemas[commonSchema], "$defs", "boot_id")); err != nil || f != "uuid" {
+		t.Errorf("%s#/$defs/boot_id resolves to format %q at %s (err %v), want the generic uuid", commonSchema, f, at, err)
+	}
+	identities := 0
+	for _, name := range slices.Sorted(maps.Keys(schemas)) {
+		walkSchema(schemas[name], "#", func(ptr, key string, value any) {
+			if key == "format" && value == "uuid" && !strings.HasSuffix(ptr, "/properties") && (name != commonSchema || ptr != "#/$defs/boot_id") {
+				t.Errorf("%s: generic format uuid at %s; only boot_id may use it, broker identities are uuidv7", name, ptr)
+			}
+			if !strings.HasSuffix(ptr, "/properties") || !isBrokerIdentityName(key) {
+				return
+			}
+			identities++
+			if f, at, err := resolvedFormat(schemas, name, value); err != nil || f != "uuidv7" {
+				t.Errorf("%s: %s/%s resolves to format %q at %s (err %v), want uuidv7", name, ptr, key, f, at, err)
+			}
+		})
+	}
+	if identities == 0 {
+		t.Error("no broker identity property found in contracts/v1")
+	}
+}
+
+// TestSchemasUseNoExtensionKeyword: no schema uses an `x-` keyword. Every rule a decoder enforces is a standard
+// draft 2020-12 keyword or a registered format, so a plain draft 2020-12 validator with the project formats sees
+// the whole contract. Member names under properties, $defs, dependentRequired and dependentSchemas are names,
+// not keywords. Spec: review 0005 R-3 (the `x-format` workaround is removed); ADR-0001 §15; docs/adr/0003-codegen.md.
+func TestSchemasUseNoExtensionKeyword(t *testing.T) {
+	schemas := loadSchemas(t)
+	for _, name := range slices.Sorted(maps.Keys(schemas)) {
+		walkSchema(schemas[name], "#", func(ptr, key string, _ any) {
+			for _, names := range []string{"/properties", "/$defs", "/dependentRequired", "/dependentSchemas"} {
+				if strings.HasSuffix(ptr, names) {
+					return
+				}
+			}
+			if strings.HasPrefix(key, "x-") {
+				t.Errorf("%s: extension keyword %s at %s", name, key, ptr)
 			}
 		})
 	}
