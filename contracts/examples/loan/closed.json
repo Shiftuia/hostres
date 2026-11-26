@@ -1,0 +1,10 @@
+{
+  "loan_id": 31,
+  "borrower_lease_id": 104,
+  "lender_lease_id": 102,
+  "resource": "cpu",
+  "amount": 2,
+  "opened_at": "2026-11-26T10:03:21.000Z",
+  "closed_at": "2026-11-26T10:17:23.000Z",
+  "close_reason": "borrower_ended"
+}

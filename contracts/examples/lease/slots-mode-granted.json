@@ -1,0 +1,38 @@
+{
+  "lease_id": 12,
+  "host_id": "macbook",
+  "session_id": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "tenant": "faro",
+  "holder": "faro-worker",
+  "class": "work",
+  "state": "granted",
+  "rev": 1,
+  "request": {
+    "request_id": "faro:cmd-17",
+    "class": "work",
+    "cpu_tokens": 2,
+    "mem_mb": 2048,
+    "gpu": "none"
+  },
+  "enqueued_at": "2026-11-26T10:00:00.000Z",
+  "granted_at": "2026-11-26T10:00:00.000Z",
+  "grant": {
+    "mode": "slots",
+    "fence": 12,
+    "slice": null,
+    "cpu_weight": null,
+    "mem_high_mb": null,
+    "mem_max_mb": null,
+    "env": {
+      "HOSTRES_LEASE": "12",
+      "HOSTRES_FENCE": "12",
+      "HOSTRES_CPU": "2",
+      "HOSTRES_GPU": "none",
+      "HOSTRES_ENDPOINT": "tcp://127.0.0.1:8650",
+      "OMP_NUM_THREADS": "2",
+      "OPENBLAS_NUM_THREADS": "2",
+      "MKL_NUM_THREADS": "2",
+      "NUMEXPR_MAX_THREADS": "2"
+    }
+  }
+}

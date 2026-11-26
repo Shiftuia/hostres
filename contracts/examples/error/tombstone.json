@@ -1,0 +1,7 @@
+{
+  "code": "lease_expired",
+  "message": "lease 99 expired: session ttl elapsed",
+  "lease_id": 99,
+  "lease_state": "expired",
+  "end_reason": "session_expired"
+}

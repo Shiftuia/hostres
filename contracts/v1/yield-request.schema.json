@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/yield-request.schema.json",
+  "title": "Yield request (broker to GPU holder)",
+  "description": "Delivered in the heartbeat reply, the lease view and the event stream. The holder stops at its safe point (safe_point) or after its current chunk (chunk_end), then releases with outcome yielded. Nothing is killed or frozen. States: ADR-0001 §7.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["yield_id", "holder_lease_id", "waiter_lease_id", "waiter_class", "mode", "state", "requested_at", "deadline_at"],
+  "properties": {
+    "yield_id": { "$ref": "common.schema.json#/$defs/yield_id" },
+    "holder_lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
+    "waiter_lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
+    "waiter_class": { "$ref": "common.schema.json#/$defs/class" },
+    "mode": { "enum": ["safe_point", "chunk_end"] },
+    "state": { "$ref": "common.schema.json#/$defs/yield_state" },
+    "requested_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "deadline_at": { "description": "requested_at + holder session ttl_s/3 + yield_within_s.", "$ref": "common.schema.json#/$defs/timestamp" },
+    "acked_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "eta_s": { "type": "integer", "minimum": 0, "maximum": 3600 },
+    "ended_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "enum": ["will_yield", "cannot_yield"] } } },
+      "then": { "required": ["acked_at"] }
+    },
+    {
+      "if": { "properties": { "state": { "const": "will_yield" } } },
+      "then": { "required": ["eta_s"] }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["withdrawn", "completed"] } } },
+      "then": { "required": ["ended_at"] },
+      "else": { "not": { "required": ["ended_at"] } }
+    },
+    {
+      "if": { "properties": { "state": { "const": "requested" } } },
+      "then": { "not": { "anyOf": [ { "required": ["acked_at"] }, { "required": ["eta_s"] } ] } }
+    }
+  ]
+}

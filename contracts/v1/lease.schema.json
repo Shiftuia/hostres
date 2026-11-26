@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/lease.schema.json",
+  "title": "Lease view",
+  "description": "Reply to POST /v1/leases, GET /v1/leases/{id} (long-poll on rev), yield-ack and revoke. State tables: ADR-0001 §3. rev grows on every change of this view, including wait reasons.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["lease_id", "host_id", "session_id", "tenant", "holder", "class", "state", "rev", "request", "enqueued_at"],
+  "properties": {
+    "lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
+    "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
+    "session_id": { "$ref": "common.schema.json#/$defs/session_id" },
+    "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
+    "holder": { "$ref": "common.schema.json#/$defs/label" },
+    "class": { "$ref": "common.schema.json#/$defs/class" },
+    "state": { "$ref": "common.schema.json#/$defs/lease_state" },
+    "end_reason": { "$ref": "common.schema.json#/$defs/end_reason" },
+    "drain_cause": { "$ref": "common.schema.json#/$defs/drain_cause" },
+    "rev": { "type": "integer", "minimum": 0 },
+    "request": { "$ref": "lease-request.schema.json" },
+    "enqueued_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "granted_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "ended_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "wait": { "$ref": "wait-status.schema.json" },
+    "grant": { "$ref": "grant.schema.json" },
+    "yield": { "$ref": "yield-request.schema.json" },
+    "borrow": { "$ref": "borrow.schema.json" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "const": "queued" } } },
+      "then": {
+        "required": ["wait"],
+        "not": { "anyOf": [ { "required": ["grant"] }, { "required": ["granted_at"] }, { "required": ["end_reason"] }, { "required": ["ended_at"] }, { "required": ["yield"] }, { "required": ["borrow"] } ] }
+      }
+    },
+    {
+      "if": { "properties": { "state": { "$ref": "common.schema.json#/$defs/charged_lease_state" } } },
+      "then": {
+        "required": ["grant", "granted_at"],
+        "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["end_reason"] }, { "required": ["ended_at"] } ] }
+      }
+    },
+    {
+      "if": { "properties": { "state": { "const": "yield_requested" } } },
+      "then": { "required": ["yield"] }
+    },
+    {
+      "if": { "properties": { "state": { "const": "draining" } } },
+      "then": { "required": ["drain_cause"] },
+      "else": { "not": { "required": ["drain_cause"] } }
+    },
+    {
+      "if": { "properties": { "state": { "$ref": "common.schema.json#/$defs/terminal_lease_state" } } },
+      "then": { "required": ["end_reason", "ended_at"], "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["grant"] } ] } }
+    },
+    { "if": { "properties": { "state": { "const": "released" } } }, "then": { "properties": { "end_reason": { "enum": ["client_release", "session_closed", "parent_ended"] } } } },
+    { "if": { "properties": { "state": { "const": "expired" } } }, "then": { "properties": { "end_reason": { "enum": ["session_expired", "host_reboot"] } } } },
+    { "if": { "properties": { "state": { "const": "cancelled" } } }, "then": { "properties": { "end_reason": { "enum": ["client_cancel", "session_closed", "session_expired", "parent_ended", "host_reboot"] } } } },
+    { "if": { "properties": { "state": { "const": "timed_out" } } }, "then": { "properties": { "end_reason": { "const": "wait_timeout" } } } },
+    { "if": { "properties": { "state": { "const": "rejected" } } }, "then": { "properties": { "end_reason": { "enum": ["infeasible", "class_not_allowed", "gpu_yield_required", "parent_invalid"] } } } },
+    { "if": { "properties": { "state": { "const": "revoked" } } }, "then": { "properties": { "end_reason": { "const": "operator_revoke" } } } }
+  ]
+}

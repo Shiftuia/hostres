@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/session-close.schema.json",
+  "title": "POST /v1/sessions/{sid}/close request",
+  "description": "Ends the session. Queued leases become cancelled(session_closed); charged leases are released with this outcome (released or draining). Idempotent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["outcome"],
+  "properties": {
+    "outcome": { "$ref": "common.schema.json#/$defs/outcome" }
+  }
+}

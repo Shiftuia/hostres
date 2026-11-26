@@ -1,0 +1,33 @@
+{
+  "event_id": 5000,
+  "at": "2026-11-26T10:00:00.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "lease_wait_changed",
+  "lease_id": 104,
+  "payload": {
+    "position": 1,
+    "score": 10000,
+    "eligible_wait_ms": 0,
+    "wait_deadline_at": "2026-11-26T10:25:00.000Z",
+    "reasons": [
+      {
+        "reason": "gpu_held",
+        "resource": "gpu",
+        "short_by": 1,
+        "blocked_by": [
+          103
+        ],
+        "eta_s": 200
+      },
+      {
+        "reason": "gpu_yield_pending",
+        "resource": "gpu",
+        "blocked_by": [
+          103
+        ],
+        "eta_s": 200
+      }
+    ]
+  }
+}

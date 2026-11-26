@@ -1,0 +1,7 @@
+{
+  "request_id": "x",
+  "class": "work",
+  "cpu_tokens": 0,
+  "mem_mb": 0,
+  "gpu": "none"
+}

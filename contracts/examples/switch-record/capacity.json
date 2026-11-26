@@ -1,0 +1,9 @@
+{
+  "switch_id": 39,
+  "key": "cpu_capacity_tokens",
+  "value": 12,
+  "actor": "hq",
+  "reason_code": "capacity_change",
+  "note": null,
+  "at": "2026-11-26T10:00:00.000Z"
+}

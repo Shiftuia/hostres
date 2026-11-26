@@ -1,0 +1,12 @@
+{
+  "session_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "secret": "5d41402abc4b2a76b9719d911017c592",
+  "host_id": "homeserver",
+  "epoch": 3,
+  "tenant": "variants",
+  "holder": "automation-video-variant",
+  "ttl_s": 60,
+  "state": "active",
+  "opened_at": "2026-11-26T10:00:00.000Z",
+  "expires_at": "2026-11-26T10:01:00.000Z"
+}

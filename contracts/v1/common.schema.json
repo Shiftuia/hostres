@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/common.schema.json",
+  "title": "hostres.v1 shared definitions",
+  "description": "Enums and scalar types shared by every hostres.v1 message. ADR-0001 is the source of meaning; the DDL CHECK constraints use the same values.",
+  "$defs": {
+    "lease_id": {
+      "description": "Lease id = fencing token. One never-reused sequence per host.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "yield_id": { "type": "integer", "minimum": 1 },
+    "loan_id": { "type": "integer", "minimum": 1 },
+    "event_id": { "type": "integer", "minimum": 1 },
+    "switch_id": { "type": "integer", "minimum": 1 },
+    "epoch": { "description": "Daemon start counter (daemon_starts.epoch).", "type": "integer", "minimum": 1 },
+    "session_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "session_secret": { "description": "128-bit secret, hex. Returned once, by session open.", "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "host_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+    "boot_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "timestamp": { "description": "RFC 3339 UTC with milliseconds.", "type": "string", "format": "date-time" },
+    "request_id": { "description": "Client idempotency key, unique per tenant.", "type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$" },
+    "profile_key": { "description": "Usage grouping key for Ф6 measured admission, e.g. faro:<repo>:<step>.", "type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,200}$" },
+    "label": { "description": "Display label. Never parsed, never used in a decision.", "type": "string", "minLength": 1, "maxLength": 200 },
+    "note": { "description": "Display-only operator note. Never parsed, never used in a decision.", "type": "string", "maxLength": 500 },
+    "contract_version": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
+    "tenant": { "type": "string", "enum": ["faro", "video-studio", "variants", "adhoc"] },
+    "class": { "type": "string", "enum": ["interactive", "prod", "work", "bg"] },
+    "gpu": { "type": "string", "enum": ["none", "exclusive"] },
+    "yield_mode": { "type": "string", "enum": ["none", "safe_point", "chunk_end"] },
+    "mode": { "type": "string", "enum": ["cgroup", "slots"] },
+    "resource": { "type": "string", "enum": ["cpu", "mem", "gpu"] },
+    "loan_resource": { "type": "string", "enum": ["cpu", "mem"] },
+    "lease_state": {
+      "type": "string",
+      "enum": ["queued", "granted", "yield_requested", "draining", "released", "expired", "cancelled", "timed_out", "rejected", "revoked"]
+    },
+    "active_lease_state": { "type": "string", "enum": ["queued", "granted", "yield_requested", "draining"] },
+    "charged_lease_state": { "type": "string", "enum": ["granted", "yield_requested", "draining"] },
+    "terminal_lease_state": { "type": "string", "enum": ["released", "expired", "cancelled", "timed_out", "rejected", "revoked"] },
+    "end_reason": {
+      "type": "string",
+      "enum": [
+        "client_release", "client_cancel", "session_closed", "session_expired", "parent_ended",
+        "wait_timeout", "host_reboot", "operator_revoke",
+        "infeasible", "class_not_allowed", "gpu_yield_required", "parent_invalid"
+      ]
+    },
+    "drain_cause": { "type": "string", "enum": ["released", "session_lost"] },
+    "session_state": { "type": "string", "enum": ["active", "closed", "expired"] },
+    "session_end_reason": { "type": "string", "enum": ["client_close", "ttl_elapsed", "pid_exited", "host_reboot"] },
+    "outcome": { "description": "Client-reported outcome at release. Informational, except `yielded` which enables requeue_of.", "type": "string", "enum": ["success", "failure", "yielded", "abandoned"] },
+    "wait_reason": {
+      "type": "string",
+      "enum": [
+        "cpu_capacity", "mem_capacity", "mem_live_floor",
+        "gpu_held", "gpu_lock_delay", "gpu_yield_pending", "gpu_unleased_holder",
+        "reserved_for_earlier", "class_paused", "borrow_cap", "interactive_tenant_limit",
+        "enforcement_unavailable", "daemon_recovering"
+      ]
+    },
+    "yield_state": { "type": "string", "enum": ["requested", "will_yield", "cannot_yield", "withdrawn", "completed"] },
+    "yield_decision": { "type": "string", "enum": ["will_yield", "cannot_yield"] },
+    "loan_close_reason": { "type": "string", "enum": ["borrower_ended", "lender_ended", "covered"] },
+    "actor": { "type": "string", "enum": ["dima", "randy", "faro", "hq", "cli", "system"] },
+    "reason_code": { "type": "string", "enum": ["maintenance", "incident", "deploy", "capacity_change", "test", "operator_request"] },
+    "switch_key": {
+      "type": "string",
+      "enum": [
+        "cpu_capacity_tokens", "cpu_overcommit_pct",
+        "mem_reserve_mb", "mem_live_floor_mb", "mem_max_pct",
+        "max_borrow_cpu_tokens", "max_borrow_mem_mb", "mem_borrow_floor_mb",
+        "interactive_max_per_tenant",
+        "interactive_allow_faro", "interactive_allow_video_studio", "interactive_allow_variants", "interactive_allow_adhoc",
+        "gpu_yield_max_s", "gpu_holder_max_ttl_s", "gpu_lock_delay_s", "gpu_block_on_unleased",
+        "drain_alert_s", "loan_alert_s",
+        "pause_interactive", "pause_prod", "pause_work", "pause_bg"
+      ]
+    },
+    "settable_switch_key": {
+      "description": "Keys writable through POST /v1/admin/switches. pause_* keys change only through POST /v1/admin/pause.",
+      "type": "string",
+      "enum": [
+        "cpu_capacity_tokens", "cpu_overcommit_pct",
+        "mem_reserve_mb", "mem_live_floor_mb", "mem_max_pct",
+        "max_borrow_cpu_tokens", "max_borrow_mem_mb", "mem_borrow_floor_mb",
+        "interactive_max_per_tenant",
+        "interactive_allow_faro", "interactive_allow_video_studio", "interactive_allow_variants", "interactive_allow_adhoc",
+        "gpu_yield_max_s", "gpu_holder_max_ttl_s", "gpu_lock_delay_s", "gpu_block_on_unleased",
+        "drain_alert_s", "loan_alert_s"
+      ]
+    },
+    "error_code": {
+      "type": "string",
+      "enum": [
+        "invalid_request", "unauthorized", "forbidden", "unsupported_version",
+        "unknown_session", "session_ended", "unknown_lease", "not_owner",
+        "lease_released", "lease_expired", "lease_cancelled", "lease_timed_out", "lease_rejected", "lease_revoked",
+        "invalid_transition", "unknown_yield", "idempotency_conflict",
+        "daemon_recovering", "enforcement_unavailable", "internal"
+      ]
+    },
+    "lease_brief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lease_id", "state", "rev"],
+      "properties": {
+        "lease_id": { "$ref": "#/$defs/lease_id" },
+        "state": { "$ref": "#/$defs/lease_state" },
+        "rev": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "unleased_gpu_holder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "comm", "cgroup", "active", "first_seen"],
+      "properties": {
+        "pid": { "type": "integer", "minimum": 1 },
+        "comm": { "type": "string", "maxLength": 64 },
+        "cgroup": { "type": "string", "maxLength": 1024 },
+        "active": { "description": "Engine time grew since the previous scan.", "type": "boolean" },
+        "first_seen": { "$ref": "#/$defs/timestamp" },
+        "engine_ns": { "type": ["integer", "null"], "minimum": 0 },
+        "vram_bytes": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "unleased_slice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "populated", "first_seen"],
+      "properties": {
+        "unit": { "type": "string", "pattern": "^res-[A-Za-z0-9_-]+\\.slice$" },
+        "populated": { "type": "boolean" },
+        "first_seen": { "$ref": "#/$defs/timestamp" }
+      }
+    }
+  }
+}

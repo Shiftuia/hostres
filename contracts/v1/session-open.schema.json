@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/session-open.schema.json",
+  "title": "POST /v1/sessions request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tenant", "holder"],
+  "properties": {
+    "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
+    "holder": { "$ref": "common.schema.json#/$defs/label" },
+    "ttl_s": { "description": "Session TTL; heartbeat every ttl_s/3.", "type": "integer", "minimum": 10, "maximum": 600, "default": 60 },
+    "pid": { "description": "Optional holder pid; the session ends when it exits (pidfd).", "type": "integer", "minimum": 1 },
+    "pid_start_ticks": { "description": "Field 22 of /proc/<pid>/stat, guards against pid reuse.", "type": "integer", "minimum": 0 }
+  },
+  "dependentRequired": { "pid": ["pid_start_ticks"], "pid_start_ticks": ["pid"] }
+}

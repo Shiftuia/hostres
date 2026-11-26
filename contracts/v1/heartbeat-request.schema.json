@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/heartbeat-request.schema.json",
+  "title": "POST /v1/sessions/{sid}/heartbeat request",
+  "description": "Authenticated by the session secret in the Authorization header. The body is an empty object, so that later minor versions can add optional fields.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {}
+}

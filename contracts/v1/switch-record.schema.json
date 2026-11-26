@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/switch-record.schema.json",
+  "title": "Switch record (one audited row of the switches table)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["switch_id", "key", "value", "actor", "reason_code", "note", "at"],
+  "properties": {
+    "switch_id": { "$ref": "common.schema.json#/$defs/switch_id" },
+    "key": { "$ref": "common.schema.json#/$defs/switch_key" },
+    "value": { "type": "integer", "minimum": 0, "maximum": 1048576 },
+    "actor": { "$ref": "common.schema.json#/$defs/actor" },
+    "reason_code": { "$ref": "common.schema.json#/$defs/reason_code" },
+    "note": { "oneOf": [ { "$ref": "common.schema.json#/$defs/note" }, { "type": "null" } ] },
+    "at": { "$ref": "common.schema.json#/$defs/timestamp" }
+  },
+  "if": { "properties": { "key": { "enum": ["pause_interactive", "pause_prod", "pause_work", "pause_bg"] } } },
+  "then": { "properties": { "value": { "enum": [0, 1] } } }
+}

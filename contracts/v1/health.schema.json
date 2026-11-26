@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/health.schema.json",
+  "title": "GET /v1/health reply",
+  "description": "status = ok when every check passes; degraded when the daemon serves requests but a check fails (for example D-Bus down: no grants); failing when the DB is not writable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "contract_version", "host_id", "mode", "epoch", "recovering", "checks"],
+  "properties": {
+    "status": { "enum": ["ok", "degraded", "failing"] },
+    "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
+    "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
+    "mode": { "$ref": "common.schema.json#/$defs/mode" },
+    "epoch": { "$ref": "common.schema.json#/$defs/epoch" },
+    "recovering": { "type": "boolean" },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["check", "result"],
+        "properties": {
+          "check": { "enum": ["db_writable", "dbus_reachable", "class_slices_present", "gpu_scan", "recovery_done", "clock_monotonic"] },
+          "result": { "enum": ["ok", "failed", "not_applicable"] }
+        }
+      }
+    }
+  }
+}

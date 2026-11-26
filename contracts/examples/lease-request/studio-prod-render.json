@@ -1,0 +1,11 @@
+{
+  "request_id": "video-studio:render:ep12:3",
+  "class": "prod",
+  "cpu_tokens": 4,
+  "mem_mb": 12288,
+  "gpu": "exclusive",
+  "yield_mode": "chunk_end",
+  "yield_within_s": 180,
+  "max_hold_s": 3600,
+  "profile_key": "video-studio:render:frames"
+}

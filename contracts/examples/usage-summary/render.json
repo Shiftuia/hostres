@@ -1,0 +1,10 @@
+{
+  "sampled": true,
+  "samples": 84,
+  "wall_ms": 842000,
+  "cpu_usec": 4610000000,
+  "cpu_cores_p90_milli": 5900,
+  "mem_peak_bytes": 4831838208,
+  "gpu_engine_ns": 512000000000,
+  "gpu_vram_peak_bytes": 1073741824
+}

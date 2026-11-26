@@ -1,0 +1,10 @@
+{
+  "action": "pause",
+  "classes": [
+    "work",
+    "bg"
+  ],
+  "actor": "dima",
+  "reason_code": "maintenance",
+  "note": "kernel update"
+}

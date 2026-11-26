@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/grant.schema.json",
+  "title": "Grant record (part of a lease in granted, yield_requested or draining)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mode", "fence", "slice", "cpu_weight", "mem_high_mb", "mem_max_mb", "env"],
+  "properties": {
+    "mode": { "$ref": "common.schema.json#/$defs/mode" },
+    "fence": { "description": "Fencing token; equals lease_id.", "$ref": "common.schema.json#/$defs/lease_id" },
+    "slice": { "type": ["string", "null"], "pattern": "^res-(interactive|prod|work|bg)-L[0-9]+\\.slice$" },
+    "cpu_weight": { "type": ["integer", "null"], "minimum": 1, "maximum": 10000 },
+    "mem_high_mb": { "type": ["integer", "null"], "minimum": 1 },
+    "mem_max_mb": { "type": ["integer", "null"], "minimum": 1 },
+    "env": {
+      "description": "Environment the holder passes to its processes. Thread variables = max(cpu_tokens, 1) as decimal strings.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["HOSTRES_LEASE", "HOSTRES_FENCE", "HOSTRES_CPU", "HOSTRES_GPU", "HOSTRES_ENDPOINT", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_MAX_THREADS"],
+      "properties": {
+        "HOSTRES_LEASE": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "HOSTRES_FENCE": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "HOSTRES_SLICE": { "type": "string", "pattern": "^res-(interactive|prod|work|bg)-L[0-9]+\\.slice$" },
+        "HOSTRES_CPU": { "type": "string", "pattern": "^[0-9]+$" },
+        "HOSTRES_GPU": { "enum": ["none", "exclusive"] },
+        "HOSTRES_ENDPOINT": { "description": "unix:<socket path> or tcp://<host>:<port>.", "type": "string", "pattern": "^(unix:/|tcp://)" },
+        "OMP_NUM_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "OPENBLAS_NUM_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "MKL_NUM_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "NUMEXPR_MAX_THREADS": { "type": "string", "pattern": "^[1-9][0-9]*$" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "mode": { "const": "slots" } } },
+      "then": {
+        "properties": {
+          "slice": { "type": "null" },
+          "cpu_weight": { "type": "null" },
+          "mem_high_mb": { "type": "null" },
+          "mem_max_mb": { "type": "null" },
+          "env": { "not": { "required": ["HOSTRES_SLICE"] } }
+        }
+      },
+      "else": {
+        "properties": {
+          "slice": { "type": "string" },
+          "cpu_weight": { "type": "integer" },
+          "env": { "required": ["HOSTRES_SLICE"] }
+        }
+      }
+    }
+  ]
+}

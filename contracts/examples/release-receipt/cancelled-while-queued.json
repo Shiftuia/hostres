@@ -1,0 +1,12 @@
+{
+  "lease_id": 105,
+  "state": "cancelled",
+  "end_reason": "client_cancel",
+  "outcome": "abandoned",
+  "replay": false,
+  "waited_ms": 30000,
+  "held_ms": null,
+  "usage": null,
+  "lent_cpu_token_ms": 0,
+  "borrowed_cpu_token_ms": 0
+}

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/error.schema.json",
+  "title": "Error reply (every non-2xx response)",
+  "description": "code decides; message is evidence for humans and is never parsed. HTTP status per code: contracts/README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "message"],
+  "properties": {
+    "code": { "$ref": "common.schema.json#/$defs/error_code" },
+    "message": { "type": "string", "maxLength": 2000 },
+    "lease_id": { "$ref": "common.schema.json#/$defs/lease_id" },
+    "lease_state": { "$ref": "common.schema.json#/$defs/lease_state" },
+    "end_reason": { "$ref": "common.schema.json#/$defs/end_reason" },
+    "retry_after_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
+    "field_errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pointer", "keyword"],
+        "properties": {
+          "pointer": { "description": "JSON Pointer into the request body.", "type": "string" },
+          "keyword": { "description": "The failing JSON Schema keyword, or a daemon rule name.", "type": "string", "maxLength": 64 }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "code": { "enum": ["lease_released", "lease_expired", "lease_cancelled", "lease_timed_out", "lease_rejected", "lease_revoked"] } } },
+      "then": { "required": ["lease_id", "lease_state", "end_reason"] }
+    },
+    {
+      "if": { "properties": { "code": { "enum": ["daemon_recovering", "enforcement_unavailable"] } } },
+      "then": { "required": ["retry_after_s"] }
+    }
+  ]
+}

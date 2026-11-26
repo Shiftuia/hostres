@@ -1,0 +1,20 @@
+{
+  "mode": "slots",
+  "fence": 12,
+  "slice": "res-work-L12.slice",
+  "cpu_weight": 200,
+  "mem_high_mb": null,
+  "mem_max_mb": null,
+  "env": {
+    "HOSTRES_LEASE": "104",
+    "HOSTRES_FENCE": "104",
+    "HOSTRES_SLICE": "res-interactive-L104.slice",
+    "HOSTRES_CPU": "6",
+    "HOSTRES_GPU": "exclusive",
+    "HOSTRES_ENDPOINT": "unix:/run/user/1000/hostres/hostres.sock",
+    "OMP_NUM_THREADS": "6",
+    "OPENBLAS_NUM_THREADS": "6",
+    "MKL_NUM_THREADS": "6",
+    "NUMEXPR_MAX_THREADS": "6"
+  }
+}

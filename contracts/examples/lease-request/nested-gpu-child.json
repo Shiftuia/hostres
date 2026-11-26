@@ -1,0 +1,10 @@
+{
+  "request_id": "faro:cmd-991:gpu",
+  "class": "work",
+  "cpu_tokens": 0,
+  "mem_mb": 0,
+  "gpu": "exclusive",
+  "yield_mode": "safe_point",
+  "yield_within_s": 60,
+  "parent_lease_id": 101
+}

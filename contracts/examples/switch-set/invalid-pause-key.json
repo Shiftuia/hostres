@@ -1,0 +1,6 @@
+{
+  "key": "pause_work",
+  "value": 1,
+  "actor": "hq",
+  "reason_code": "maintenance"
+}

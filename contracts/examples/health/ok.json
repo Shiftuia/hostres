@@ -1,0 +1,22 @@
+{
+  "status": "ok",
+  "contract_version": "1.0.0",
+  "host_id": "homeserver",
+  "mode": "cgroup",
+  "epoch": 3,
+  "recovering": false,
+  "checks": [
+    {
+      "check": "db_writable",
+      "result": "ok"
+    },
+    {
+      "check": "dbus_reachable",
+      "result": "ok"
+    },
+    {
+      "check": "recovery_done",
+      "result": "ok"
+    }
+  ]
+}

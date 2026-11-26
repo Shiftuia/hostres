@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/borrow.schema.json",
+  "title": "Borrow record (part of an interactive lease that was granted with loans)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["borrowed_cpu_tokens", "borrowed_mem_mb", "loans"],
+  "properties": {
+    "borrowed_cpu_tokens": { "description": "Sum of cpu loans opened at grant.", "type": "integer", "minimum": 0 },
+    "borrowed_mem_mb": { "description": "Sum of mem loans opened at grant.", "type": "integer", "minimum": 0 },
+    "loans": { "type": "array", "minItems": 1, "items": { "$ref": "loan.schema.json" } }
+  }
+}

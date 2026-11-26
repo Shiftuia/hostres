@@ -1,0 +1,10 @@
+{
+  "yield_id": 7,
+  "holder_lease_id": 103,
+  "waiter_lease_id": 104,
+  "waiter_class": "interactive",
+  "mode": "chunk_end",
+  "state": "requested",
+  "requested_at": "2026-11-26T10:00:00.000Z",
+  "deadline_at": "2026-11-26T10:03:20.000Z"
+}

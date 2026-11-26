@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/lease-request.schema.json",
+  "title": "POST /v1/leases request",
+  "description": "A lease request on behalf of the calling session (tenant comes from the session). All resources are granted at once or not at all. Rules checked by the daemon at enqueue (ADR-0001 §5.2) return error lease_rejected with an end_reason.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "class", "cpu_tokens", "mem_mb", "gpu"],
+  "properties": {
+    "request_id": { "$ref": "common.schema.json#/$defs/request_id" },
+    "class": { "$ref": "common.schema.json#/$defs/class" },
+    "cpu_tokens": { "description": "Admission unit and CPU weight (x100). 1 token ~ 1 busy thread.", "type": "integer", "minimum": 0, "maximum": 256 },
+    "mem_mb": { "description": "Declared memory; MemoryHigh = mem_mb, MemoryMax = mem_mb x mem_max_pct/100.", "type": "integer", "minimum": 0, "maximum": 1048576 },
+    "gpu": { "$ref": "common.schema.json#/$defs/gpu" },
+    "yield_mode": { "$ref": "common.schema.json#/$defs/yield_mode", "default": "none" },
+    "yield_within_s": { "description": "Upper bound from yield delivery to release. Required iff yield_mode is not none.", "type": "integer", "minimum": 1, "maximum": 3600 },
+    "max_hold_s": { "description": "Declared upper bound on hold time; used for ETAs and the hold_overdue alert. Never enforced by killing.", "type": "integer", "minimum": 1, "maximum": 604800 },
+    "wait_timeout_s": { "description": "null or absent = wait without bound; 0 = try once.", "type": ["integer", "null"], "minimum": 0, "maximum": 604800 },
+    "profile_key": { "$ref": "common.schema.json#/$defs/profile_key" },
+    "holder_label": { "$ref": "common.schema.json#/$defs/label" },
+    "parent_lease_id": { "description": "Nested GPU passthrough: the child shares the parent's slice and class.", "$ref": "common.schema.json#/$defs/lease_id" },
+    "requeue_of": { "description": "A lease that ended with outcome yielded; its enqueued_at and aging credit are inherited if it ended within 300 s.", "$ref": "common.schema.json#/$defs/lease_id" }
+  },
+  "allOf": [
+    {
+      "description": "At least one resource.",
+      "not": { "properties": { "cpu_tokens": { "const": 0 }, "mem_mb": { "const": 0 }, "gpu": { "const": "none" } } }
+    },
+    {
+      "if": { "required": ["yield_mode"], "properties": { "yield_mode": { "enum": ["safe_point", "chunk_end"] } } },
+      "then": { "required": ["yield_within_s"] },
+      "else": { "not": { "required": ["yield_within_s"] } }
+    },
+    {
+      "if": { "required": ["parent_lease_id"] },
+      "then": {
+        "properties": { "cpu_tokens": { "const": 0 }, "mem_mb": { "const": 0 }, "gpu": { "const": "exclusive" } },
+        "not": { "required": ["requeue_of"] }
+      }
+    }
+  ]
+}

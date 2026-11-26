@@ -1,0 +1,16 @@
+{
+  "event_id": 4000,
+  "at": "2026-11-26T10:00:00.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "paused",
+  "payload": {
+    "switch_id": 40,
+    "key": "pause_work",
+    "value": 1,
+    "actor": "dima",
+    "reason_code": "maintenance",
+    "note": "kernel update",
+    "at": "2026-11-26T10:00:00.000Z"
+  }
+}

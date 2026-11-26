@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/wait-status.schema.json",
+  "title": "Wait status (part of a queued lease; computed from live state at read time)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["position", "score", "eligible_wait_ms", "reasons", "wait_deadline_at"],
+  "properties": {
+    "position": { "description": "1-based position in queue order (ADR-0001 §5.3).", "type": "integer", "minimum": 1 },
+    "score": { "type": "integer", "minimum": 1000, "maximum": 10000 },
+    "eligible_wait_ms": { "description": "Wait counted for aging; excludes time while the class was paused.", "type": "integer", "minimum": 0 },
+    "wait_deadline_at": { "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] },
+    "reasons": {
+      "description": "Every reason that applies now; never empty while queued.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason", "blocked_by"],
+        "properties": {
+          "reason": { "$ref": "common.schema.json#/$defs/wait_reason" },
+          "resource": { "$ref": "common.schema.json#/$defs/resource" },
+          "short_by": { "description": "Shortfall in the resource's unit (tokens, MB, or 1 for the GPU).", "type": "integer", "minimum": 1 },
+          "blocked_by": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/lease_id" }, "uniqueItems": true },
+          "eta_s": { "description": "Upper-bound estimate from holders' max_hold_s or yield deadlines; null when unknown.", "type": ["integer", "null"], "minimum": 0 }
+        }
+      }
+    }
+  }
+}

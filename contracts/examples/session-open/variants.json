@@ -1,0 +1,7 @@
+{
+  "tenant": "variants",
+  "holder": "automation-video-variant",
+  "ttl_s": 60,
+  "pid": 4242,
+  "pid_start_ticks": 912345
+}
