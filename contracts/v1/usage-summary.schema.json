@@ -8,7 +8,7 @@
   "required": ["measured", "wall_ms", "cpu_usec", "mem_peak_bytes", "cpu_pressure_some_usec", "mem_pressure_some_usec", "mem_high_events", "mem_max_events", "mem_oom_kills"],
   "properties": {
     "measured": { "description": "true when the cgroup counters were read from the lease slice (cgroup mode, slice present at the end).", "type": "boolean" },
-    "wall_ms": { "description": "Held time, grant to end: monotonic within one daemon start, else the wall difference clamped at 0. Display only.", "type": "integer", "minimum": 0 },
+    "wall_ms": { "description": "Held time, grant to end: boot clock within one boot (daemon restarts included), else the wall difference clamped at 0 (a reset receipt after a reboot). Display only.", "type": "integer", "minimum": 0 },
     "cpu_usec": { "description": "cpu.stat usage_usec.", "type": ["integer", "null"], "minimum": 0 },
     "mem_peak_bytes": { "description": "memory.peak.", "type": ["integer", "null"], "minimum": 0 },
     "cpu_pressure_some_usec": { "description": "cpu.pressure some total (PSI stall time).", "type": ["integer", "null"], "minimum": 0 },

@@ -149,7 +149,7 @@ CREATE TABLE lease_waits (
 CREATE TABLE usage_receipts (
     lease_id            TEXT    PRIMARY KEY REFERENCES leases (id),
     measured            INTEGER NOT NULL CHECK (measured IN (0, 1)),
-    held_ms             INTEGER NOT NULL CHECK (held_ms >= 0),   -- monotonic within one start, else wall difference clamped at 0
+    held_ms             INTEGER NOT NULL CHECK (held_ms >= 0),   -- boot clock within one boot, else wall difference clamped at 0
     cpu_usec            INTEGER CHECK (cpu_usec IS NULL OR cpu_usec >= 0),
     mem_peak_bytes      INTEGER CHECK (mem_peak_bytes IS NULL OR mem_peak_bytes >= 0),
     cpu_pressure_some_usec INTEGER CHECK (cpu_pressure_some_usec IS NULL OR cpu_pressure_some_usec >= 0),

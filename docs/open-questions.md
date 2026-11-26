@@ -1,4 +1,4 @@
-# Open questions (steps 04–06)
+# Open questions (steps 04–07)
 
 Only decisions that remain for Dima. Each has a default that the design, contracts and DDL already apply, so a different answer is a small ADR amendment and, where noted, a contract minor version.
 
@@ -33,9 +33,9 @@ Settled at step 04 and removed from this list: studio human-awaited renders are 
    **Default:** cut now; Ф6 re-adds it as an optional request field (a contract minor) with its own migration.
    *Alternative:* keep it now as an optional, stored, unused field, so Ф6 has months of history. Cost: one request field, one column, one index, and every client choosing keys before anything reads them.
 
-8. **Daemon downtime is no wait (step 06, G-3, G-14).** Wait time is folded from the monotonic clock, so time while the daemon is down is attributed to no reason: `waited_ms` and the wait timeout stop while it is down, and `wait_ms_by_reason` still sums to `waited_ms`.
-   **Default:** as stated. A long outage shows in `daemon_started` and health, not in per-lease waits.
-   *Alternative:* at restart, add the wall-clock gap (clamped at 0) under `daemon_recovering`. It makes waits match the wall clock, but brings a wall-clock difference back into the wait timeout.
+8. **Daemon downtime counts as wait within one boot (step 07, V-12; replaces the step-06 default "downtime is no wait").** Each queued lease persists a boot-clock mark; reclaim phase A folds `now − mark` under `daemon_recovering`, so neither the unfolded wait before a crash nor the downtime is lost, and no restart postpones a timeout. A reboot cancels queued leases, so no wall-clock difference enters the wait timeout.
+   **Default:** as stated. Cost: the wait since a lease's last fold, before the crash, is attributed to `daemon_recovering` instead of its real reason.
+   *Alternative:* add a checkpoint fold of every queued lease under its current reason every 30 s, which bounds that misattribution to 30 s per crash (one batched UPDATE per 30 s); combined with it, downtime alone could again count as no wait.
 
 9. **Metrics counters reset at each daemon start (step 06, G-16).** `GET /v1/metrics` counts grants, timeouts and warning/alert events of the current start only (`instance_id`, `started_at`).
    **Default:** since the start, counted from the events of the current epoch. HQ shows the start time beside them.
