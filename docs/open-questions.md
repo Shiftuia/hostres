@@ -1,36 +1,22 @@
-# Open questions (step 02)
+# Open questions (step 04)
 
-Each entry has a recommended default. The design and contracts already apply the default, so a different answer is a switch change or a small ADR amendment.
+Only decisions that remain for Dima. Each has a default that the design, contracts and DDL already apply, so a different answer is a small ADR amendment and, where noted, a contract minor version.
 
-1. **Studio human-awaited renders: `interactive` or `prod`?** 0002 maps `HUMAN_AWAITED=1` to `interactive`. An interactive GPU holder never yields, so a long human-awaited studio render can hold the GPU past variants' 5-minute target. The ADR §17 bound therefore assumes no other interactive GPU holder.
-   **Default:** `interactive`, at most 1 per tenant, FIFO among interactive requests. The 5-minute target is stated for variants when no studio interactive render holds the GPU.
-   *Alternative:* map it to `prod` with `chunk_end`, so the bound holds without that condition.
+Settled at step 04 and removed from this list: studio human-awaited renders are `prod`; unleased GPU holders are report-and-alert only; render chunking is not needed (no voluntary stop in v1); memory over-admission is deferred; host units (`hostres.service` via Ansible, slices by the daemon); moving a running process into a lease is not supported; initial capacity 12 tokens, no overcommit.
 
-2. **Unleased GPU holders: block GPU grants, or only report them?** Blocking protects against the 25.11-style crash, but a stale idle fd would block the GPU for everyone.
-   **Default:** report and alert only (`gpu_block_on_unleased = 0`). Turn it on after 7 days with no false positives in `status`.
+1. **Should waiting age a request past a higher class?** The step-04 decision reads "the head of a higher class goes first when a resource frees", with capped aging inside a class. Inside one class every request ages at the same rate and freezes on the same pause, so capped aging there orders exactly like FIFO; the design therefore orders by `(class rank, seq)` with no score (ADR §5.3).
+   **Default:** strict class order. A lower class can wait without bound under sustained higher-class load; `lease_wait_long` after `wait_alert_s` (4 h) alerts on it, and `/v1/metrics` shows the wait per class.
+   *Alternative:* the step-02 Slurm-style score (`BASE` 10000/3000/2000/1000 plus up to 1500 over 1 h): `work` passes a fresh `prod` after 40 min, `bg` never passes a fresh `prod`, nothing reaches `interactive`. It needs a `score` field in `wait-status` (contract minor) and no DDL change (`eligible_wait_ms` is stored already).
 
-3. **Production render chunking.** Non-interactive GPU leases must yield within `gpu_yield_max_s` = 180 s (ADR §5.2). That is what makes the interactive bound hold. Today's renders hold the lock for a whole job (up to the 3600 s wait).
-   **Default:** Ф5 adds chunk boundaries of at most 180 s to the render path, and renders use `chunk_end`.
-   *Alternative:* raise `gpu_yield_max_s`, which loosens the bound to about `ttl/3 + gpu_yield_max_s`.
+2. **Scope of "no `regexp` import in the module".** depguard/forbidigo can check the packages of this module only. Dependencies may import `regexp` internally: the SQLite driver, `go-systemd`, and any JSON Schema validator used by the tests (`pattern` support needs it).
+   **Default:** the lint covers this module's packages, including tests; third-party code is not checked. Contract validation in tests uses a third-party validator (none of our schemas uses `pattern`, so no regex is evaluated); the daemon itself decodes requests into generated types with `DisallowUnknownFields` and hand-written range/enum checks.
+   *Alternative:* also forbid dependencies that import `regexp` (checked with `go list -deps`). That rules out common validators and probably `go-systemd`, so we would write our own D-Bus calls and schema checks.
+   No other need for a regex was found: unit names are built from the lease UUID as hex and parsed by prefix/suffix cut and hex decode; `host_id` uses `format: hostname`; keys like `request_id` are opaque.
 
-4. **Memory borrowing for `interactive`.** Memory does not burst like CPU. A memory loan admits variants over the ledger, but only while the live `MemAvailable − need ≥ 4 GiB`, and at most 8 GiB in total.
-   **Default:** allowed with those limits.
-   *Alternative:* `max_borrow_mem_mb = 0`, so variants waits for memory like everyone else.
+3. **faro session TTL.** A resumable session survives a faro restart only if faro is back within `ttl_s`. A longer TTL also delays noticing a faro that died for good (its units keep running either way, as `draining` after expiry).
+   **Default:** `ttl_s = 300` for faro and 120 for the variants engine and studio bridge.
+   *Alternative:* 600 (the maximum) for faro, if self-deploys can take longer than 5 minutes.
 
-5. **Alert channel.** It is needed for hostres alerts (`lease_zombie`, `yield_overdue`, `loan_overdue`, unleased GPU, `enforcement_error`) and for client fallbacks.
-   **Default:**
-   - hostres writes events and a structured journald warning;
-   - faro's `notify` subscribes to `/v1/events` from Ф3;
-   - daemon death goes through `OnFailure=automation-alert@%n` on `hostres.service`;
-   - clients in fallback use their existing alert path.
-
-6. **Host units: transient or Ansible?** `res.slice` and the class slices can be created at runtime as transient units by the daemon, or installed as unit files. `hostres.service` itself needs an installed user unit either way.
-   **Default:**
-   - the daemon creates the class slices as transient units, so no host change is needed for them;
-   - `hostres.service` (`Type=notify`, `WatchdogSec=30`, `Restart=always`) is installed through automation/Ansible as a `host.change` with Dima's approval at the start of Ф2.
-
-7. **Moving an already running process into a lease.** This would be `StartTransientUnit` with `PIDs=`. It would let a long-lived worker join a lease without a re-spawn, but moving it back after release is not reliable in the user manager.
-   **Default:** not supported in v1. Long-lived services spawn one child scope per job inside the lease slice (ADR §8).
-
-8. **Initial CPU capacity.** Plan Ф0 lowered shuffler v1 to 10 tokens. With `cpu.weight`, idle CPU is burst anyway, and `C` only gates admission.
-   **Default:** `cpu_capacity_tokens = 12` (`nproc`), `cpu_overcommit_pct = 100`. Revisit with the Ф6 measured admission.
+4. **Alert channel.** hostres writes events with a fixed `severity` and logs them to journald.
+   **Default:** faro's `notify` subscribes to `/v1/events` from Ф3 and forwards `warning` and `alert` events (rate-limited per kind); daemon death goes through `OnFailure=automation-alert@%n` on `hostres.service`; clients in fallback use their existing alert path. Until Ф3, alerts are visible only in journald and `/v1/metrics`.
+   *Alternative:* hostres sends to the alert channel itself (one more outbound dependency in the daemon).

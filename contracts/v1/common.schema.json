@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/common.schema.json",
   "title": "hostres.v1 shared definitions",
-  "description": "Enums and scalar types shared by every hostres.v1 message. ADR-0001 is the source of meaning; the DDL CHECK constraints use the same values. No `pattern` keyword is used anywhere (NFR-17): identity is `format: uuid`, ordering is an integer seq, opaque keys are length-bounded strings that are compared whole and never parsed.",
+  "description": "Enums and scalar types shared by every hostres.v1 message. ADR-0001 is the source of meaning; the DDL CHECK constraints use the same values. No regex keyword is used anywhere (NFR-17): identity is `format: uuid`, ordering is an integer seq, opaque keys are length-bounded strings that are compared whole and never parsed.",
   "$defs": {
     "uuid": {
       "description": "UUIDv7 identity in canonical lowercase 8-4-4-4-12 form. Identity only: nothing orders by it.",
