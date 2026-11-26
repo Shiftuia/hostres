@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/event.schema.json",
   "title": "Event (one SSE message of GET /v1/events?since=<seq>; one row of the events table)",
-  "description": "Append-only. The SSE id field equals seq. A client resumes with since=<seq>&instance=<instance_id> of the last event it imported; a DB that does not hold that event from that instance (restored from backup, or another DB) answers 410 cursor_unknown, and the client re-reads from since=0. event_id is the identity, and (host_id, event_id) is the idempotency key for an importer. The payload shape and the severity are fixed by kind (ADR-0001 §14). A client ignores a kind it does not know unless its severity is warning or alert, which it forwards as a generic alert.",
+  "description": "Append-only. The SSE id field equals seq. A client resumes with since=<seq>&instance=<instance_id> of the last event it imported; a DB that does not hold that event from that instance (restored from backup, or another DB) answers 410 cursor_unknown, and the client re-reads from since=0. event_id is the identity, and (host_id, event_id) is the idempotency key for an importer. The payload shape and the severity are fixed by kind (ADR-0001 §14). A client ignores a kind it does not know unless its severity is warning or alert, which it forwards as a generic alert. A lease transition event is a trigger, not a projection: it carries no lease rev or confirmed_at, and a client that keeps a lease projection reads GET /v1/leases/{id} (which has both) and applies it by rev.",
   "type": "object",
   "additionalProperties": false,
   "required": ["seq", "event_id", "at", "instance_id", "host_id", "kind", "severity", "payload"],
@@ -90,10 +90,13 @@
         "outcome": { "$ref": "common.schema.json#/$defs/outcome" },
         "waited_ms": { "description": "On every transition to a state other than queued, whatever caused it; the same values as the lease view.", "type": "integer", "minimum": 0 },
         "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
-        "usage": { "description": "On lease_released, lease_expired and lease_revoked of a lease that was granted (the usage_receipts row); the same object as the lease view's usage.", "$ref": "usage-summary.schema.json" }
+        "usage": { "description": "Required exactly on a transition from a holding state (granted, draining) to a terminal one (released, expired, revoked): the usage_receipts row committed with it, the same object as the lease view's usage (a reset receipt when the slice was gone, ADR-0001 §13).", "$ref": "usage-summary.schema.json" }
       },
-      "if": { "properties": { "to_state": { "const": "queued" } } },
-      "else": { "required": ["waited_ms", "wait_ms_by_reason"] }
+      "allOf": [
+        { "if": { "properties": { "to_state": { "const": "queued" } } }, "else": { "required": ["waited_ms", "wait_ms_by_reason"] } },
+        { "if": { "properties": { "from_state": { "enum": ["granted", "draining"] }, "to_state": { "enum": ["released", "expired", "revoked"] } } },
+          "then": { "required": ["usage"] }, "else": { "not": { "required": ["usage"] } } }
+      ]
     },
     "overdue_payload": {
       "type": "object",

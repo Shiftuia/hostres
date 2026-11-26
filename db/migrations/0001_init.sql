@@ -1,6 +1,7 @@
 -- hostres schema v1 (ADR-0001). One writer: the daemon. *_at_ms columns are Unix epoch milliseconds (INTEGER), recorded
 -- for display only: no CHECK compares two of them and no decision reads them (ADR-0001 §2 Clock). Durations that
--- decisions use are monotonic and stored as durations (lease_waits.wait_ms).
+-- decisions use come from the boot clock (monotonic, survives a daemon restart within one boot) and are stored as
+-- durations (lease_waits.wait_ms) plus one boot-clock mark per queued lease (leases.wait_mark_boot_ms).
 -- Identity ids are UUIDv7 as canonical lowercase TEXT (36 chars). Ordering, cursors and fencing use INTEGER seq columns
 -- assigned by the single writer (AUTOINCREMENT: never reused inside this database).
 -- Every enum is a CHECK ... IN (...) with the same values as contracts/v1/common.schema.json. No GLOB, LIKE or regex.
@@ -57,7 +58,8 @@ CREATE TABLE sessions (
 -- One row per request; the same row carries the lease after grant. No nested or child leases (ADR-0001 §2).
 -- seq orders the queue inside a class and is the fencing token; id is the identity used on the wire and in unit names.
 -- A grant in preparation (D-Bus job in flight, ADR-0001 §7) is in-memory only; the row stays 'queued' until commit.
--- Wait time, eligible wait and the wait deadline are derived from lease_waits (ADR-0001 §5.4); nothing else stores them.
+-- Wait time, eligible wait and the wait deadline are derived from lease_waits plus the time since wait_mark_boot_ms
+-- (ADR-0001 §5.4); nothing else stores them.
 CREATE TABLE leases (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
@@ -85,6 +87,8 @@ CREATE TABLE leases (
     confirmed_at_ms     INTEGER,            -- first hostres exec confirm (ADR-0001 §7); NULL = no payload ever started
     ended_at_ms         INTEGER,
     rev                 INTEGER NOT NULL DEFAULT 0 CHECK (rev >= 0),
+    wait_mark_boot_ms   INTEGER CHECK (wait_mark_boot_ms IS NULL OR wait_mark_boot_ms >= 0),  -- boot clock at the last fold; queued only
+    verified_epoch      INTEGER REFERENCES daemon_starts (epoch),  -- start whose inspection verified the slice; confirm needs the current one
     -- grant (set in the same transaction as state = 'granted'). The slice name is derived from class and id, not stored.
     mode                TEXT    CHECK (mode IN ('cgroup', 'slots')),
     cpu_weight          INTEGER CHECK (cpu_weight IS NULL OR cpu_weight BETWEEN 1 AND 10000),
@@ -101,6 +105,8 @@ CREATE TABLE leases (
     -- state <=> columns
     CHECK ((state IN ('queued', 'granted')) = (end_reason IS NULL)),
     CHECK ((state IN ('queued', 'granted', 'draining')) = (ended_at_ms IS NULL)),
+    CHECK ((state = 'queued') = (wait_mark_boot_ms IS NOT NULL)),
+    CHECK (verified_epoch IS NULL OR mode = 'cgroup'),
     CHECK (state NOT IN ('granted', 'draining') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('released', 'expired') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('queued', 'rejected', 'cancelled', 'timed_out') OR (granted_at_ms IS NULL AND mode IS NULL)),
@@ -125,7 +131,8 @@ CREATE INDEX leases_ended ON leases (ended_at_ms) WHERE ended_at_ms IS NOT NULL;
 
 -- Monotonic wait time per primary wait reason (ADR-0001 §5.4). The writer adds to a row (UPSERT) in the transaction
 -- that publishes a wait change and in the one that ends the queued phase; there is no in-memory accumulator.
--- waited_ms = sum(wait_ms) of the lease; daemon downtime is attributed to no reason.
+-- waited_ms = sum(wait_ms) of the lease. Phase A of a start in the same boot folds each queued lease's crash interval
+-- (boot clock now - wait_mark_boot_ms) under daemon_recovering; after a reset nothing is folded.
 CREATE TABLE lease_waits (
     lease_id            TEXT    NOT NULL REFERENCES leases (id),
     reason              TEXT    NOT NULL CHECK (reason IN ('daemon_recovering', 'enforcement_unavailable', 'class_paused',
@@ -137,7 +144,8 @@ CREATE TABLE lease_waits (
 ) STRICT, WITHOUT ROWID;
 
 -- One receipt per lease that was granted, read once from the slice when the lease ends (ADR-0001 §13; B15).
--- measured = 0 in slots mode: only held_ms is known.
+-- measured = 0 in slots mode and for a reset receipt (slice gone at the end: reboot, manager restart, draining slice
+-- missing at reclaim): only held_ms is known. The receipt commits with the terminal state and its event.
 CREATE TABLE usage_receipts (
     lease_id            TEXT    PRIMARY KEY REFERENCES leases (id),
     measured            INTEGER NOT NULL CHECK (measured IN (0, 1)),

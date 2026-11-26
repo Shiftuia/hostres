@@ -27,7 +27,7 @@
     "waited_ms": { "description": "Present in every state but queued, whatever ended the lease (G-10): the sum of wait_ms_by_reason.", "type": "integer", "minimum": 0 },
     "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
     "grant": { "$ref": "grant.schema.json" },
-    "usage": { "description": "Final usage receipt of a lease that was granted, present once it is terminal (released, expired, and revoked after a grant). It is the same object as the usage of the terminal event; a client whose release answered draining reads it here.", "$ref": "usage-summary.schema.json" }
+    "usage": { "description": "Final usage receipt of a lease that was granted, present once it is terminal (released, expired, and revoked after a grant). It is the same object as the usage of the terminal event (measured=false for a reset receipt, ADR-0001 §13); a client whose release answered draining reads it here.", "$ref": "usage-summary.schema.json" }
   },
   "dependentRequired": {
     "confirmed_at": ["granted_at"],

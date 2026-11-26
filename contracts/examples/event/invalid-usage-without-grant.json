@@ -1,0 +1,32 @@
+{
+  "seq": 1293,
+  "event_id": "0193a6f3-aaaa-7bbb-8ccc-dddddddd1293",
+  "at": "2026-11-26T10:09:00.000Z",
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+  "host_id": "homeserver",
+  "kind": "lease_cancelled",
+  "severity": "info",
+  "lease_id": "0193a6f0-2a00-7b11-9c22-0d33e44f5a77",
+  "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+  "payload": {
+    "seq": 53,
+    "from_state": "queued",
+    "to_state": "cancelled",
+    "class": "work",
+    "tenant": "faro",
+    "end_reason": "session_expired",
+    "waited_ms": 12000,
+    "wait_ms_by_reason": { "cpu_capacity": 12000 },
+    "usage": {
+      "measured": false,
+      "wall_ms": 0,
+      "cpu_usec": null,
+      "mem_peak_bytes": null,
+      "cpu_pressure_some_usec": null,
+      "mem_pressure_some_usec": null,
+      "mem_high_events": null,
+      "mem_max_events": null,
+      "mem_oom_kills": null
+    }
+  }
+}
