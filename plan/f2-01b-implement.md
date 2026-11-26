@@ -25,7 +25,7 @@ You implement hostres Ф2 step 1 (ADR-0001 §16 row 1, §15). The acceptance tes
 
 ## Acceptance
 - **AC-1:** `make check` passes. Show the tail of its output.
-- **AC-2:** `go test ./acceptance/...` passes, and `git diff --stat <start>..HEAD -- acceptance/` is empty.
+- **AC-2:** `go test ./acceptance/...` passes, and `git diff --stat 103a6ef..HEAD -- acceptance/` is empty.
 - **AC-3:** a second `make contracts` on a clean tree produces no diff.
 - **AC-4:** `grep -rn '"regexp"' --include=*.go .` finds nothing.
 - **AC-5:** committed and pushed.
