@@ -1,9 +1,0 @@
-{
-  "request_id": "01JDGH7Q4S2X9Y0ZB8C3D5E6F7:gpu",
-  "class": "work",
-  "cpu_tokens": 0,
-  "mem_mib": 0,
-  "gpu": "exclusive",
-  "parent_lease_id": "0193a6dc-1111-7aaa-8bbb-ccccdddd0001",
-  "profile_key": "faro:video-studio:checks:gpu-tests"
-}

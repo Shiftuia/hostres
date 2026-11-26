@@ -1,0 +1,37 @@
+{
+  "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+  "seq": 47,
+  "host_id": "homeserver",
+  "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+  "tenant": "faro",
+  "session_holder": "faro",
+  "class": "work",
+  "state": "revoked",
+  "end_reason": "operator_revoke",
+  "rev": 7,
+  "request": {
+    "request_id": "01JDGH9B",
+    "class": "work",
+    "cpu_tokens": 4,
+    "mem_mib": 8192,
+    "gpu": "none",
+    "profile_key": "faro:automation:agent"
+  },
+  "enqueued_at": "2026-11-26T09:54:00.000Z",
+  "granted_at": "2026-11-26T09:55:00.000Z",
+  "confirmed_at": "2026-11-26T09:55:00.450Z",
+  "ended_at": "2026-11-26T10:31:00.000Z",
+  "usage": {
+    "sampled": true,
+    "samples": 216,
+    "wall_ms": 2160000,
+    "cpu_usec": 7900000000,
+    "cpu_cores_p90_milli": 3950,
+    "mem_peak_bytes": 7516192768,
+    "cpu_pressure_some_usec": 41000000,
+    "mem_pressure_some_usec": 0,
+    "mem_high_events": 0,
+    "mem_max_events": 0,
+    "mem_oom_kills": 0
+  }
+}

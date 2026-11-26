@@ -1,0 +1,24 @@
+{
+  "lease_id": "0193a6f2-5555-7aaa-8bbb-ccccdddd0005",
+  "seq": 7,
+  "state": "released",
+  "end_reason": "client_release",
+  "outcome": "success",
+  "replay": false,
+  "waited_ms": 4,
+  "wait_ms_by_reason": {},
+  "held_ms": 64000,
+  "usage": {
+    "sampled": false,
+    "samples": 0,
+    "wall_ms": 64000,
+    "cpu_usec": null,
+    "cpu_cores_p90_milli": null,
+    "mem_peak_bytes": null,
+    "cpu_pressure_some_usec": null,
+    "mem_pressure_some_usec": null,
+    "mem_high_events": null,
+    "mem_max_events": null,
+    "mem_oom_kills": null
+  }
+}

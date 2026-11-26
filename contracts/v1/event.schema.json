@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/event.schema.json",
   "title": "Event (one SSE message of GET /v1/events?since=<seq>; one row of the events table)",
-  "description": "Append-only. The SSE id field equals seq, so a client resumes with since=<last seq>. event_id is the identity. The payload shape and the severity are fixed by kind (ADR-0001 §14).",
+  "description": "Append-only. The SSE id field equals seq, so a client resumes with since=<last seq>. event_id is the identity, and (host_id, event_id) is the idempotency key for an importer; seq is a cursor only. The payload shape and the severity are fixed by kind (ADR-0001 §14). A client ignores a kind it does not know unless its severity is warning or alert, which it forwards as a generic alert.",
   "type": "object",
   "additionalProperties": false,
   "required": ["seq", "event_id", "at", "epoch", "host_id", "kind", "severity", "payload"],
@@ -27,6 +27,8 @@
       "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "info" }, "payload": { "$ref": "wait-status.schema.json" } } } },
     { "if": { "properties": { "kind": { "enum": ["lease_zombie", "hold_overdue", "lease_wait_long"] } } },
       "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/overdue_payload" } } } },
+    { "if": { "properties": { "kind": { "const": "lease_confirm_denied" } } },
+      "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/confirm_denied_payload" } } } },
     { "if": { "properties": { "kind": { "const": "lease_mem_throttled" } } },
       "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/throttle_payload" } } } },
     { "if": { "properties": { "kind": { "enum": ["gpu_unleased_detected", "gpu_unleased_cleared"] } } },
@@ -57,7 +59,7 @@
         "session_opened", "session_closed", "session_expired",
         "lease_queued", "lease_rejected", "lease_granted", "lease_wait_changed", "lease_released", "lease_cancelled",
         "lease_timed_out", "lease_expired", "lease_draining", "lease_revoked",
-        "lease_zombie", "hold_overdue", "lease_wait_long", "lease_mem_throttled",
+        "lease_zombie", "hold_overdue", "lease_wait_long", "lease_mem_throttled", "lease_confirm_denied",
         "gpu_unleased_detected", "gpu_unleased_cleared", "orphan_slice",
         "switch_changed", "paused", "resumed",
         "daemon_started", "reclaim_done", "enforcement_error", "clock_rebased", "writer_stall"
@@ -89,7 +91,7 @@
         "outcome": { "$ref": "common.schema.json#/$defs/outcome" },
         "waited_ms": { "description": "On the event that leaves the queue (granted, cancelled, timed_out, revoked, ...).", "type": "integer", "minimum": 0 },
         "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
-        "usage": { "description": "On lease_released, lease_expired and lease_revoked of a lease that was granted (the usage_receipts row).", "$ref": "usage-summary.schema.json" }
+        "usage": { "description": "On lease_released, lease_expired and lease_revoked of a lease that was granted (the usage_receipts row); the same object as the lease view's usage.", "$ref": "usage-summary.schema.json" }
       }
     },
     "overdue_payload": {
@@ -99,6 +101,17 @@
       "properties": {
         "since": { "$ref": "common.schema.json#/$defs/timestamp" },
         "overdue_s": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "confirm_denied_payload": {
+      "description": "hostres exec asked to start a payload under a lease that is no longer granted, or from a process outside the lease slice; the payload did not start (ADR-0001 §7).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cause", "lease_state", "peer_pid"],
+      "properties": {
+        "cause": { "enum": ["not_granted", "not_placed"] },
+        "lease_state": { "$ref": "common.schema.json#/$defs/lease_state" },
+        "peer_pid": { "description": "Evidence only.", "type": "integer", "minimum": 1 }
       }
     },
     "throttle_payload": {

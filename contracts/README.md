@@ -24,6 +24,7 @@ JSON Schema (draft 2020-12) for every message of the hostres API. Semantics: [AD
 | `lease-request` → `lease` | client → daemon | `POST /v1/leases` (client; 201 new, 200 replay) |
 | — → `lease` | client → daemon | `GET /v1/leases/{id}?wait_s=0..60&since_rev=N` (long-poll: returns when `rev > N` or after `wait_s`) |
 | `release-request` → `release-receipt` | client → daemon | `POST /v1/leases/{id}/release` (client) |
+| — → `lease` | `hostres exec` → daemon | `POST /v1/leases/{id}/confirm` (client socket, no bearer: authorised by the caller's cgroup, ADR-0001 §7) |
 | — → `event` (SSE stream) | daemon → client | `GET /v1/events?since=<seq>` (both) |
 | — → `status` | any | `GET /v1/status` (both) |
 | — → `metrics` | any | `GET /v1/metrics?window_s=3600\|86400` (both) |
@@ -42,14 +43,35 @@ Sockets: `$XDG_RUNTIME_DIR/hostres/hostres.sock` (clients) and `admin.sock` (ope
 |---|---|
 | 400 | `invalid_request` (with `field_errors`) |
 | 401 | `unauthorized` (bad session secret or tenant token) |
-| 403 | `forbidden` (other uid, admin call on the client socket), `not_owner` |
+| 403 | `forbidden` (other uid, admin call on the client socket), `not_owner`, `not_placed` (confirm from outside the lease slice) |
 | 404 | `unknown_session`, `unknown_lease` |
-| 409 | `idempotency_conflict`, `invalid_transition` |
+| 409 | `idempotency_conflict`, `invalid_transition` (e.g. confirm on a `queued` or `draining` lease) |
 | 410 | `session_ended`, `lease_released`, `lease_expired`, `lease_cancelled`, `lease_timed_out`, `lease_revoked` (tombstones) |
 | 422 | `lease_rejected` (enqueue rule; the stored lease is in `lease_id`, the rule in `end_reason`) |
 | 426 | `unsupported_version` |
 | 503 | `daemon_recovering` (with `retry_after_s`) |
 | 500 | `internal` |
+
+## Replay, cancel by request, sessions
+- **Replay.** `POST /v1/leases` with a known `(session, request_id)` and the same canonical body returns the lease view in its current state (200), whatever that state is; only `rejected` answers `lease_rejected` (422) again. A client therefore stores the request before its first submit and replays the stored bytes; it never recomputes a field for a retry.
+- **Cancel by request** (the client does not know whether its submit landed, or holds only `request_id`): replay the stored request, then `POST /v1/leases/{id}/release {outcome: abandoned}`. Both calls are idempotent and race-free: a delayed original submit and the replay are the same keyed operation, and a submit that arrives after the release replays the terminal lease. queued → `cancelled(client_cancel)`; granted → `released` (or `draining` if something was placed). A spawn that races the cancel is stopped by the confirm step (ADR-0001 §7): its `hostres exec` is denied.
+- **Ended sessions.** The secret of an ended session still authenticates reads (`GET /v1/leases/{id}` and release replays), so a client can collect a final receipt after its session ended. Calls that would change state answer the tombstone.
+- **New session, same `request_id`:** a new, unrelated request; hostres never links it to the old session's lease.
+
+## What a client pins (faro, the Python client)
+Pin the `v1/` files at one commit and validate against them directly; do not mirror them in your own schemas.
+
+| direction | schemas | rule |
+|---|---|---|
+| sent | `session-open`, `heartbeat-request`, `session-close`, `lease-request`, `release-request` | validate every outbound body with the pinned file before sending (fail closed) |
+| received | `session`, `heartbeat-response`, `lease`, `release-receipt`, `event`, `error`, `health`, `metrics`, `status` | tests validate every fixture in `examples/` strictly; at runtime decode leniently (unknown fields ignored, unknown daemon-sent enum values → `unknown`) |
+
+Shapes a client must handle (each has an example):
+- **Lease view per state:** `queued` (`variants-queued`), `granted` cgroup (`cgroup-granted-confirmed`) and slots (`slots-mode-granted`: `slice`, `cpu_weight`, memory limits `null`, no `HOSTRES_SLICE`), `draining` (`faro-draining-session-lost`), `released` (`render-released`), `expired` (`expired-after-drain`), `cancelled` (`cancelled-by-client`), `timed_out` (`try-once-timed-out`), `rejected` (`rejected-infeasible`), `revoked` (`revoked-draining`). Optional fields are fixed by state in `lease.schema.json`: `wait` only in `queued`/`timed_out`; `grant` only in `granted`/`draining`; `confirmed_at` only after a confirm; `usage` exactly in `released`/`expired` and in `revoked` after a grant.
+- **Wait status:** every reason carries `reason`, `resource`, `short_by`, `blocked_by`, `eta_at`, always present; `resource`, `short_by` and `eta_at` may be `null`, and `blocked_by` may be empty. An unknown `reason` → `unknown`, keep waiting.
+- **Release receipt:** `released`, `cancelled` (`usage: null`, `held_ms: null`), `draining` (`usage: null`). **Final usage after `draining`:** long-poll `GET /v1/leases/{id}?since_rev=R&wait_s=60` until the state is terminal and read `usage`; the terminal event (`lease_released`/`lease_expired`) carries the same object. A replayed release after that answers `released` with `usage` (`released-after-drain-replay`). Slots mode: `usage.sampled = false`, only `wall_ms` (`released-slots`).
+- **Unknown values:** `end_reason` → act on `state`; `error_code` → by HTTP status (4xx do not retry, 5xx retry); event `kind` → ignore, except that `warning`/`alert` is forwarded as a generic alert.
+- **Events:** `(host_id, event_id)` is the idempotency key for an importer; `seq` is the cursor only (a DB restored from backup re-issues `seq`). Commit the imported event and the cursor in one transaction.
 
 An enforcement failure is not an error reply: the request stays `queued` with wait reason `enforcement_unavailable` (a try-once request ends `timed_out` and keeps that reason in `wait`).
 

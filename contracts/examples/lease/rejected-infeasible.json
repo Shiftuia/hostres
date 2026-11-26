@@ -1,0 +1,25 @@
+{
+  "lease_id": "0193a6f2-6666-7aaa-8bbb-ccccdddd0006",
+  "seq": 52,
+  "host_id": "homeserver",
+  "session_id": "0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d",
+  "tenant": "variants",
+  "session_holder": "video-variant-engine",
+  "class": "interactive",
+  "state": "rejected",
+  "rev": 0,
+  "request": {
+    "request_id": "variants:job-9f2",
+    "class": "interactive",
+    "cpu_tokens": 16,
+    "mem_mib": 6144,
+    "gpu": "exclusive",
+    "max_hold_s": 1800,
+    "wait_timeout_s": 1680,
+    "profile_key": "variants:render",
+    "holder_label": "variants job 8812"
+  },
+  "enqueued_at": "2026-11-26T10:00:00.000Z",
+  "end_reason": "infeasible",
+  "ended_at": "2026-11-26T10:00:00.000Z"
+}

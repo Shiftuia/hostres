@@ -23,5 +23,18 @@
   },
   "enqueued_at": "2026-11-26T09:49:00.000Z",
   "granted_at": "2026-11-26T09:50:00.000Z",
-  "ended_at": "2026-11-26T10:21:02.000Z"
+  "ended_at": "2026-11-26T10:21:02.000Z",
+  "usage": {
+    "sampled": true,
+    "samples": 186,
+    "wall_ms": 1862000,
+    "cpu_usec": 5821000000,
+    "cpu_cores_p90_milli": 3820,
+    "mem_peak_bytes": 9663676416,
+    "cpu_pressure_some_usec": 41000000,
+    "mem_pressure_some_usec": 0,
+    "mem_high_events": 0,
+    "mem_max_events": 0,
+    "mem_oom_kills": 0
+  }
 }

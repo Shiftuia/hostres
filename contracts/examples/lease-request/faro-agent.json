@@ -1,0 +1,10 @@
+{
+  "request_id": "0193a6e9-1f00-7aaa-8bbb-ccccdddd0f01",
+  "class": "work",
+  "cpu_tokens": 1,
+  "mem_mib": 4096,
+  "gpu": "none",
+  "max_hold_s": 5400,
+  "wait_timeout_s": null,
+  "profile_key": "faro:automation:agent"
+}

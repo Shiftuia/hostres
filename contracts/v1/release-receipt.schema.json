@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/release-receipt.schema.json",
   "title": "POST /v1/leases/{id}/release reply",
-  "description": "state is released, cancelled (release of a queued lease) or draining (processes still run in the slice; the final usage then appears in the lease_released event). usage is null for a lease never granted and while draining.",
+  "description": "state is released, cancelled (release of a queued lease) or draining (processes still run in the slice). usage is null for a lease never granted and while draining. After a draining receipt the final usage arrives once the slice empties, in two places with the same object: the lease view (GET /v1/leases/{id}, usage, long-poll on rev until the state is terminal) and the terminal lease_released or lease_expired event. A replayed release returns the receipt of the current state, so a release repeated after the slice emptied answers released with its usage.",
   "type": "object",
   "additionalProperties": false,
   "required": ["lease_id", "seq", "state", "end_reason", "outcome", "replay", "waited_ms", "wait_ms_by_reason", "held_ms", "usage"],

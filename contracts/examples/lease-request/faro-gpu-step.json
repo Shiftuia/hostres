@@ -1,0 +1,10 @@
+{
+  "request_id": "0193a6e9-1f00-7aaa-8bbb-ccccdddd0f02",
+  "class": "work",
+  "cpu_tokens": 8,
+  "mem_mib": 8192,
+  "gpu": "exclusive",
+  "max_hold_s": 1800,
+  "wait_timeout_s": null,
+  "profile_key": "faro:video-studio:checks:test"
+}

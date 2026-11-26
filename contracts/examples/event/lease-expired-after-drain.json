@@ -1,0 +1,32 @@
+{
+  "seq": 1290,
+  "event_id": "0193a6f3-aaaa-7bbb-8ccc-dddddddd1290",
+  "at": "2026-11-26T10:31:00.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "lease_expired",
+  "severity": "info",
+  "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+  "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+  "payload": {
+    "seq": 47,
+    "from_state": "draining",
+    "to_state": "expired",
+    "class": "work",
+    "tenant": "faro",
+    "end_reason": "session_expired",
+    "usage": {
+      "sampled": true,
+      "samples": 216,
+      "wall_ms": 2160000,
+      "cpu_usec": 7900000000,
+      "cpu_cores_p90_milli": 3950,
+      "mem_peak_bytes": 7516192768,
+      "cpu_pressure_some_usec": 41000000,
+      "mem_pressure_some_usec": 0,
+      "mem_high_events": 0,
+      "mem_max_events": 0,
+      "mem_oom_kills": 0
+    }
+  }
+}

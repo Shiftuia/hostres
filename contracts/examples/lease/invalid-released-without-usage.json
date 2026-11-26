@@ -1,0 +1,28 @@
+{
+  "lease_id": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+  "seq": 44,
+  "host_id": "homeserver",
+  "session_id": "0193a5d0-0002-7000-8000-0000000b21d6",
+  "tenant": "video-studio",
+  "session_holder": "pipeline-bridge",
+  "class": "prod",
+  "state": "released",
+  "end_reason": "client_release",
+  "outcome": "success",
+  "rev": 4,
+  "request": {
+    "request_id": "studio:render:2f9c",
+    "class": "prod",
+    "cpu_tokens": 4,
+    "mem_mib": 12288,
+    "gpu": "exclusive",
+    "max_hold_s": 3600,
+    "wait_timeout_s": 3600,
+    "profile_key": "video-studio:render:final",
+    "holder_label": "hs-render final"
+  },
+  "enqueued_at": "2026-11-26T09:49:00.000Z",
+  "granted_at": "2026-11-26T09:50:00.000Z",
+  "ended_at": "2026-11-26T10:21:02.000Z",
+  "confirmed_at": "2026-11-26T09:50:00.300Z"
+}

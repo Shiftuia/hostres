@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/wait-status.schema.json",
   "title": "Wait status (part of a queued lease, and the last one of a timed_out lease)",
-  "description": "Computed from live state after each scheduler pass. The lease rev and the lease_wait_changed event change only when the digest of (reason, resource, blocked_by) changes; position, eta_at and the waited times are not part of the digest (ADR-0001 §5.4).",
+  "description": "Computed from live state after each scheduler pass. Every field is always present (nullable where noted), so a client passes it through without re-modelling; an unknown reason value (a later minor) decodes as `unknown` and the client keeps waiting. The lease rev and the lease_wait_changed event change only when the digest of (reason, resource, blocked_by) changes; position, eta_at and the waited times are not part of the digest (ADR-0001 §5.4).",
   "type": "object",
   "additionalProperties": false,
   "required": ["position", "class_position", "eligible_wait_ms", "reasons", "wait_deadline_at", "wait_ms_by_reason"],
@@ -19,11 +19,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["reason", "blocked_by"],
+        "required": ["reason", "resource", "short_by", "blocked_by", "eta_at"],
         "properties": {
           "reason": { "$ref": "common.schema.json#/$defs/wait_reason" },
-          "resource": { "$ref": "common.schema.json#/$defs/resource" },
-          "short_by": { "description": "Shortfall in the resource's unit (tokens, MiB, or 1 for the GPU).", "type": "integer", "minimum": 1 },
+          "resource": { "description": "null for reasons that name no resource (daemon_recovering, enforcement_unavailable, class_paused, interactive_tenant_limit).", "oneOf": [ { "$ref": "common.schema.json#/$defs/resource" }, { "type": "null" } ] },
+          "short_by": { "description": "Shortfall in the resource's unit (tokens, MiB, or 1 for the GPU); null when resource is null.", "type": ["integer", "null"], "minimum": 1 },
           "blocked_by": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/lease_id" }, "uniqueItems": true },
           "eta_at": { "description": "Upper-bound estimate from holders' max_hold_s; null when unknown.", "oneOf": [ { "$ref": "common.schema.json#/$defs/timestamp" }, { "type": "null" } ] }
         }

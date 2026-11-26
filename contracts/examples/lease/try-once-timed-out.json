@@ -33,7 +33,10 @@
     "reasons": [
       {
         "reason": "enforcement_unavailable",
-        "blocked_by": []
+        "blocked_by": [],
+        "resource": null,
+        "short_by": null,
+        "eta_at": null
       }
     ]
   }

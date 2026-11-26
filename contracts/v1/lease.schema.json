@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/lease.schema.json",
   "title": "Lease view",
-  "description": "Reply to POST /v1/leases, GET /v1/leases/{id} (long-poll on rev) and revoke. State tables: ADR-0001 §3. lease_id is the identity; seq orders the queue and is the fencing token. rev grows on every state change and on every change of the wait-reason digest.",
+  "description": "Reply to POST /v1/leases (also on a replay, in any state except rejected, which answers lease_rejected), GET /v1/leases/{id} (long-poll on rev), POST /v1/leases/{id}/confirm and revoke. State tables: ADR-0001 §3. lease_id is the identity; seq orders the queue and is the fencing token. rev grows on every state change, on the first confirm and on every change of the wait-reason digest. Which optional fields appear is fixed by state (allOf below); contracts/examples/lease/ has one example per state.",
   "type": "object",
   "additionalProperties": false,
   "required": ["lease_id", "seq", "host_id", "session_id", "tenant", "session_holder", "class", "state", "rev", "request", "enqueued_at"],
@@ -21,9 +21,15 @@
     "request": { "$ref": "lease-request.schema.json" },
     "enqueued_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "granted_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "confirmed_at": { "description": "First successful POST /v1/leases/{id}/confirm (hostres exec, ADR-0001 §7): a process was placed while the lease was granted. Absent = no payload was ever started under this lease.", "$ref": "common.schema.json#/$defs/timestamp" },
     "ended_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "wait": { "description": "Live wait status while queued; the last one for timed_out.", "$ref": "wait-status.schema.json" },
-    "grant": { "$ref": "grant.schema.json" }
+    "grant": { "$ref": "grant.schema.json" },
+    "usage": { "description": "Final usage receipt of a lease that was granted, present once it is terminal (released, expired, and revoked after a grant). It is the same object as the usage of the terminal event; a client whose release answered draining reads it here.", "$ref": "usage-summary.schema.json" }
+  },
+  "dependentRequired": {
+    "confirmed_at": ["granted_at"],
+    "usage": ["granted_at", "ended_at"]
   },
   "allOf": [
     {
@@ -37,7 +43,7 @@
       "if": { "properties": { "state": { "const": "granted" } } },
       "then": {
         "required": ["grant", "granted_at"],
-        "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["end_reason"] }, { "required": ["ended_at"] } ] }
+        "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["end_reason"] }, { "required": ["ended_at"] }, { "required": ["usage"] } ] }
       }
     },
     {
@@ -45,7 +51,7 @@
       "then": {
         "required": ["grant", "granted_at", "end_reason"],
         "properties": { "end_reason": { "$ref": "common.schema.json#/$defs/pending_end_reason" } },
-        "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["ended_at"] } ] }
+        "not": { "anyOf": [ { "required": ["wait"] }, { "required": ["ended_at"] }, { "required": ["usage"] } ] }
       }
     },
     {
@@ -58,17 +64,21 @@
     },
     {
       "if": { "properties": { "state": { "enum": ["released", "expired"] } } },
-      "then": { "required": ["granted_at"] }
+      "then": { "required": ["granted_at", "usage"] }
+    },
+    {
+      "if": { "properties": { "state": { "const": "revoked" } }, "required": ["granted_at"] },
+      "then": { "required": ["usage"] }
     },
     {
       "if": { "properties": { "state": { "enum": ["granted", "draining", "released", "expired", "cancelled", "rejected", "revoked"] } } },
       "then": { "not": { "required": ["wait"] } }
     },
-    { "if": { "properties": { "state": { "const": "released" } } }, "then": { "properties": { "end_reason": { "enum": ["client_release", "session_closed", "parent_ended"] } } } },
+    { "if": { "properties": { "state": { "const": "released" } } }, "then": { "properties": { "end_reason": { "enum": ["client_release", "session_closed"] } } } },
     { "if": { "properties": { "state": { "const": "expired" } } }, "then": { "properties": { "end_reason": { "enum": ["session_expired", "host_reboot"] } } } },
-    { "if": { "properties": { "state": { "const": "cancelled" } } }, "then": { "properties": { "end_reason": { "enum": ["client_cancel", "session_closed", "session_expired", "parent_ended", "host_reboot"] } } } },
+    { "if": { "properties": { "state": { "const": "cancelled" } } }, "then": { "properties": { "end_reason": { "enum": ["client_cancel", "session_closed", "session_expired", "host_reboot"] } } } },
     { "if": { "properties": { "state": { "const": "timed_out" } } }, "then": { "properties": { "end_reason": { "const": "wait_timeout" } } } },
-    { "if": { "properties": { "state": { "const": "rejected" } } }, "then": { "properties": { "end_reason": { "enum": ["infeasible", "class_not_allowed", "parent_invalid"] } } } },
+    { "if": { "properties": { "state": { "const": "rejected" } } }, "then": { "properties": { "end_reason": { "enum": ["infeasible", "class_not_allowed"] } } } },
     { "if": { "properties": { "state": { "const": "revoked" } } }, "then": { "properties": { "end_reason": { "const": "operator_revoke" } } } }
   ]
 }

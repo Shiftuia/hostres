@@ -50,8 +50,10 @@ CREATE TABLE sessions (
     CHECK (end_reason IS NULL OR end_reason <> 'peer_exited' OR bind_peer = 1)
 ) STRICT;
 
--- One row per request; the same row carries the lease after grant.
+-- One row per request; the same row carries the lease after grant. There are no nested or child leases (ADR-0001 §2),
+-- so a row references no other lease and a rejected request stores every field it was sent.
 -- seq orders the queue inside a class and is the fencing token; id is the identity used on the wire and in unit names.
+-- A grant in preparation (D-Bus job in flight, ADR-0001 §7) is in-memory only; the row stays 'queued' until commit.
 CREATE TABLE leases (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
@@ -68,20 +70,20 @@ CREATE TABLE leases (
     gpu                 TEXT    NOT NULL CHECK (gpu IN ('none', 'exclusive')),
     max_hold_s          INTEGER CHECK (max_hold_s IS NULL OR max_hold_s BETWEEN 1 AND 604800),
     wait_timeout_s      INTEGER CHECK (wait_timeout_s IS NULL OR wait_timeout_s BETWEEN 0 AND 604800),
-    parent_lease_id     TEXT    REFERENCES leases (id),
     state               TEXT    NOT NULL CHECK (state IN ('queued', 'granted', 'draining',
                                                           'released', 'expired', 'cancelled', 'timed_out',
                                                           'rejected', 'revoked')),
     end_reason          TEXT    CHECK (end_reason IN ('client_release', 'client_cancel', 'session_closed',
-                                                      'session_expired', 'parent_ended', 'wait_timeout',
+                                                      'session_expired', 'wait_timeout',
                                                       'host_reboot', 'operator_revoke', 'infeasible',
-                                                      'class_not_allowed', 'parent_invalid')),
+                                                      'class_not_allowed')),
     outcome             TEXT    CHECK (outcome IN ('success', 'failure', 'abandoned')),   -- as reported by the client
     enqueued_at_ms      INTEGER NOT NULL,
     eligible_wait_ms    INTEGER NOT NULL DEFAULT 0 CHECK (eligible_wait_ms >= 0),     -- folded at pause and at restart
     eligible_since_ms   INTEGER,            -- NULL while the class is paused or the request is not queued
     wait_deadline_ms    INTEGER,
     granted_at_ms       INTEGER,
+    confirmed_at_ms     INTEGER,            -- first hostres exec confirm (ADR-0001 §7); NULL = no payload ever started
     ended_at_ms         INTEGER,
     rev                 INTEGER NOT NULL DEFAULT 0 CHECK (rev >= 0),
     -- grant (set in the same transaction as state = 'granted'). The slice name is derived from class and id, not stored.
@@ -96,7 +98,6 @@ CREATE TABLE leases (
     mem_throttle_alerted_at_ms  INTEGER,
     UNIQUE (session_id, request_id),
     CHECK (cpu_tokens > 0 OR mem_mib > 0 OR gpu <> 'none'),
-    CHECK (parent_lease_id IS NULL OR (cpu_tokens = 0 AND mem_mib = 0 AND gpu = 'exclusive')),
     CHECK (class <> 'interactive' OR tenant = 'variants' OR state = 'rejected'),
     -- state <=> columns
     CHECK ((state IN ('queued', 'granted')) = (end_reason IS NULL)),
@@ -104,6 +105,7 @@ CREATE TABLE leases (
     CHECK (state NOT IN ('granted', 'draining') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('released', 'expired') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('queued', 'rejected', 'cancelled', 'timed_out') OR (granted_at_ms IS NULL AND mode IS NULL)),
+    CHECK (confirmed_at_ms IS NULL OR (granted_at_ms IS NOT NULL AND confirmed_at_ms >= granted_at_ms)),
     CHECK (state = 'queued' OR eligible_since_ms IS NULL),
     CHECK (eligible_since_ms IS NULL OR eligible_since_ms >= enqueued_at_ms),
     CHECK (mode IS NULL OR mode = 'slots' OR cpu_weight IS NOT NULL),
@@ -112,18 +114,17 @@ CREATE TABLE leases (
     CHECK (zombie_alerted_at_ms IS NULL OR state IN ('draining', 'released', 'expired', 'revoked')),
     CHECK (wait_long_alerted_at_ms IS NULL OR granted_at_ms IS NULL OR wait_long_alerted_at_ms <= granted_at_ms),
     -- state <=> end_reason pairs (ADR-0001 §3); draining holds the pending reason
-    CHECK (state <> 'draining'  OR end_reason IN ('client_release', 'session_closed', 'session_expired', 'parent_ended')),
-    CHECK (state <> 'released'  OR end_reason IN ('client_release', 'session_closed', 'parent_ended')),
+    CHECK (state <> 'draining'  OR end_reason IN ('client_release', 'session_closed', 'session_expired')),
+    CHECK (state <> 'released'  OR end_reason IN ('client_release', 'session_closed')),
     CHECK (state <> 'expired'   OR end_reason IN ('session_expired', 'host_reboot')),
-    CHECK (state <> 'cancelled' OR end_reason IN ('client_cancel', 'session_closed', 'session_expired', 'parent_ended', 'host_reboot')),
+    CHECK (state <> 'cancelled' OR end_reason IN ('client_cancel', 'session_closed', 'session_expired', 'host_reboot')),
     CHECK (state <> 'timed_out' OR end_reason = 'wait_timeout'),
-    CHECK (state <> 'rejected'  OR end_reason IN ('infeasible', 'class_not_allowed', 'parent_invalid')),
+    CHECK (state <> 'rejected'  OR end_reason IN ('infeasible', 'class_not_allowed')),
     CHECK (state <> 'revoked'   OR end_reason = 'operator_revoke')
 ) STRICT;
 
 CREATE INDEX leases_active ON leases (state) WHERE state IN ('queued', 'granted', 'draining');
 CREATE INDEX leases_session ON leases (session_id);
-CREATE INDEX leases_parent ON leases (parent_lease_id) WHERE parent_lease_id IS NOT NULL;
 CREATE INDEX leases_profile ON leases (tenant, profile_key, ended_at_ms);
 CREATE INDEX leases_ended ON leases (ended_at_ms) WHERE ended_at_ms IS NOT NULL;
 
@@ -187,7 +188,7 @@ CREATE TABLE events (
         'session_opened', 'session_closed', 'session_expired',
         'lease_queued', 'lease_rejected', 'lease_granted', 'lease_wait_changed', 'lease_released', 'lease_cancelled',
         'lease_timed_out', 'lease_expired', 'lease_draining', 'lease_revoked',
-        'lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled',
+        'lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'lease_confirm_denied',
         'gpu_unleased_detected', 'gpu_unleased_cleared', 'orphan_slice',
         'switch_changed', 'paused', 'resumed',
         'daemon_started', 'reclaim_done', 'enforcement_error', 'clock_rebased', 'writer_stall')),
@@ -198,13 +199,15 @@ CREATE TABLE events (
     payload_json        TEXT    NOT NULL CHECK (json_valid(payload_json) AND json_type(payload_json) = 'object'),
     CHECK (kind NOT IN ('lease_queued', 'lease_rejected', 'lease_granted', 'lease_wait_changed', 'lease_released',
                         'lease_cancelled', 'lease_timed_out', 'lease_expired', 'lease_draining', 'lease_revoked',
-                        'lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled')
+                        'lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled',
+                        'lease_confirm_denied')
            OR (lease_id IS NOT NULL AND session_id IS NOT NULL)),
     CHECK (kind NOT IN ('session_opened', 'session_closed', 'session_expired') OR session_id IS NOT NULL),
     -- severity is fixed per kind (ADR-0001 §14)
     CHECK (severity = CASE
         WHEN kind IN ('gpu_unleased_detected', 'enforcement_error') THEN 'alert'
-        WHEN kind IN ('lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'orphan_slice',
+        WHEN kind IN ('lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'lease_confirm_denied',
+                      'orphan_slice',
                       'clock_rebased', 'writer_stall') THEN 'warning'
         ELSE 'info' END)
 ) STRICT;

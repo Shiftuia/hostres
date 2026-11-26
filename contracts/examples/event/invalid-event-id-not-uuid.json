@@ -1,0 +1,23 @@
+{
+  "seq": 1203,
+  "event_id": "1203",
+  "at": "2026-11-26T09:50:00.000Z",
+  "epoch": 3,
+  "host_id": "homeserver",
+  "kind": "lease_granted",
+  "severity": "info",
+  "lease_id": "0193a6e8-7f10-7c01-8d02-1e03f4a5b6c7",
+  "session_id": "0193a5d0-0002-7000-8000-0000000b21d6",
+  "payload": {
+    "seq": 44,
+    "from_state": "queued",
+    "to_state": "granted",
+    "class": "prod",
+    "tenant": "video-studio",
+    "end_reason": null,
+    "waited_ms": 60000,
+    "wait_ms_by_reason": {
+      "gpu_held": 60000
+    }
+  }
+}

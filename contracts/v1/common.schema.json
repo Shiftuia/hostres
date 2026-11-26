@@ -13,7 +13,7 @@
     },
     "lease_id": { "description": "Lease identity (UUIDv7).", "$ref": "#/$defs/uuid" },
     "session_id": { "description": "Session identity (UUIDv7).", "$ref": "#/$defs/uuid" },
-    "event_id": { "description": "Event identity (UUIDv7); lets HQ de-duplicate events across hosts and DB restores.", "$ref": "#/$defs/uuid" },
+    "event_id": { "description": "Event identity (UUIDv7). (host_id, event_id) is the idempotency key for anyone who imports events (faro, HQ); seq is only a cursor, because a DB restored from backup re-issues seq values.", "$ref": "#/$defs/uuid" },
     "lease_seq": {
       "description": "Integer assigned by the single writer at enqueue; strictly increasing per host and never reused. It orders the queue inside a class and is the lease's fencing token (there is no separate fence field).",
       "type": "integer",
@@ -31,7 +31,7 @@
     "host_id": { "type": "string", "format": "hostname", "minLength": 1, "maxLength": 63 },
     "boot_id": { "description": "/proc/sys/kernel/random/boot_id.", "type": "string", "format": "uuid" },
     "timestamp": { "description": "RFC 3339 UTC with milliseconds. Display and restart only; deadlines run on the monotonic clock (ADR-0001 §2).", "type": "string", "format": "date-time" },
-    "request_id": { "description": "Client idempotency key, unique per session. Opaque: compared whole, never parsed, never used in a unit name or path.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "request_id": { "description": "Client idempotency key, unique per session. The same request_id in another session is a new, unrelated request; the daemon never links the two. Opaque: compared whole, never parsed, never used in a unit name or path.", "type": "string", "minLength": 1, "maxLength": 128 },
     "profile_key": { "description": "Usage grouping key for Ф6 measured admission, e.g. faro:<repo>:<step>. Opaque: grouped by equality, never parsed.", "type": "string", "minLength": 1, "maxLength": 200 },
     "label": { "description": "Display label. Never parsed, never used in a decision.", "type": "string", "minLength": 1, "maxLength": 200 },
     "note": { "description": "Display-only operator note. Never parsed, never used in a decision.", "type": "string", "maxLength": 500 },
@@ -63,15 +63,15 @@
     "end_reason": {
       "type": "string",
       "enum": [
-        "client_release", "client_cancel", "session_closed", "session_expired", "parent_ended",
+        "client_release", "client_cancel", "session_closed", "session_expired",
         "wait_timeout", "host_reboot", "operator_revoke",
-        "infeasible", "class_not_allowed", "parent_invalid"
+        "infeasible", "class_not_allowed"
       ]
     },
     "pending_end_reason": {
       "description": "End reason held by a draining lease; it becomes final when the slice empties (released, or expired for session_expired).",
       "type": "string",
-      "enum": ["client_release", "session_closed", "session_expired", "parent_ended"]
+      "enum": ["client_release", "session_closed", "session_expired"]
     },
     "session_state": { "type": "string", "enum": ["active", "closed", "expired"] },
     "session_end_reason": { "type": "string", "enum": ["client_close", "ttl_elapsed", "peer_exited", "host_reboot"] },
@@ -125,7 +125,7 @@
         "invalid_request", "unauthorized", "forbidden", "unsupported_version",
         "unknown_session", "session_ended", "unknown_lease", "not_owner",
         "lease_released", "lease_expired", "lease_cancelled", "lease_timed_out", "lease_rejected", "lease_revoked",
-        "invalid_transition", "idempotency_conflict",
+        "invalid_transition", "idempotency_conflict", "not_placed",
         "daemon_recovering", "internal"
       ]
     },

@@ -1,0 +1,6 @@
+{
+  "code": "not_placed",
+  "message": "caller is not inside the lease slice",
+  "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+  "lease_state": "granted"
+}
