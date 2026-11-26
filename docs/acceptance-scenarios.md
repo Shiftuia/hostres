@@ -1,6 +1,6 @@
 # Acceptance scenarios
 
-Step-by-step cases that the acceptance run turns into tests. They come from the cross-model review `docs/reviews/0002-cross-model-review.md` (X-n). Semantics: [ADR-0001](adr/0001-hostres-architecture.md); requirements: [PROJECT_SPEC](PROJECT_SPEC.md). Every scenario runs on the ADR §15 fakes: fake clock (wall and monotonic), fake `Systemd`, fake `CgroupFS`, `Store` with fault injection. "Tick" = one writer iteration. Unless a step says otherwise, the setup is cgroup mode, `C = 12`, the GPU idle, memory ample, and every switch at its default.
+Step-by-step cases that the acceptance run turns into tests. They come from the reviews `docs/reviews/0002-cross-model-review.md` (X-n, S-1…S-7) and `0003-gemini-review.md` (G-n, S-8…S-10). Semantics: [ADR-0001](adr/0001-hostres-architecture.md); requirements: [PROJECT_SPEC](PROJECT_SPEC.md). Every scenario runs on the ADR §15 fakes: fake clock (wall and monotonic), fake `Systemd`, fake `CgroupFS`, `Store` with fault injection. "Tick" = one writer iteration. Unless a step says otherwise, the setup is cgroup mode, `C = 12`, the GPU idle, memory ample, and every switch at its default.
 
 ## S-1 · 8/6/12: no nested acquisition can wait (X-4; FR-19, FR-32, FR-47)
 1. Session F (tenant `faro`) acquires W: `work`, 8 tokens, `gpu=none`. W is granted, and its payload confirms (S-2). `free_cpu = 4`.
@@ -27,7 +27,8 @@ Common setup: session F (`ttl_s=300`) acquires L (`work`, 2 tokens). L is `grant
 **S-2b · confirm before expiry.**
 1. faro starts the unit while F is active. `hostres exec` confirms. **Expect:** 200, `confirmed_at` set, `rev` + 1; `cli` is exec'd.
 2. F stops heartbeating; the clock advances 300 s. The writer reads `populated=1`. **Expect:** L becomes `draining` with pending `session_expired`; its 2 tokens stay charged; M stays `queued` (`cpu_capacity`, `blocked_by=[L]`).
-3. `cli` exits, and `populated` turns 0. **Expect:** within 1 s L becomes `expired(session_expired)`, with `usage` in the lease view and in `lease_expired`; M is granted in the same tick.
+3. `cli` exits, and `populated` turns 0. **Expect:** within 1 s L becomes `expired(session_expired)`, with `usage` (read once from the slice before it is stopped), `waited_ms` and `wait_ms_by_reason` in the lease view and in `lease_expired`; M is granted in the same tick.
+4. faro, resumed with F's old secret, releases L. **Expect:** `410 lease_expired` with `lease_id`; `GET /v1/leases/L` with the old secret returns the terminal view of step 3 (G-10).
 
 **S-2c · same-tick race.** The test delivers the confirm and the TTL expiry to the writer in both orders. Exactly one of these outcomes holds: S-2a (deny, nothing charged for L) or S-2b (confirm, then `draining`). L is never ended while a confirmed process is in its slice.
 
@@ -70,3 +71,20 @@ Variants:
 3. faro restarts. Its heartbeat gets `session_ended`, so it opens F2. Using F1's secret, it reads L1. **Expect:** 200 `draining`.
 4. faro submits K in F2. **Expect:** a new lease L2 with a different id and a different slice; L1 is unchanged and stays charged until its slice empties.
 5. A unit started for L1's cached grant after step 2 is denied at confirm (L1 is not `granted`).
+
+## S-8 · Try once behind a preparation (G-4; FR-14, FR-33, FR-35)
+1. The fake `Systemd` holds every `JobRemoved` for 8 s. Session F submits A (`work`, 1 token). The pass picks A; its preparation starts. CPU, memory and the GPU are otherwise free.
+2. Session S submits B (`prod`, 4 tokens, `gpu=exclusive`, `wait_timeout_s = 0`). **Expect:** B stays `queued`, its only reason `grant_preparing` (`resource=null`, `blocked_by=[A]`, `eta_at` ≤ A's start + 10 s); A shows `grant_preparing` with `blocked_by=[]`. No `timed_out`.
+3. A's preparation ends and A is granted. **Expect:** the next pass picks B; B is prepared and granted. `B.wait_ms_by_reason = {grant_preparing: ~8000}` and `waited_ms` equals it.
+4. **Variant 8b:** as step 2, but B needs 12 tokens (does not fit beside A). **Expect:** B ends `timed_out` in the first pass, last reason `cpu_capacity`.
+5. **Variant 8c:** every preparation hangs. **Expect:** B ends `timed_out` 10 s after its enqueue with last reason `grant_preparing`; it never waits longer.
+
+## S-9 · Restart while D-Bus is down (G-6; FR-63, FR-77, FR-21)
+1. Session F (`ttl_s=120`) holds L (granted, confirmed, populated slice) and queued M. The daemon restarts; the fake `Systemd` refuses every call.
+2. **Expect:** phase A commits (same boot id and manager identity, read from the fake procfs): F gets a fresh TTL, no lease changes state, and health is `degraded` (`dbus_reachable`, `recovery_done` failed).
+3. F heartbeats, then releases M. **Expect:** both 200; M is `cancelled(client_cancel)`. A new unit's `hostres exec` for L's slice confirms (200, L was already confirmed). A new request N waits with `daemon_recovering`.
+4. F releases L while its slice is populated. **Expect:** `draining(client_release)`; emptiness is read from the fake cgroupfs, with no D-Bus call.
+5. D-Bus comes back. **Expect:** phase B commits within 5 s; N is prepared and granted; no `503` was answered after phase A.
+
+## S-10 · Backward wall-clock step (G-3; FR-7)
+The fake clock steps wall time back 1 h, holding monotonic time, at each of: between daemon start and phase B commit; between enqueue and resume of a paused class; between grant and confirm; after `lease_wait_long` and before the grant; between grant and end. **Expect:** every commit succeeds (no `CHECK` failure, health stays `ok` except `clock_monotonic`); `waited_ms`, the wait timeout and TTLs are unchanged by the step; one `clock_rebased` per step; `usage.wall_ms` is the monotonic hold time.

@@ -4,7 +4,7 @@ How faro, video-studio and the variants engine obtain and hold hostres leases. F
 
 ## 0. Rules for every client
 - **Endpoint:** `$HOSTRES_ENDPOINT`, else `unix://$XDG_RUNTIME_DIR/hostres/hostres.sock` (form `unix:///abs/path`; Ф6 TCP form `http://host:port`).
-- **Unreachable** = connect failures on 3 attempts in 5 s (backoff 1 s, 2 s, 2 s). A `503 daemon_recovering` is not "unreachable": retry after `retry_after_s`.
+- **Unreachable** = connect failures on 3 attempts in 5 s (backoff 1 s, 2 s, 2 s). A `503 daemon_recovering` is not "unreachable": retry after `retry_after_s`, for at most 30 s, then treat it as unreachable. It lasts only until reclaim phase A commits (no D-Bus involved); after that heartbeats, releases and confirms are served even while D-Bus is down, and only grants wait (ADR §8).
 - **Sessions.** A long-lived service (faro, variants engine, studio bridge) opens **one session per service identity**: tenant token from its 0600 file, `bind_peer=false`, `ttl_s` longer than its restart time (faro 300, engines 120), heartbeat every `ttl_s/3`. It writes `session_id` + secret to a 0600 state file. On start it first heartbeats with the stored pair: success → same session, same leases (ADR §2); `session_ended` → open a new session (the old leases end or drain on their own). Short-lived scripts use `hostres run` (peer-bound session of its own).
 - **`request_id`** is the idempotency key per session: stable for one logical attempt, so retries after a timeout or a client restart get the same lease. Because a resumed session is the same session, outbox/job ids work as keys directly. In a *new* session the same key is a new request (ADR §2).
 - **Store the request, replay the bytes (X-12).** A client builds its normalised lease request once, stores it with its job (outbox command, DBOS state) **before** the first submit, and every retry sends the stored request unchanged. Deadlines the caller cares about are enforced on the caller's side, by cancelling, never by recomputing `wait_timeout_s`.
@@ -12,18 +12,27 @@ How faro, video-studio and the variants engine obtain and hold hostres leases. F
 - **Placement and confirm (X-5):** everything a holder starts runs in a unit or scope with `--slice=$HOSTRES_SLICE` (`Slice=` over D-Bus) whose command is `hostres exec -- cmd`. `hostres exec` confirms the lease from inside the slice and execs cmd only if the lease is still `granted`; it exits 77 (lease lost, cmd not started) or 69 (daemon unreachable, cmd not started). Scripts that make their own scopes do the same when `HOSTRES_SLICE` is set.
 - **No nested leases (X-4):** declare the whole need (CPU, memory, GPU) on the one lease. With `HOSTRES_LEASE` in env, a request ≤ that lease runs in place; a larger one fails at once (`hostres run` exit 65). Never wait for a lease while holding one for the same work.
 - **GPU exclusivity during the migration (H-28).** While the legacy flocks exist (§6 item 4), *every* GPU holder that got its GPU from hostres also takes video-studio's GPU flock (`~/dev/services/_maintenance/pipeline-bridge/state/render.lock`) **after** the grant, blocking, and holds it until it releases the lease. Fallback paths take only the flocks. Lock order is always "hostres, then flock", and the fallback never holds a hostres lease, so there is no cycle. The flock thereby guarantees exclusivity in both modes and across an outage boundary (a fallback holder still has the flock when hostres comes back, so a hostres-granted holder waits on the flock; hostres also reports it as an unleased GPU holder). The rule disappears with the flocks.
-- **Exit codes** (CLI and wrappers): 75 wait timed out, 69 daemon unreachable, 65 rejected or above the inherited lease, 77 confirm denied (`hostres exec`), 2 bad input.
 - **Fallback alert:** a client on its legacy path logs one structured journal line `HOSTRES_FALLBACK=<client>` per acquisition and raises its existing alert once per outage.
+- **Exit codes (G-6).** Only these codes come from hostres itself; any other code is cmd's own. Once cmd runs, `hostres exec` *is* cmd (exec), and `hostres run` returns cmd's code, so cmd may also exit 65/69/75/77 itself. The lease view decides: no `confirmed_at` ⇒ cmd never started.
+
+| code | `hostres run` | `hostres exec` | cmd started? | lease after | faro (`ExecMainStatus`) |
+|---|---|---|---|---|---|
+| 2 | bad flags or env | bad argv, `HOSTRES_LEASE` missing or not a UUID | no | unchanged | `spawn_error` (a bug; no retry) |
+| 65 | `lease_rejected`, or request above the inherited lease | — | no | `rejected` or none | — (faro never nests) |
+| 69 | daemon unreachable at acquire | daemon unreachable, or `503` for > 30 s, at confirm | no | still `granted`, never confirmed | `spawn_error`, **not** `lost`: release `abandoned` (or retry the start) |
+| 75 | wait timed out | — | no | `timed_out` | — (faro sends `wait_timeout_s=null`) |
+| 77 | lease lost before cmd (its exec exited 77) | confirm answered 4xx (tombstone, `invalid_transition`, `not_placed`, `unknown_lease`) | no | ended, or `draining`, or not this slice | `lease_lost` |
+| other | cmd's exit code | cmd's exit code | yes | `granted`, confirmed | from the stage result |
 
 ## 1. faro (tenant `faro`) — Ф3
 - **Session (H-7):** the `leases` component opens one session for faro (`holder=faro`, `bind_peer=false`, `ttl_s=300`) and persists it in `$FARO_STATE/hostres-session` (0600). A faro crash or self-deploy shorter than 300 s resumes the session; its stage units keep running and their leases stay `granted`. Only a real session end (`session_ended`) or a lease tombstone maps to faro `stopping(lease_lost)`.
 - **Obtain:** per stage run with a resource profile (`work-types.md` §1.4):
   - `class`: `agent`/`steps`/`land`/`light` → `work`, `deploy` → `prod`, `micro` → caller's `prod|work`; never `interactive` (rejected for faro);
   - `cpu_tokens`, `mem_mib`, `gpu` from the profile or the repo-contract step; optional `max_hold_s`;
-  - `wait_timeout_s=null`, `request_id=<outbox command id>`, `profile_key=faro:<repo>:<stage>[:<step>]`;
+  - `wait_timeout_s=null`, `request_id=<outbox command id>`, `holder_label` for display (no `profile_key`: deferred to Ф6, ADR §17);
   - the request is stored in the `start_job` command payload before the first submit (§0).
 - **Hold:** start `faro-<stage_run>.service` through `StartTransientUnit` with `Slice=<grant.slice>`, the grant env and `ExecStart=hostres exec -- <cli argv>`. If the step uses the GPU, the runner takes the studio GPU flock after the confirm (§0).
-- **Release:** when the unit ends, with outcome `success|failure` from the stage result; on hold or cancel, `abandoned`. A `draining` receipt has `usage: null`; the final usage comes from the lease view (long-poll until terminal) or the terminal event.
+- **Release:** when the unit ends, with outcome `success|failure` from the stage result; on hold or cancel, `abandoned`. A `draining` receipt has `usage: null`; the final usage comes from the lease view (long-poll until terminal) or the terminal event. A `410` tombstone or `409 invalid_transition` on release means the lease ended (or drains) for another reason: read the terminal view `GET /v1/leases/{id}`, which carries `waited_ms`, `wait_ms_by_reason` and `usage` for every ending.
 - **Cancel while `starting`:** cancel by request with the recorded session and command id (§0), whatever the dispatch state. `cancelled` or `released` means no unit can run (a racing spawn is denied at confirm); `draining` means a unit was placed and must be stopped.
 - **Daemon down:** no fallback (decision). The stage run stays `waiting(hostres_unavailable)`; running units continue; heartbeats retry; after the restart the same session continues (ADR §8).
 - **New session after `session_ended`:** keep the old session's secret until its leases are reconciled. Read each old lease (`GET /v1/leases/{id}` with the old secret still works) and attach to or stop the unit of a `draining` one *before* re-submitting its command id in the new session, where hostres treats it as a fresh request.
@@ -38,26 +47,30 @@ How faro, video-studio and the variants engine obtain and hold hostres leases. F
 | `resource_request.ttl_s` (per lease) | drop: TTL is per session |
 | `resource_request.mem_mib` | unchanged (hostres renamed `mem_mb` → `mem_mib`) |
 | `resource_request.preemptible` | drop for now: no voluntary-stop protocol in hostres v1 (ADR §17) |
-| `resource_request` | add `profile_key` (required by hostres) and optional `max_hold_s` |
+| `resource_request` | add optional `max_hold_s`; no `profile_key` (step 06: deferred to Ф6) |
 | `config.hostres.contract = "hostres-v1"` | `hostres.v1` |
 | endpoint `^(unix\|https?)://` pattern | `unix:///abs/path` or `http://host:port`, `format: uri` |
 
-- **What faro must change (review 0002, for faro's next step; the hostres decisions here are final):**
+- **What faro must change (reviews 0002 and 0003, for faro's next step; the hostres decisions here are final):**
 
 | # | faro today | change | why |
 |---|---|---|---|
 | 1 | `common.v1.json` `hostres_lease_request` (own mirror; accepts `cpu_tokens=0, mem_mib=0, gpu=none`) | delete the mirror; vendor hostres `contracts/v1/` at a pinned commit; validate every outbound body with `lease-request.schema.json` | X-10 |
 | 2 | `hostres_wait` (forbids `eligible_wait_ms`, `wait_deadline_at`, `wait_ms_by_reason`) | use hostres `wait-status.schema.json` as is: those three are required, and every reason has `reason`, `resource`, `short_by`, `blocked_by`, `eta_at` (nullable); an unknown reason decodes as `unknown` | X-10 |
-| 3 | `hostres_receipt` (flattened `sampled`, `cpu_usec`, …) | use `release-receipt.schema.json`: nested `usage`, `null` when `cancelled` or `draining`; on `draining` record "usage pending" and fill it from the terminal lease view or event | X-10 |
+| 3 | `hostres_receipt` (flattened `sampled`, `cpu_usec`, …; own `held_ms`) | use `release-receipt.schema.json`: nested `usage`, `null` when `cancelled` or `draining`; no `held_ms` (it is `usage.wall_ms`); `usage.measured` replaces `sampled`, and `samples`/`cpu_cores_p90_milli` are gone; on `draining` record "usage pending" and fill it from the terminal lease view or event | X-10, G-10, G-16 |
 | 4 | `hostres_lease_ref.slice` nullable | unchanged; a slots grant has `slice=null` and no `HOSTRES_SLICE` in env (fixture `slots-mode-granted`) | X-10 |
 | 5 | `hostres_gpu` = `["none"]` | `["none", "exclusive"]`: a repo-contract step that may use the GPU declares it; there are no child leases | X-4 |
-| 6 | `event.alert-hostres.json` `idempotency_key: null` | key = `hostres:<host_id>:<event_id>`; the payload keeps `event_id` and `host_id`; the alert row, its derived event and the cursor are committed in one transaction | X-14 |
+| 6 | `event.alert-hostres.json` `idempotency_key: null`; `HostresEventCursor` = `max(seq)` over imported events | key = `hostres:<host_id>:<event_id>`; the payload keeps `event_id` and `host_id`. The cursor is a state row `(instance_id, seq)` of the last imported event (any severity), committed with the import; resume with `since=<seq>&instance=<instance_id>`; on `410 cursor_unknown` (hostres DB restored) reset it and re-read from `since=0`, the key dropping duplicates. Events carry `instance_id`, not `epoch` | X-14, G-13 |
 | 7 | `start_job` payload has no lease request | store the normalised lease request in it before the first submit; retries replay it unchanged | X-12, X-2 |
 | 8 | cancel only of a *pending* start | cancel by request for any `starting` run (replay, then release `abandoned`); ack `stopped(cancel)` on `cancelled`/`released`; stop the unit on `draining` | X-2 |
-| 9 | `ExecStart=<cli>` | `ExecStart=hostres exec -- <cli>`; exit 77 = payload never started (lease lost; the lease view has no `confirmed_at`), not a CLI failure | X-5 |
+| 9 | `ExecStart=<cli>`; only `ExecMainStatus=77` is special, so 69 falls into `lost` | `ExecStart=hostres exec -- <cli>`; map exit codes by the §0 table: 77 = `lease_lost`, 69 = `spawn_error` (lease still `granted`: release `abandoned` or retry), 2 = `spawn_error`; in each case the lease view has no `confirmed_at` | X-5, G-6 |
 | 10 | a new session re-submits command ids at once | reconcile the old session's leases and units first ("New session" above) | X-5 |
 | 11 | `scripts/validate_contracts.py` §10 compares mirrors | validate the vendored hostres examples for every state (list in `contracts/README.md`, "What a client pins") against the vendored schemas | X-10 |
-| 12 | Ф3 step 5 may start before the broker | the Ф2 broker and Go client (confirm, cancel by request) are a prerequisite for faro Ф3 step 5 | X-20 |
+| 12 | Ф3 step 5 may start before the broker; Step 1 maps vendored `$id`s to a `contractv1` package that does not exist yet | hostres Ф2 step 1 (Go module + `contractv1` codegen, ADR §16) lands before faro Step 1; the Ф2 broker and Go client (confirm, cancel by request) are a prerequisite for faro Ф3 step 5 | X-20, G-17 |
+| 13 | terminal usage only for `client_release`; `DrainingReceipts` reads only `draining` receipts | for every lease ending (session expiry, revoke, session close, reset too), read the terminal view `GET /v1/leases/{id}`: `waited_ms`, `wait_ms_by_reason` and, after a grant, `usage`; set `held_ms = usage.wall_ms`; a release `410`/`409` points there | G-10 |
+| 14 | nested `Inherited().Covers()` needs memory from the daemon | `grant.env.HOSTRES_MEM_MIB` is in every grant | G-11 |
+| 15 | `metrics` with `window_s`, quantiles, `memory`, `gpu_held_ms` | `GET /v1/metrics` has no parameters: holdings and queue now, counters since the daemon start (reset when `instance_id` changes); `alerts` includes `lease_confirm_denied`; wait per reason comes from terminal lease views | G-12, G-16 |
+| 16 | vendored `contracts/hostres/v1/` at pin `1455c85` (with `pause-request`, `pause-state`); `profile_key` in lease requests; switches `mem_*`, `*_alert_s`, `gpu_lock_delay_s`, `interactive_max_per_tenant` | re-vendor `contracts/v1/` at the step-06 commit (21 schemas; the two pause schemas are gone); drop `profile_key` (deferred, Ф6); pause = `POST /v1/admin/switches {key: pause_<class>, value: 1}`; the other knobs are hostres config, not switches; wait reason `grant_preparing` exists (resource `null`, at most 10 s) | G-16, G-4 |
 
 - **What it replaces in shuffler v1** (v1 stays untouched; faro re-implements these as one `leases.Acquire` before the spawn):
 
@@ -80,12 +93,12 @@ All Studio work is `prod`, `work` or `bg`; human-awaited renders are `prod` (FIF
 
 | file (0002 §2) | change |
 |---|---|
-| `engine/scripts/lib/gpu-lock.sh` | New `gpu_lock_run [WAIT_S] -- cmd...`: if `HOSTRES_GPU=exclusive` is in env, run cmd directly (replaces `HS_RENDER_LOCK_FD` reentrancy). Under a lease without GPU: fail with exit 65 and the message "declare gpu=exclusive on the outer lease" (no child leases, X-4). Otherwise `hostres run --class <map> --gpu exclusive --profile <key> --wait "$WAIT_S" -- gpu-flock-then cmd`. `gpu-flock-then` takes the legacy GPU flock (blocking) and execs cmd (§0). Exit 75 and 2 keep their meaning; on 69 call today's `gpu_lock_acquire` and run cmd in the same shell, then alert. `gpu_lock_acquire` is kept unchanged for that fallback only. |
+| `engine/scripts/lib/gpu-lock.sh` | New `gpu_lock_run [WAIT_S] -- cmd...`: if `HOSTRES_GPU=exclusive` is in env, run cmd directly (replaces `HS_RENDER_LOCK_FD` reentrancy). Under a lease without GPU: fail with exit 65 and the message "declare gpu=exclusive on the outer lease" (no child leases, X-4). Otherwise `hostres run --class <map> --gpu exclusive --wait "$WAIT_S" -- gpu-flock-then cmd`. `gpu-flock-then` takes the legacy GPU flock (blocking) and execs cmd (§0). Exit 75 and 2 keep their meaning; on 69 call today's `gpu_lock_acquire` and run cmd in the same shell, then alert. `gpu_lock_acquire` is kept unchanged for that fallback only. |
 | `engine/scripts/test.sh` l. 54–62 (GPU group) | `gpu_lock_run "" -- bash -c 'HS_TEST_GPU_LOCKED=1 run_tests "$gpu_concurrency" "${gpu[@]}"'` (with `run_tests` exported). Under faro the stage lease must declare `gpu=exclusive` (repo-contract step), so the group runs in place; better, the GPU group is its own step. The inner per-run lock (≤ 2 VA-API sessions) stays inside. |
 | `engine/scripts/lib/gpu_queue.py` | Class map for hostres: `HUMAN_AWAITED=1` → `prod`, `STUDIO=2` → `prod`, `BACKGROUND=3` → `bg`. The ticket queue remains only for the fallback path. |
 | `engine/scripts/hs-render.sh` l. 50 → `lib/render-lock.sh` | Render through `gpu_lock_run` with `--class prod`, cpu/mem/gpu and `max_hold_s` from the render table in `render-resources.sh`, `--wait $HS_RENDER_LOCK_WAIT_S` (3600) → `render_busy`/75 as today. No chunking is required in v1. |
 | `engine/scripts/lib/render-lock.mjs` | Passes the grant env (`HOSTRES_*`) through `renderStdio()` instead of the fd. |
-| `engine/scripts/gpu-lock <cmd>` (agents, ad hoc) | `gpu_lock_run` with `--class work --profile video-studio:adhoc-gpu`, unbounded unless `HS_RENDER_LOCK_WAIT_S`. |
+| `engine/scripts/gpu-lock <cmd>` (agents, ad hoc) | `gpu_lock_run` with `--class work`, unbounded unless `HS_RENDER_LOCK_WAIT_S`. |
 | `bridge/pipeline_bridge.py` `_acquire_render_slot()` l. 1088 | One resumable session per bridge (`holder=pipeline-bridge`, state file 0600). Per dispatch: submit with `class=prod` (or `bg` for background), `request_id=_reservation_key(...)` (l. 1055), `wait_timeout_s=null`. A refused dispatch keeps its queued lease, which replaces the `.res` file; Studio's retry re-sends the same `request_id` and keeps its place. The bridge cancels a queued lease not re-asked for 400 s (`RESERVATION_LEASE_S`). `RenderBusy` and the exit-75 mapping (l. 1451) stay; `_render_busy_evidence()` (l. 1142) logs `wait.reasons`. |
 | `engine/scripts/lib/render-resources.sh` | With `HOSTRES_SLICE` set: `systemd-run --user --scope --slice=$HOSTRES_SLICE --unit=hs-render-$$ -- hostres exec -- …`, without `CPUQuota=960%`, `CPUWeight`, `MemoryMax` (the lease sets them); `ionice -c 3` stays. Without a lease (manual run): wrap in `hostres run --class prod`. Owns the render resource table. |
 | `engine/scripts/lib/cpu-weights.sh` | Test 20 and render 100 apply only to sub-scopes inside the lease slice. |
@@ -98,7 +111,7 @@ All Studio work is `prod`, `work` or `bg`; human-awaited renders are `prod` (FIF
 
 | file (0002 §3.2) | change |
 |---|---|
-| `customer_jobs.py` `CustomerJobs.run(job_id)` l. 710 | **hostres path: acquire first (H-30)**, with the engine's resumable session. **Build the request once (X-12)** in its own DBOS step and store it in the job state: `request = dict(cls="interactive", cpu_tokens=6, mem_mib=6144, gpu="exclusive", max_hold_s=<job bound>, wait_timeout_s=max(0, deadline_at − now − 120), request_id=f"variants:{job_id}", profile_key="variants:render")`, with `now` read once inside that step. Every attempt calls `acquire(**stored_request, on_wait=<store wait reasons and eta_at in job state>)`. The caller deadline is enforced separately: at `deadline_at − 120` a still-queued lease is cancelled by request (§0), whatever the broker timeout. `interactive_max_per_tenant = 1` serialises jobs and reports `interactive_tenant_limit` with an ETA, so the job flock (l. 720–731) is not taken on this path. After the grant, take the studio GPU flock (§0). A DBOS replay, also after an engine restart, sends the stored request and gets the same lease. `WaitTimeout` → the job's existing deadline path. |
+| `customer_jobs.py` `CustomerJobs.run(job_id)` l. 710 | **hostres path: acquire first (H-30)**, with the engine's resumable session. **Build the request once (X-12)** in its own DBOS step and store it in the job state: `request = dict(cls="interactive", cpu_tokens=6, mem_mib=6144, gpu="exclusive", max_hold_s=<job bound>, wait_timeout_s=max(0, deadline_at − now − 120), request_id=f"variants:{job_id}")`, with `now` read once inside that step. Every attempt calls `acquire(**stored_request, on_wait=<store wait reasons and eta_at in job state>)`. The caller deadline is enforced separately: at `deadline_at − 120` a still-queued lease is cancelled by request (§0), whatever the broker timeout. `interactive_max_per_tenant = 1` serialises jobs and reports `interactive_tenant_limit` with an ETA, so the job flock (l. 720–731) is not taken on this path. After the grant, take the studio GPU flock (§0). A DBOS replay, also after an engine restart, sends the stored request and gets the same lease. `WaitTimeout` → the job's existing deadline path. |
 | `customer_jobs.py` `vaapi_preflight()` l. 74 (called l. 754) | Runs after the grant: it touches the VCE encoder. |
 | `RENDER_SCOPE` l. 64, l. 776–780 | `systemd-run --user --scope --unit=video-variant-render-<job> --slice=$HOSTRES_SLICE -- hostres exec -- <render argv>`, without `CPUQuota=600%` and `MemoryMax=6G`, with the grant env. `pass_fds` (l. 787) stays. Exit 77 = the lease was lost before the render started: release and retry the job from acquire. |
 | `customer_worker.py` l. 133 | No change. |
@@ -112,9 +125,9 @@ One file, `clients/python/hostres_client.py`, stdlib only (`http.client` over `A
 Client(endpoint=None, timeout_s=5.0)
   .open_session(tenant, holder, token_file=None, ttl_s=60, bind_peer=False, state_file=None) -> Session
         # with state_file: heartbeat the stored session first; open (and store, 0600) only if it ended
-  .status() -> dict ; .metrics(window_s=3600) -> dict ; .health() -> dict ; .events(since=0) -> Iterator[dict]
+  .status() -> dict ; .metrics() -> dict ; .health() -> dict ; .events(since=0, instance=None) -> Iterator[dict]
 Session                      # context manager; heartbeat thread every ttl_s/3
-  .submit(*, request_id, cls, cpu_tokens=0, mem_mib=0, gpu="none", profile_key, max_hold_s=None,
+  .submit(*, request_id, cls, cpu_tokens=0, mem_mib=0, gpu="none", max_hold_s=None,
           wait_timeout_s=None, holder_label=None) -> Lease     # returns at once; the caller stored these args first
   .acquire(..., on_wait=None) -> Lease   # submit + long-poll until granted; on_wait(wait_status) on change
   .cancel(**stored_request) -> dict      # cancel by request: replay, then release("abandoned"); release-receipt
@@ -127,9 +140,9 @@ Lease                        # context manager: release on exit, outcome "failur
   .release(outcome) -> dict                      # release-receipt
 inherited() -> InheritedLease | None             # from HOSTRES_* env; .covers(cpu_tokens, mem_mib, gpu) -> bool
 Errors: HostresError(code, lease_id, lease_state, end_reason); Unavailable; WaitTimeout; Rejected(end_reason); LeaseLost(state, end_reason); SessionEnded(reason)
-EXIT_TEMPFAIL = 75 ; EXIT_UNAVAILABLE = 69 ; EXIT_REJECTED = 65
+EXIT_TEMPFAIL = 75 ; EXIT_UNAVAILABLE = 69 ; EXIT_REJECTED = 65 ; EXIT_LEASE_LOST = 77   # §0 table
 ```
-Admin calls (pause, switches, revoke) are not in the client library; operators use the CLI on `admin.sock`.
+Admin calls (switches, pause included, and revoke) are not in the client library; operators use the CLI on `admin.sock`.
 
 ## 5. Go client package (API surface only)
 Package `client` in this repo; message types are generated from `contracts/v1` into package `contractv1`. The `hostres` CLI and faro use it.
@@ -139,14 +152,14 @@ func New(Options) (*Client, error)
 func (*Client) OpenSession(context.Context, contractv1.SessionOpen) (*Session, error)
 func (*Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) // heartbeat; ErrSessionEnded if ended
 func (*Client) Status(context.Context) (contractv1.Status, error)
-func (*Client) Metrics(ctx context.Context, windowS int) (contractv1.Metrics, error)
+func (*Client) Metrics(context.Context) (contractv1.Metrics, error)
 func (*Client) Health(context.Context) (contractv1.Health, error)
-func (*Client) Events(ctx context.Context, since int64) (<-chan contractv1.Event, <-chan error)
+type Cursor struct { Instance uuid.UUID; Seq int64 }        // zero value = from the start
+func (*Client) Events(ctx context.Context, from Cursor) (<-chan contractv1.Event, <-chan error) // ErrCursorUnknown → resync from Cursor{}
 
 type Admin struct{ /* admin.sock */ }
 func NewAdmin(Options) (*Admin, error)
-func (*Admin) Pause(context.Context, contractv1.PauseRequest) (contractv1.PauseState, error)
-func (*Admin) SetSwitch(context.Context, contractv1.SwitchSet) (contractv1.SwitchRecord, error)
+func (*Admin) SetSwitch(context.Context, contractv1.SwitchSet) (contractv1.SwitchRecord, error) // pause = pause_<class> 1
 func (*Admin) Revoke(ctx context.Context, id uuid.UUID, r contractv1.RevokeRequest) (contractv1.Lease, error)
 
 func (*Session) ID() uuid.UUID; func (*Session) Secret() string          // for the 0600 state file
@@ -167,7 +180,7 @@ func (*Client) Confirm(ctx context.Context, id uuid.UUID) (contractv1.Lease, err
 
 func Inherited() (InheritedLease, bool)                  // HOSTRES_* env; InheritedLease.Covers(LeaseRequest) bool
 type Error struct { Code contractv1.ErrorCode; LeaseID uuid.UUID; LeaseState contractv1.LeaseState; EndReason contractv1.EndReason }
-var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded error  // errors.Is
+var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown error  // errors.Is
 ```
 
 ## 6. Order of moves
