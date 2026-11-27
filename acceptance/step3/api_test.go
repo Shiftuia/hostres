@@ -236,7 +236,7 @@ func (h *harness) holdPhaseA() {
 		h.t.Fatalf("daemon.New: %v", err)
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*livenessLimit) // hang guard; outlasts the hold
 		defer cancel()
 		h.phaseA <- d.Start(ctx)
 	}()

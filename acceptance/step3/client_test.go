@@ -30,8 +30,10 @@ func newClient(t testing.TB, h *harness) *client.Client {
 	return c
 }
 
+// ctxT gives a client call a real-time context that is a hang guard only. It outlasts livenessLimit, so a
+// stalled driver fails with its ledger state, not with the call's context error (step 3j).
 func ctxT(t testing.TB) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*livenessLimit)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -248,7 +250,7 @@ func TestClientAcquireWaitsForTheGrant(t *testing.T) {
 	done := make(chan res, 1)
 	go func() { l, err := s.Acquire(ctx, work("A", 4)); done <- res{l, err} }()
 	select {
-	case r := <-done:
+	case r := <-done: // a negative window: it can only catch an early return, never fail a correct Acquire
 		t.Fatalf("Acquire returned while the host is full: %+v, %v", r.l, r.err)
 	case <-time.After(200 * time.Millisecond):
 	}
@@ -260,7 +262,7 @@ func TestClientAcquireWaitsForTheGrant(t *testing.T) {
 		if r.err != nil || r.l.View().State != contractv1.LeaseStateGranted {
 			t.Fatalf("Acquire: %+v, %v", r.l, r.err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(livenessLimit):
 		t.Fatal("Acquire did not return after the grant")
 	}
 }
@@ -350,7 +352,7 @@ func newDrivenClient(t *testing.T, h *harness) (*client.Client, *faultProxy) {
 func collect(t testing.TB, evs <-chan contractv1.EventRecord, errs <-chan error, until int64) []contractv1.EventRecord {
 	t.Helper()
 	var out []contractv1.EventRecord
-	timeout := time.After(10 * time.Second)
+	timeout := time.After(livenessLimit)
 	for {
 		select {
 		case ev, ok := <-evs:
@@ -369,7 +371,7 @@ func collect(t testing.TB, evs <-chan contractv1.EventRecord, errs <-chan error,
 				t.Fatalf("event stream error: %v", err)
 			}
 		case <-timeout:
-			t.Fatalf("no event with seq %d within 10 s (%d read)", until, len(out))
+			t.Fatalf("no event with seq %d within %v (%d read)", until, livenessLimit, len(out))
 		}
 	}
 }
@@ -468,7 +470,7 @@ func TestClientCursorUnknownAfterRestore(t *testing.T) {
 		if err := <-errs; !errors.Is(err, client.ErrCursorUnknown) {
 			t.Fatalf("resume on a restored DB: %v, want ErrCursorUnknown", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(livenessLimit):
 		t.Fatal("no answer to a cursor from a newer instance")
 	}
 	cancel2()
