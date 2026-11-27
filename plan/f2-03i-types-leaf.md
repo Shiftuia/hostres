@@ -10,7 +10,7 @@
 - Add a test, outside `acceptance/`, that runs `go list -deps ./contractv1/types` and asserts the allowlist above.
 - Mention the leaf in `docs/client-integration.md` in one line: "pure consumers import `contractv1/types`".
 
-**Rules.** Do not edit `acceptance/`. Go only, no regex. Work on `main` in `~/dev/hostres`; nothing else touches it right now (step 4 lives in a separate worktree).
+**Rules.** Do not edit `acceptance/`. Go only, no regex. Work on branch `f2-step3i` in this worktree and push that branch, never main. The acceptance amendment (`plan/f2-03i-a-acceptance-amend.md`, already committed) is binding: `contractv1/types` closure = exactly enum + types (no std), `Timestamp.Time()` becomes `contractv1.ParseTimestamp`, enums in types alias `contractv1/enum`.
 
 **Acceptance.**
 - **AC-1:** `make check` passes, including `-race`. Show the tail.
