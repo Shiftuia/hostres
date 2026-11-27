@@ -8,6 +8,14 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-093 Fix by consequence, not by rarity; exotic failures get one generic fail-closed path and go to a register
+- Date: 2026-11-27 · Decided by: Dima + orchestrator
+- Decision: (1) **Silent corruption is always fixed**, however rare: a wrong grant, lost accounting, a task stuck with nobody seeing it. (2) **Exotic environment failures** (disk full, I/O errors, a failed database commit, clock jumps) get one generic treatment: crash-only, then restart and recover from the database. There is no bespoke recovery per case. For hostres this means crash-only on a failed SQLite commit: the writer does not roll back in memory; the daemon exits non-zero, systemd restarts it (`hostres.service`, step 5) and startup reconcile rebuilds state from the database. In-process rollback code is removed. (3) **Odd inputs our own tools never produce** (NUL in text, precision beyond what core compares, oversized multibyte paths) are rejected at the boundary by one general validation. (4) Reviewers tag every finding `realistic` or `exotic`. Exotic findings are fixed only if they cause silent corruption; otherwise they are closed by (2)/(3) or accepted. (5) **Every exotic failure we know of is recorded** in `docs/exotic-failures.md`, whether it was found in review, planning or tests. Each entry gives the failure, the current handling, the consequence, the source, and what doing it properly would take, so that it can be picked up later.
+- Why: hostres step 4 needed five review rounds, mostly over in-memory rollback after failed commits, and every round found new paths. faro review 0010 mixed real defects with exotic inputs. A single host with a single user can accept loud failures; it cannot accept silent ones. Dima asked that rare failure types still be written down so that they can be revisited.
+- Source: chat with Dima, 2026-11-27; hostres reviews 0010, 0011 and the Sol verification of step 4; faro reviews 0010, 0011
+- Status: active. Revisit if there is ever more than one host or user.
+
+
 ### D-092 Model roles until the Claude weekly reset (Thu 2026-12-03): spare Claude, spend Codex
 - Date: 2026-11-27 · Decided by: Dima + orchestrator
 - Decision: for this repo, until the reset: acceptance tests by Gemini 4 Neon (agy); spec-and-tests gate (D-096) by Codex (account sasha); implementation by Codex (gpt-6.2-astra, account sasha); code review and fix verification by Gemini 4 Neon (agy); Opus only for the final verification. Every pair stays cross-family (test author vs implementer, reviewer vs implementer, gate vs test author). Claude Opus is kept for the chat and for a final verification only where no other family qualifies.
