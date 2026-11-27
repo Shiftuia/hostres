@@ -8,6 +8,14 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-092 Model roles until the Claude weekly reset (Thu 2026-12-03): spare Claude, spend Codex
+- Date: 2026-11-27 · Decided by: Dima + orchestrator
+- Decision: for this repo, until the reset: acceptance tests by Gemini 4 Neon (agy); spec-and-tests gate (D-096) by Codex (account sasha); implementation by Codex (gpt-6.2-astra, account sasha); code review and fix verification by Gemini 4 Neon (agy); Opus only for the final verification. Every pair stays cross-family (test author vs implementer, reviewer vs implementer, gate vs test author). Claude Opus is kept for the chat and for a final verification only where no other family qualifies.
+- Why: Dima, 27.11: Claude has under half its weekly limit left and the chat must stay alive; a second Codex account (sasha) has two weekly resets that expire on 11/30 and 12/1 and should be used up. This also gives a first data point on other implementers and test authors (runs ledger).
+- Source: chat with Dima, 2026-11-27; D-054, D-055, D-096
+- Status: active until 2026-12-03, then revert to D-055 unless the ledger shows otherwise
+
+
 ### D-091 Spec-and-tests review gate before implementation; negative-input checklist for test briefs
 - Date: 2026-11-27 · Decided by: Dima + orchestrator
 - Decision: after the test author's run and before the implementation run, a model of a different family from the test author (Codex with a review bundle; Neon when Codex is rate-limited) reviews only the spec, ADR excerpts and acceptance tests for behaviour that is unpinned or pinned wrong and for spec ambiguities; ambiguities are decided before code. Every acceptance brief carries a checklist: a deliberately inconsistent variant for every input builder, a null case for every nullable field, boundary values taken from the schema, an oracle that derives the expected result from before-state and input, and a no-aliasing check after the call.
