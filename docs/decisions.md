@@ -8,6 +8,14 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-090 Native Go fuzzing runs nightly, not in make check (deferred)
+- Date: 2026-11-27 · Decided by: Dima
+- Decision: add Go native fuzz targets (`go test -fuzz`) for decoders, config and pure-core transitions, run as a separate nightly job at idle CPU weight; inputs it finds are committed to `testdata/fuzz/` and then run as ordinary regression cases in `make check`. Not implemented now.
+- Why: coverage-guided fuzzing finds inputs nobody thought of, which fixed-seed property tests do not; it is open-ended, so it cannot live in the per-step gate. Deferred to avoid loading the host during active development.
+- Source: chat with Dima, 2026-11-27
+- Status: deferred (no implementation until Dima schedules it)
+
+
 ### D-089 One check level; test-time budget is a warning; split only past 3 minutes
 - Date: 2026-11-27 · Decided by: Dima
 - Decision: `make check` runs everything (no fast/slow tiers for now). `scripts/check.sh` prints a WARNING (does not fail) when one package's tests exceed 60 s or the whole `make check` exceeds 3 min. `docs/status.md` records the `make check` wall time at every merge to main. When the total passes 3 min, revisit: long fuzzing, `realproc`/systemd/kill-matrix, `-race` and `-count=1` move to the pre-merge gate only, the regular run keeps fixed seeds; the merge gate always runs everything.
