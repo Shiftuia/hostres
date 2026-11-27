@@ -9,18 +9,19 @@ import (
 )
 
 type DaemonStart struct {
-	Epoch             int64
-	InstanceID        string
-	HostID            string
-	BootID            string
-	ManagerPid        sql.NullInt64
-	ManagerStartTicks sql.NullInt64
-	Mode              string
-	ResetCause        string
-	ContractMinor     int64
-	ContractPatch     int64
-	StartedAtMs       int64
-	ReclaimDoneAtMs   sql.NullInt64
+	Epoch                   int64
+	InstanceID              string
+	HostID                  string
+	BootID                  string
+	ManagerPid              sql.NullInt64
+	ManagerStartTicks       sql.NullInt64
+	Mode                    string
+	ResetCause              string
+	ContractMinor           int64
+	ContractPatch           int64
+	StartedAtMs             int64
+	ReclaimDoneAtMs         sql.NullInt64
+	GpuLockDelayUntilBootMs sql.NullInt64
 }
 
 type Event struct {
@@ -55,10 +56,13 @@ type Lease struct {
 	Outcome                sql.NullString
 	EnqueuedAtMs           int64
 	GrantedAtMs            sql.NullInt64
+	GrantedBootMs          sql.NullInt64
 	ConfirmedAtMs          sql.NullInt64
 	EndedAtMs              sql.NullInt64
 	Rev                    int64
 	WaitMarkBootMs         sql.NullInt64
+	PublishedReasonsJson   sql.NullString
+	FinalWaitJson          sql.NullString
 	VerifiedEpoch          sql.NullInt64
 	Mode                   sql.NullString
 	CpuWeight              sql.NullInt64

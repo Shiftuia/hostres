@@ -1,3 +1,5 @@
+//go:build linux
+
 package daemon
 
 import (
@@ -18,12 +20,116 @@ import (
 
 const defaultCPUCapacity = 12
 
+// errProjectionUnavailable indicates a read view cannot be computed validly (e.g. after a recovered policy panic, R4-7).
+var errProjectionUnavailable = errors.New("projection unavailable")
+
 var allSwitchKeys = []contractv1.SwitchKey{
 	contractv1.SwitchKeyCPUCapacityTokens,
 	contractv1.SwitchKeyPauseInteractive,
 	contractv1.SwitchKeyPauseProd,
 	contractv1.SwitchKeyPauseWork,
 	contractv1.SwitchKeyPauseBg,
+}
+
+// readSnapshot is an immutable snapshot published atomically by the writer after each commit (R4-6).
+// Readers load one pointer and never mutate any field or map inside it.
+type readSnapshot struct {
+	epoch                 int64
+	instanceID            string
+	bootID                string
+	startedAtMs           int64
+	hasGPU                bool
+	renderMinor           *int
+	gpuLockDelayUntilBoot int64
+	hasRebased            bool
+	lastRebaseBootMs      int64
+
+	cpuCapacity    int
+	paused         map[enum.Class]bool
+	switches       []contractv1.SwitchRecord
+	activeLeases   []store.Lease
+	sessionHolders map[string]string
+	activeWaits    map[string]map[enum.WaitReason]int64
+	grantedBoot    map[string]int64
+	published      map[string][]policy.Reason
+
+	metricsSinceStart contractv1.MetricsClasses
+	metricsAlerts     contractv1.MetricsAlerts
+	lastEventSeq      *int64
+
+	clockAnchorWallMs int64
+	clockAnchorBootMs int64
+	nextDueBootMs     int64
+}
+
+func (s *readSnapshot) hasDueWork(nowBootMs, nowWallMs int64) bool {
+	if s == nil {
+		return false
+	}
+	expectedWall := s.clockAnchorWallMs + (nowBootMs - s.clockAnchorBootMs)
+	div := nowWallMs - expectedWall
+	if div > clockDivergenceThresholdMs || div < -clockDivergenceThresholdMs {
+		return true
+	}
+	return s.nextDueBootMs > 0 && nowBootMs >= s.nextDueBootMs
+}
+
+type persistedReason struct {
+	Reason    enum.WaitReason `json:"reason"`
+	Resource  *enum.Resource  `json:"resource,omitempty"`
+	ShortBy   *int64          `json:"short_by,omitempty"`
+	BlockedBy []string        `json:"blocked_by"`
+	EtaMs     *int64          `json:"eta_ms,omitempty"`
+}
+
+func marshalPolicyReasons(rs []policy.Reason) (sql.NullString, error) {
+	if len(rs) == 0 {
+		return sql.NullString{}, nil
+	}
+	out := make([]persistedReason, len(rs))
+	for i, r := range rs {
+		blocked := r.BlockedBy
+		if blocked == nil {
+			blocked = []string{}
+		}
+		out[i] = persistedReason{
+			Reason:    r.Reason,
+			Resource:  r.Resource,
+			ShortBy:   r.ShortBy,
+			BlockedBy: blocked,
+			EtaMs:     r.EtaMs,
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return sql.NullString{}, err
+	}
+	return sql.NullString{String: string(b), Valid: true}, nil
+}
+
+func unmarshalPolicyReasons(raw sql.NullString) ([]policy.Reason, error) {
+	if !raw.Valid || raw.String == "" {
+		return nil, nil
+	}
+	var in []persistedReason
+	if err := json.Unmarshal([]byte(raw.String), &in); err != nil {
+		return nil, err
+	}
+	out := make([]policy.Reason, len(in))
+	for i, r := range in {
+		blocked := r.BlockedBy
+		if blocked == nil {
+			blocked = []string{}
+		}
+		out[i] = policy.Reason{
+			Reason:    r.Reason,
+			Resource:  r.Resource,
+			ShortBy:   r.ShortBy,
+			BlockedBy: blocked,
+			EtaMs:     r.EtaMs,
+		}
+	}
+	return out, nil
 }
 
 func tsFromMs(ms int64) contractv1.Timestamp {
@@ -139,6 +245,27 @@ func loadAllActiveLeaseWaits(ctx context.Context, tx store.Tx) (map[string]map[e
 	return out, rows.Err()
 }
 
+func loadActiveSessionHolders(ctx context.Context, tx store.Tx) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT s.id, s.holder
+		FROM sessions s
+		JOIN leases l ON l.session_id = s.id
+		WHERE l.state IN ('queued', 'granted', 'draining')`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]string)
+	for rows.Next() {
+		var id, holder string
+		if err := rows.Scan(&id, &holder); err != nil {
+			return nil, err
+		}
+		out[id] = holder
+	}
+	return out, rows.Err()
+}
+
 func loadLastWaitStatus(ctx context.Context, tx store.Tx, leaseID string) (*contractv1.WaitStatus, error) {
 	var payload string
 	err := tx.QueryRowContext(ctx, `
@@ -157,6 +284,28 @@ func loadLastWaitStatus(ctx context.Context, tx store.Tx, leaseID string) (*cont
 	}
 	ws := v.(*contractv1.WaitStatus)
 	return ws, nil
+}
+
+func loadFinalWaitStatus(ctx context.Context, tx store.Tx, l store.Lease) (*contractv1.WaitStatus, error) {
+	if l.FinalWaitJson.Valid && l.FinalWaitJson.String != "" {
+		v, err := contractv1.Decode("wait-status.schema.json", []byte(l.FinalWaitJson.String))
+		if err != nil {
+			return nil, err
+		}
+		return v.(*contractv1.WaitStatus), nil
+	}
+	return loadLastWaitStatus(ctx, tx, l.ID)
+}
+
+func loadPublishedReasonsForLease(ctx context.Context, tx store.Tx, l store.Lease) ([]policy.Reason, error) {
+	if l.PublishedReasonsJson.Valid && l.PublishedReasonsJson.String != "" {
+		return unmarshalPolicyReasons(l.PublishedReasonsJson)
+	}
+	lastWS, err := loadLastWaitStatus(ctx, tx, l.ID)
+	if err != nil {
+		return nil, err
+	}
+	return policyReasonsFromWaitStatus(lastWS), nil
 }
 
 func policyReasonsFromWaitStatus(ws *contractv1.WaitStatus) []policy.Reason {
@@ -226,7 +375,10 @@ func buildWaitStatus(
 	nowBootMs int64,
 	nowWall time.Time,
 	liveDelta bool,
-) contractv1.WaitStatus {
+) (contractv1.WaitStatus, error) {
+	if len(reasons) == 0 {
+		return contractv1.WaitStatus{}, errProjectionUnavailable
+	}
 	byReason := make(map[enum.WaitReason]int64, len(q.Folded)+1)
 	for k, v := range q.Folded {
 		if v > 0 {
@@ -237,7 +389,7 @@ func buildWaitStatus(
 		var prim enum.WaitReason
 		if len(q.Published) > 0 {
 			prim = q.Published[0].Reason
-		} else if len(reasons) > 0 {
+		} else {
 			prim = reasons[0].Reason
 		}
 		if prim != "" {
@@ -247,19 +399,11 @@ func buildWaitStatus(
 	var deadlineAny any
 	if q.WaitTimeoutS != nil {
 		limitMs := int64(*q.WaitTimeoutS) * 1000
-		waitedMs := policy.Waited(q, nowBootMs)
-		if !liveDelta {
-			waitedMs = sumWaitMap(byReason)
-		}
+		waitedMs := sumWaitMap(byReason)
 		left := time.Duration(limitMs-waitedMs) * time.Millisecond
 		deadlineAny = contractv1.FormatTimestamp(nowWall.Add(left))
 	}
-	var eligible int64
-	if liveDelta {
-		eligible = policy.Eligible(q, nowBootMs)
-	} else {
-		eligible = max(0, sumWaitMap(byReason)-byReason[enum.WaitReasonClassPaused])
-	}
+	eligible := max(int64(0), sumWaitMap(byReason)-byReason[enum.WaitReasonClassPaused])
 	if pos < 1 {
 		pos = 1
 	}
@@ -273,7 +417,7 @@ func buildWaitStatus(
 		WaitDeadlineAt: deadlineAny,
 		WaitMsByReason: buildWaitMsByReason(byReason),
 		Reasons:        buildReasonsWire(reasons, nowBootMs, nowWall),
-	}
+	}, nil
 }
 
 func leaseRequestFromRow(l store.Lease) contractv1.LeaseRequest {
@@ -440,32 +584,17 @@ func loadSwitchState(ctx context.Context, tx store.Tx) (int, map[enum.Class]bool
 	return cpuCap, paused, records, nil
 }
 
-// buildPolicySnapshot builds a policy.Snapshot from tx and the provided runtime maps.
-func (d *Daemon) buildPolicySnapshot(
-	ctx context.Context,
-	tx store.Tx,
+func (d *Daemon) buildPolicySnapshotFromData(
+	cpuCap int,
+	paused map[enum.Class]bool,
+	activeLeases []store.Lease,
+	waitsByLease map[string]map[enum.WaitReason]int64,
 	mem memSnapshot,
+	hasGPU bool,
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
 	gpuLockDelayBoot int64,
-) (policy.Snapshot, []store.Lease, map[string]map[enum.WaitReason]int64, []contractv1.SwitchRecord, error) {
-	cpuCap, paused, switchRecs, err := loadSwitchState(ctx, tx)
-	if err != nil {
-		return policy.Snapshot{}, nil, nil, nil, err
-	}
-	activeLeases, err := store.NewQueries(tx).ListActiveLeases(ctx)
-	if err != nil {
-		return policy.Snapshot{}, nil, nil, nil, err
-	}
-	waitsByLease, err := loadAllActiveLeaseWaits(ctx, tx)
-	if err != nil {
-		return policy.Snapshot{}, nil, nil, nil, err
-	}
-
-	d.mu.RLock()
-	hasGPU := d.hasGPU
-	d.mu.RUnlock()
-
+) policy.Snapshot {
 	snap := policy.Snapshot{
 		Mode:                    d.cfg.Mode,
 		CPUCapacity:             cpuCap,
@@ -479,13 +608,7 @@ func (d *Daemon) buildPolicySnapshot(
 	}
 
 	for _, l := range activeLeases {
-		need := policy.Need{
-			Class:  enum.Class(l.Class),
-			Tenant: enum.Tenant(l.Tenant),
-			CPU:    int(l.CpuTokens),
-			MemMiB: l.MemMib,
-			GPU:    l.Gpu == string(contractv1.GPUExclusive),
-		}
+		need := needFromLease(l)
 		var maxHold *int
 		if l.MaxHoldS.Valid {
 			v := int(l.MaxHoldS.Int64)
@@ -493,11 +616,17 @@ func (d *Daemon) buildPolicySnapshot(
 		}
 		switch contractv1.LeaseState(l.State) {
 		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
+			var gb int64
+			if grantedBoot != nil {
+				gb = grantedBoot[l.ID]
+			} else if l.GrantedBootMs.Valid {
+				gb = l.GrantedBootMs.Int64
+			}
 			snap.Charged = append(snap.Charged, policy.Charged{
 				ID:        l.ID,
 				Seq:       l.Seq,
 				Need:      need,
-				GrantedMs: grantedBoot[l.ID],
+				GrantedMs: gb,
 				MaxHoldS:  maxHold,
 			})
 		case contractv1.LeaseStateQueued:
@@ -523,7 +652,65 @@ func (d *Daemon) buildPolicySnapshot(
 		default:
 		}
 	}
-	return snap, activeLeases, waitsByLease, switchRecs, nil
+	return snap
+}
+
+// buildPolicySnapshotTx builds a policy.Snapshot from a single SQLite transaction (and optional writer maps).
+// When grantedBoot/published are nil (read-only paths), all marks are read directly from SQLite in the same snapshot (R4-6).
+func (d *Daemon) buildPolicySnapshotTx(
+	ctx context.Context,
+	tx store.Tx,
+	mem memSnapshot,
+	hasGPU bool,
+	grantedBoot map[string]int64,
+	published map[string][]policy.Reason,
+	gpuLockDelayBoot *int64,
+) (policy.Snapshot, []store.Lease, map[string]map[enum.WaitReason]int64, []contractv1.SwitchRecord, int64, error) {
+	cpuCap, paused, switchRecs, err := loadSwitchState(ctx, tx)
+	if err != nil {
+		return policy.Snapshot{}, nil, nil, nil, 0, err
+	}
+	activeLeases, err := store.NewQueries(tx).ListActiveLeases(ctx)
+	if err != nil {
+		return policy.Snapshot{}, nil, nil, nil, 0, err
+	}
+	waitsByLease, err := loadAllActiveLeaseWaits(ctx, tx)
+	if err != nil {
+		return policy.Snapshot{}, nil, nil, nil, 0, err
+	}
+
+	var lockDelay int64
+	if gpuLockDelayBoot != nil {
+		lockDelay = *gpuLockDelayBoot
+	} else {
+		ds, err := store.NewQueries(tx).GetLatestDaemonStart(ctx)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return policy.Snapshot{}, nil, nil, nil, 0, err
+		}
+		if err == nil && ds.GpuLockDelayUntilBootMs.Valid {
+			lockDelay = ds.GpuLockDelayUntilBootMs.Int64
+		}
+	}
+
+	pubMap := published
+	if pubMap == nil {
+		pubMap = make(map[string][]policy.Reason)
+		for _, l := range activeLeases {
+			if contractv1.LeaseState(l.State) != contractv1.LeaseStateQueued {
+				continue
+			}
+			rs, err := loadPublishedReasonsForLease(ctx, tx, l)
+			if err != nil {
+				return policy.Snapshot{}, nil, nil, nil, 0, err
+			}
+			if len(rs) > 0 {
+				pubMap[l.ID] = rs
+			}
+		}
+	}
+
+	snap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, pubMap, lockDelay)
+	return snap, activeLeases, waitsByLease, switchRecs, lockDelay, nil
 }
 
 func computeQueuePositions(queued []policy.Queued) (map[string]int, map[string]int) {
@@ -545,19 +732,20 @@ func computeQueuePositions(queued []policy.Queued) (map[string]int, map[string]i
 	return pos, classPos
 }
 
+// buildLeaseViewTx constructs a LeaseView from ONE consistent SQLite snapshot (zero external runtime maps on reads, R4-6).
 func (d *Daemon) buildLeaseViewTx(
 	ctx context.Context,
 	tx store.Tx,
 	l store.Lease,
 	sessionHolder string,
 	mem memSnapshot,
+	hasGPU bool,
 	nowBootMs int64,
 	nowWall time.Time,
 	liveWait *contractv1.WaitStatus,
-	timedOutWaitCache map[string]contractv1.WaitStatus,
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
-	gpuLockDelayBoot int64,
+	gpuLockDelayBoot *int64,
 ) (contractv1.LeaseView, error) {
 	if sessionHolder == "" {
 		sessRow, err := store.NewQueries(tx).GetSession(ctx, l.SessionID)
@@ -598,12 +786,12 @@ func (d *Daemon) buildLeaseViewTx(
 			w := *liveWait
 			view.Wait = &w
 		} else {
-			snap, _, _, _, err := d.buildPolicySnapshot(ctx, tx, mem, grantedBoot, published, gpuLockDelayBoot)
+			snap, _, _, _, _, err := d.buildPolicySnapshotTx(ctx, tx, mem, hasGPU, grantedBoot, published, gpuLockDelayBoot)
 			if err != nil {
 				return contractv1.LeaseView{}, err
 			}
 			pos, classPos := computeQueuePositions(snap.Queued)
-			dec, _ := safePass(snap, nowBootMs)
+			dec, passErr := safePass(snap, nowBootMs)
 			var q policy.Queued
 			for _, cand := range snap.Queued {
 				if cand.ID == l.ID {
@@ -612,16 +800,21 @@ func (d *Daemon) buildLeaseViewTx(
 				}
 			}
 			var reasons []policy.Reason
-			for _, w := range dec.Waits {
-				if w.LeaseID == l.ID {
-					reasons = w.Reasons
-					break
+			if passErr == nil {
+				for _, w := range dec.Waits {
+					if w.LeaseID == l.ID {
+						reasons = w.Reasons
+						break
+					}
 				}
 			}
 			if len(reasons) == 0 {
 				reasons = q.Published
 			}
-			ws := buildWaitStatus(q, reasons, pos[l.ID], classPos[l.ID], nowBootMs, nowWall, true)
+			ws, err := buildWaitStatus(q, reasons, pos[l.ID], classPos[l.ID], nowBootMs, nowWall, true)
+			if err != nil {
+				return contractv1.LeaseView{}, err
+			}
 			view.Wait = &ws
 		}
 		return view, nil
@@ -636,18 +829,14 @@ func (d *Daemon) buildLeaseViewTx(
 			view.Usage = usageSummaryFromRow(u)
 		}
 	case contractv1.LeaseStateTimedOut:
-		if cached, ok := timedOutWaitCache[l.ID]; ok {
-			w := cached
-			view.Wait = &w
-		} else {
-			ws, err := loadLastWaitStatus(ctx, tx, l.ID)
-			if err != nil {
-				return contractv1.LeaseView{}, err
-			}
-			if ws != nil {
-				view.Wait = ws
-			}
+		ws, err := loadFinalWaitStatus(ctx, tx, l)
+		if err != nil {
+			return contractv1.LeaseView{}, err
 		}
+		if ws == nil {
+			return contractv1.LeaseView{}, errProjectionUnavailable
+		}
+		view.Wait = ws
 	case contractv1.LeaseStateCancelled, contractv1.LeaseStateRejected:
 	}
 
@@ -662,313 +851,386 @@ func (d *Daemon) buildLeaseViewTx(
 	return view, nil
 }
 
-func (d *Daemon) snapshotRuntimeForRead() (
-	epoch int64,
-	instanceID, bootID string,
-	startedAtMs int64,
-	hasGPU bool,
-	renderMinor *int,
-	gpuLockBoot, gpuLockWall int64,
-	grantedBoot map[string]int64,
-	published map[string][]policy.Reason,
-	timedOutWait map[string]contractv1.WaitStatus,
-) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	epoch = d.epoch
-	instanceID = d.instanceID
-	bootID = d.bootID
-	startedAtMs = d.startedAtMs
-	hasGPU = d.hasGPU
-	if d.renderMinor != nil {
-		v := *d.renderMinor
-		renderMinor = &v
-	}
-	gpuLockBoot = d.gpuLockDelayUntilBoot
-	gpuLockWall = d.gpuLockDelayUntilWall
-	grantedBoot = make(map[string]int64, len(d.leaseGrantedBoot))
-	for k, v := range d.leaseGrantedBoot {
-		grantedBoot[k] = v
-	}
-	published = make(map[string][]policy.Reason, len(d.leasePublished))
-	for k, v := range d.leasePublished {
-		published[k] = slices.Clone(v)
-	}
-	timedOutWait = make(map[string]contractv1.WaitStatus, len(d.leaseTimedOutWait))
-	for k, v := range d.leaseTimedOutWait {
-		timedOutWait[k] = v
-	}
-	return
-}
-
+// buildStatus builds GET /v1/status from ONE consistent source (R4-6, R4-7):
+// when healthy, from the immutable atomic readSnapshot published by the writer;
+// after a recovered panic, from a single SQLite snapshot with zero runtime maps so corrupt rows cannot emit a schema-invalid 200.
 func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot) (contractv1.Status, error) {
 	nowWall := d.opts.Clock.Wall()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	_, instanceID, bootID, _, hasGPU, renderMinor, gpuLockBoot, gpuLockWall, grantedBoot, published, timedOutWait := d.snapshotRuntimeForRead()
 
+	snap := d.snap.Load()
+	if snap == nil {
+		return contractv1.Status{}, errProjectionUnavailable
+	}
+
+	if !d.hasPanicFailure() {
+		return d.buildStatusFromData(
+			snap.instanceID,
+			snap.bootID,
+			snap.hasGPU,
+			snap.renderMinor,
+			snap.gpuLockDelayUntilBoot,
+			snap.cpuCapacity,
+			snap.paused,
+			snap.switches,
+			snap.activeLeases,
+			snap.sessionHolders,
+			snap.activeWaits,
+			snap.grantedBoot,
+			snap.published,
+			mem,
+			nowBootMs,
+			nowWall,
+		)
+	}
+
+	// Degraded/panicked path: inspect current SQLite state in ONE read transaction so corrupt state surfaces as 503 (R4-7).
 	var status contractv1.Status
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
-		snap, activeLeases, _, switchRecs, err := d.buildPolicySnapshot(ctx, tx, mem, grantedBoot, published, gpuLockBoot)
+		pSnap, activeLeases, waitsByLease, switchRecs, lockDelay, err := d.buildPolicySnapshotTx(ctx, tx, mem, snap.hasGPU, nil, nil, nil)
 		if err != nil {
 			return err
 		}
-
-		var chargedCPU int
-		var chargedMem int64
-		var gpuHolder any
-		var chargedRows, queuedRows []store.Lease
-		for _, l := range activeLeases {
-			switch contractv1.LeaseState(l.State) {
-			case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-				chargedCPU += int(l.CpuTokens)
-				chargedMem += l.MemMib
-				if l.Gpu == string(contractv1.GPUExclusive) {
-					gpuHolder = l.ID
-				}
-				chargedRows = append(chargedRows, l)
-			case contractv1.LeaseStateQueued:
-				queuedRows = append(queuedRows, l)
-			default:
-			}
+		holders, err := loadActiveSessionHolders(ctx, tx)
+		if err != nil {
+			return err
 		}
-
-		slices.SortFunc(chargedRows, func(a, b store.Lease) int {
-			return cmp.Compare(a.Seq, b.Seq)
-		})
-		slices.SortFunc(queuedRows, func(a, b store.Lease) int {
-			if c := cmp.Compare(policy.Rank(enum.Class(a.Class)), policy.Rank(enum.Class(b.Class))); c != 0 {
-				return c
-			}
-			return cmp.Compare(a.Seq, b.Seq)
-		})
-
-		pos, classPos := computeQueuePositions(snap.Queued)
-		dec, _ := safePass(snap, nowBootMs)
-		liveReasons := make(map[string][]policy.Reason, len(dec.Waits))
-		for _, w := range dec.Waits {
-			liveReasons[w.LeaseID] = w.Reasons
+		pubMap := make(map[string][]policy.Reason, len(pSnap.Queued))
+		for _, q := range pSnap.Queued {
+			pubMap[q.ID] = q.Published
 		}
-		queuedByID := make(map[string]policy.Queued, len(snap.Queued))
-		for _, q := range snap.Queued {
-			queuedByID[q.ID] = q
+		gbMap := make(map[string]int64, len(pSnap.Charged))
+		for _, c := range pSnap.Charged {
+			gbMap[c.ID] = c.GrantedMs
 		}
-
-		leaseViews := make([]contractv1.LeaseView, 0, len(chargedRows)+len(queuedRows))
-		for _, l := range chargedRows {
-			v, err := d.buildLeaseViewTx(ctx, tx, l, "", mem, nowBootMs, nowWall, nil, timedOutWait, grantedBoot, published, gpuLockBoot)
-			if err != nil {
-				return err
-			}
-			leaseViews = append(leaseViews, v)
-		}
-		for _, l := range queuedRows {
-			q := queuedByID[l.ID]
-			rs := liveReasons[l.ID]
-			if len(rs) == 0 {
-				rs = q.Published
-			}
-			ws := buildWaitStatus(q, rs, pos[l.ID], classPos[l.ID], nowBootMs, nowWall, true)
-			v, err := d.buildLeaseViewTx(ctx, tx, l, "", mem, nowBootMs, nowWall, &ws, timedOutWait, grantedBoot, published, gpuLockBoot)
-			if err != nil {
-				return err
-			}
-			leaseViews = append(leaseViews, v)
-		}
-
-		var lockDelayUntil any
-		if d.cfg.Mode == contractv1.ModeSlots && gpuLockBoot > 0 && nowBootMs < gpuLockBoot {
-			lockDelayUntil = tsFromMs(gpuLockWall)
-		}
-
-		budget := mem.totalMiB - d.cfg.MemReserveMiB
-		status = contractv1.Status{
-			HostID:          contractv1.HostID(d.cfg.HostID),
-			Mode:            d.cfg.Mode,
-			InstanceID:      contractv1.UUID(instanceID),
-			BootID:          contractv1.BootID(bootID),
-			ContractVersion: contractVer(),
-			Now:             contractv1.FormatTimestamp(nowWall),
-			Recovering:      false,
-			Capacity: contractv1.StatusCapacity{
-				CPU: contractv1.StatusCapacityCPU{
-					CapacityTokens: snap.CPUCapacity,
-					ChargedTokens:  chargedCPU,
-					FreeTokens:     snap.CPUCapacity - chargedCPU,
-				},
-				Mem: contractv1.StatusCapacityMem{
-					TotalMiB:     int(mem.totalMiB),
-					ReserveMiB:   int(d.cfg.MemReserveMiB),
-					BudgetMiB:    int(budget),
-					ChargedMiB:   int(chargedMem),
-					FreeMiB:      int(budget - chargedMem),
-					AvailableMiB: int(mem.availMiB),
-				},
-				GPU: contractv1.StatusCapacityGPU{
-					Present:        hasGPU,
-					RenderMinor:    renderMinor,
-					HolderLeaseID:  gpuHolder,
-					LockDelayUntil: lockDelayUntil,
-					Scan: contractv1.StatusCapacityGPUScan{
-						ScanScope: contractv1.StatusCapacityGPUScanScanScopeUnavailable,
-						ScannedAt: nil,
-						Unleased:  []contractv1.UnleasedGPUHolder{},
-					},
-				},
-			},
-			Switches:       switchRecs,
-			Leases:         leaseViews,
-			UnleasedSlices: []contractv1.UnleasedSlice{},
-			PSI:            nil,
-		}
-		return nil
+		status, err = d.buildStatusFromData(
+			snap.instanceID,
+			snap.bootID,
+			snap.hasGPU,
+			snap.renderMinor,
+			lockDelay,
+			pSnap.CPUCapacity,
+			pSnap.Paused,
+			switchRecs,
+			activeLeases,
+			holders,
+			waitsByLease,
+			gbMap,
+			pubMap,
+			mem,
+			nowBootMs,
+			nowWall,
+		)
+		return err
 	})
 	return status, err
 }
 
-func (d *Daemon) buildMetrics(ctx context.Context, mem memSnapshot) (contractv1.Metrics, error) {
-	nowWall := d.opts.Clock.Wall()
-	epoch, instanceID, _, startedAtMs, _, _, _, _, _, _, _ := d.snapshotRuntimeForRead()
+func (d *Daemon) buildStatusFromData(
+	instanceID, bootID string,
+	hasGPU bool,
+	renderMinor *int,
+	gpuLockBoot int64,
+	cpuCap int,
+	paused map[enum.Class]bool,
+	switchRecs []contractv1.SwitchRecord,
+	activeLeases []store.Lease,
+	sessionHolders map[string]string,
+	waitsByLease map[string]map[enum.WaitReason]int64,
+	grantedBoot map[string]int64,
+	published map[string][]policy.Reason,
+	mem memSnapshot,
+	nowBootMs int64,
+	nowWall time.Time,
+) (contractv1.Status, error) {
+	pSnap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, published, gpuLockBoot)
 
-	var m contractv1.Metrics
-	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
-		cpuCap, _, _, err := loadSwitchState(ctx, tx)
-		if err != nil {
-			return err
+	var chargedCPU int
+	var chargedMem int64
+	var gpuHolder any
+	var chargedRows, queuedRows []store.Lease
+	for _, l := range activeLeases {
+		switch contractv1.LeaseState(l.State) {
+		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
+			chargedCPU += int(l.CpuTokens)
+			chargedMem += l.MemMib
+			if l.Gpu == string(contractv1.GPUExclusive) {
+				gpuHolder = l.ID
+			}
+			chargedRows = append(chargedRows, l)
+		case contractv1.LeaseStateQueued:
+			queuedRows = append(queuedRows, l)
+		default:
 		}
-		activeLeases, err := store.NewQueries(tx).ListActiveLeases(ctx)
-		if err != nil {
-			return err
-		}
+	}
 
-		var classes contractv1.MetricsClasses
-		var chargedCPU int
-		var chargedMem int64
-		var gpuHeld bool
-		for _, l := range activeLeases {
-			cm := classMetricsPtr(&classes, enum.Class(l.Class))
-			switch contractv1.LeaseState(l.State) {
-			case contractv1.LeaseStateQueued:
-				if cm != nil {
-					cm.Queued++
-				}
-			case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-				if cm != nil {
-					cm.Charged++
-				}
-				chargedCPU += int(l.CpuTokens)
-				chargedMem += l.MemMib
-				if l.Gpu == string(contractv1.GPUExclusive) {
-					gpuHeld = true
-				}
-			default:
-			}
-		}
-
-		// Counts since start (current epoch) for granted & timed_out per class.
-		evRows, err := tx.QueryContext(ctx, `
-			SELECT kind, payload_json FROM events
-			WHERE epoch = ? AND kind IN ('lease_granted', 'lease_timed_out')`, epoch)
-		if err != nil {
-			return err
-		}
-		for evRows.Next() {
-			var kind, payload string
-			if err := evRows.Scan(&kind, &payload); err != nil {
-				_ = evRows.Close()
-				return err
-			}
-			var p struct {
-				Class enum.Class `json:"class"`
-			}
-			if err := json.Unmarshal([]byte(payload), &p); err == nil {
-				if cm := classMetricsPtr(&classes, p.Class); cm != nil {
-					if kind == string(contractv1.KindLeaseGranted) {
-						cm.Granted++
-					} else {
-						cm.TimedOut++
-					}
-				}
-			}
-		}
-		if err := evRows.Close(); err != nil {
-			return err
-		}
-
-		// Warning/alert counts since start.
-		alertRows, err := tx.QueryContext(ctx, `
-			SELECT kind, count(*) FROM events
-			WHERE epoch = ? AND severity <> 'info'
-			GROUP BY kind`, epoch)
-		if err != nil {
-			return err
-		}
-		var alerts contractv1.MetricsAlerts
-		for alertRows.Next() {
-			var kind string
-			var cnt int
-			if err := alertRows.Scan(&kind, &cnt); err != nil {
-				_ = alertRows.Close()
-				return err
-			}
-			c := cnt
-			switch contractv1.Kind(kind) {
-			case contractv1.KindLeaseZombie:
-				alerts.LeaseZombie = &c
-			case contractv1.KindHoldOverdue:
-				alerts.HoldOverdue = &c
-			case contractv1.KindLeaseWaitLong:
-				alerts.LeaseWaitLong = &c
-			case contractv1.KindLeaseMemThrottled:
-				alerts.LeaseMemThrottled = &c
-			case contractv1.KindLeaseConfirmDenied:
-				alerts.LeaseConfirmDenied = &c
-			case contractv1.KindGPUUnleasedDetected:
-				alerts.GPUUnleasedDetected = &c
-			case contractv1.KindOrphanSlice:
-				alerts.OrphanSlice = &c
-			case contractv1.KindEnforcementError:
-				alerts.EnforcementError = &c
-			case contractv1.KindClockRebased:
-				alerts.ClockRebased = &c
-			case contractv1.KindWriterStall:
-				alerts.WriterStall = &c
-			default:
-			}
-		}
-		if err := alertRows.Close(); err != nil {
-			return err
-		}
-
-		var maxSeq sql.NullInt64
-		if err := tx.QueryRowContext(ctx, "SELECT max(seq) FROM events").Scan(&maxSeq); err != nil {
-			return err
-		}
-		var lastSeq *int64
-		if maxSeq.Valid {
-			v := maxSeq.Int64
-			lastSeq = &v
-		}
-
-		m = contractv1.Metrics{
-			HostID:       contractv1.HostID(d.cfg.HostID),
-			Mode:         d.cfg.Mode,
-			InstanceID:   contractv1.UUID(instanceID),
-			Now:          contractv1.FormatTimestamp(nowWall),
-			StartedAt:    tsFromMs(startedAtMs),
-			LastEventSeq: lastSeq,
-			Classes:      classes,
-			Capacity: contractv1.MetricsCapacity{
-				CPUCapacityTokens: cpuCap,
-				CPUChargedTokens:  chargedCPU,
-				MemBudgetMiB:      int(mem.totalMiB - d.cfg.MemReserveMiB),
-				MemChargedMiB:     int(chargedMem),
-				GPUHeld:           gpuHeld,
-			},
-			Alerts: alerts,
-		}
-		return nil
+	slices.SortFunc(chargedRows, func(a, b store.Lease) int {
+		return cmp.Compare(a.Seq, b.Seq)
 	})
-	return m, err
+	slices.SortFunc(queuedRows, func(a, b store.Lease) int {
+		if c := cmp.Compare(policy.Rank(enum.Class(a.Class)), policy.Rank(enum.Class(b.Class))); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Seq, b.Seq)
+	})
+
+	pos, classPos := computeQueuePositions(pSnap.Queued)
+	dec, passErr := safePass(pSnap, nowBootMs)
+	liveReasons := make(map[string][]policy.Reason, len(dec.Waits))
+	if passErr == nil {
+		for _, w := range dec.Waits {
+			liveReasons[w.LeaseID] = w.Reasons
+		}
+	}
+	queuedByID := make(map[string]policy.Queued, len(pSnap.Queued))
+	for _, q := range pSnap.Queued {
+		queuedByID[q.ID] = q
+	}
+
+	leaseViews := make([]contractv1.LeaseView, 0, len(chargedRows)+len(queuedRows))
+	for _, l := range chargedRows {
+		waits := waitsByLease[l.ID]
+		total := int(sumWaitMap(waits))
+		wm := buildWaitMsByReason(waits)
+		v := contractv1.LeaseView{
+			LeaseID:        contractv1.UUID(l.ID),
+			Seq:            contractv1.LeaseSeq(l.Seq),
+			HostID:         contractv1.HostID(d.cfg.HostID),
+			SessionID:      contractv1.UUID(l.SessionID),
+			Tenant:         enum.Tenant(l.Tenant),
+			SessionHolder:  contractv1.Label(sessionHolders[l.SessionID]),
+			Class:          enum.Class(l.Class),
+			State:          contractv1.LeaseState(l.State),
+			Rev:            int(l.Rev),
+			Request:        leaseRequestFromRow(l),
+			EnqueuedAt:     tsFromMs(l.EnqueuedAtMs),
+			GrantedAt:      tsPtrFromNull(l.GrantedAtMs),
+			ConfirmedAt:    tsPtrFromNull(l.ConfirmedAtMs),
+			EndedAt:        tsPtrFromNull(l.EndedAtMs),
+			Grant:          d.buildGrant(l),
+			WaitedMs:       &total,
+			WaitMsByReason: &wm,
+		}
+		if l.EndReason.Valid {
+			er := enum.EndReason(l.EndReason.String)
+			v.EndReason = &er
+		}
+		if l.Outcome.Valid {
+			oc := contractv1.Outcome(l.Outcome.String)
+			v.Outcome = &oc
+		}
+		leaseViews = append(leaseViews, v)
+	}
+	for _, l := range queuedRows {
+		q := queuedByID[l.ID]
+		rs := liveReasons[l.ID]
+		if len(rs) == 0 {
+			rs = q.Published
+		}
+		ws, err := buildWaitStatus(q, rs, pos[l.ID], classPos[l.ID], nowBootMs, nowWall, true)
+		if err != nil {
+			return contractv1.Status{}, err
+		}
+		v := contractv1.LeaseView{
+			LeaseID:       contractv1.UUID(l.ID),
+			Seq:           contractv1.LeaseSeq(l.Seq),
+			HostID:        contractv1.HostID(d.cfg.HostID),
+			SessionID:     contractv1.UUID(l.SessionID),
+			Tenant:        enum.Tenant(l.Tenant),
+			SessionHolder: contractv1.Label(sessionHolders[l.SessionID]),
+			Class:         enum.Class(l.Class),
+			State:         contractv1.LeaseState(l.State),
+			Rev:           int(l.Rev),
+			Request:       leaseRequestFromRow(l),
+			EnqueuedAt:    tsFromMs(l.EnqueuedAtMs),
+			Wait:          &ws,
+		}
+		leaseViews = append(leaseViews, v)
+	}
+
+	var lockDelayUntil any
+	if d.cfg.Mode == contractv1.ModeSlots && gpuLockBoot > 0 && nowBootMs < gpuLockBoot {
+		lockDelayUntil = tsFromMs(nowWall.UnixMilli() + (gpuLockBoot - nowBootMs))
+	}
+
+	budget := mem.totalMiB - d.cfg.MemReserveMiB
+	return contractv1.Status{
+		HostID:          contractv1.HostID(d.cfg.HostID),
+		Mode:            d.cfg.Mode,
+		InstanceID:      contractv1.UUID(instanceID),
+		BootID:          contractv1.BootID(bootID),
+		ContractVersion: contractVer(),
+		Now:             contractv1.FormatTimestamp(nowWall),
+		Recovering:      false,
+		Capacity: contractv1.StatusCapacity{
+			CPU: contractv1.StatusCapacityCPU{
+				CapacityTokens: pSnap.CPUCapacity,
+				ChargedTokens:  chargedCPU,
+				FreeTokens:     pSnap.CPUCapacity - chargedCPU,
+			},
+			Mem: contractv1.StatusCapacityMem{
+				TotalMiB:     int(mem.totalMiB),
+				ReserveMiB:   int(d.cfg.MemReserveMiB),
+				BudgetMiB:    int(budget),
+				ChargedMiB:   int(chargedMem),
+				FreeMiB:      int(budget - chargedMem),
+				AvailableMiB: int(mem.availMiB),
+			},
+			GPU: contractv1.StatusCapacityGPU{
+				Present:        hasGPU,
+				RenderMinor:    renderMinor,
+				HolderLeaseID:  gpuHolder,
+				LockDelayUntil: lockDelayUntil,
+				Scan: contractv1.StatusCapacityGPUScan{
+					ScanScope: contractv1.StatusCapacityGPUScanScanScopeUnavailable,
+					ScannedAt: nil,
+					Unleased:  []contractv1.UnleasedGPUHolder{},
+				},
+			},
+		},
+		Switches:       switchRecs,
+		Leases:         leaseViews,
+		UnleasedSlices: []contractv1.UnleasedSlice{},
+		PSI:            nil,
+	}, nil
+}
+
+// buildMetrics builds GET /v1/metrics from ONE immutable atomic snapshot (R4-6).
+func (d *Daemon) buildMetrics(mem memSnapshot) (contractv1.Metrics, error) {
+	snap := d.snap.Load()
+	if snap == nil {
+		return contractv1.Metrics{}, errProjectionUnavailable
+	}
+	nowWall := d.opts.Clock.Wall()
+
+	classes := snap.metricsSinceStart
+	var chargedCPU int
+	var chargedMem int64
+	var gpuHeld bool
+	for _, l := range snap.activeLeases {
+		cm := classMetricsPtr(&classes, enum.Class(l.Class))
+		switch contractv1.LeaseState(l.State) {
+		case contractv1.LeaseStateQueued:
+			if cm != nil {
+				cm.Queued++
+			}
+		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
+			if cm != nil {
+				cm.Charged++
+			}
+			chargedCPU += int(l.CpuTokens)
+			chargedMem += l.MemMib
+			if l.Gpu == string(contractv1.GPUExclusive) {
+				gpuHeld = true
+			}
+		default:
+		}
+	}
+
+	return contractv1.Metrics{
+		HostID:       contractv1.HostID(d.cfg.HostID),
+		Mode:         d.cfg.Mode,
+		InstanceID:   contractv1.UUID(snap.instanceID),
+		Now:          contractv1.FormatTimestamp(nowWall),
+		StartedAt:    tsFromMs(snap.startedAtMs),
+		LastEventSeq: snap.lastEventSeq,
+		Classes:      classes,
+		Capacity: contractv1.MetricsCapacity{
+			CPUCapacityTokens: snap.cpuCapacity,
+			CPUChargedTokens:  chargedCPU,
+			MemBudgetMiB:      int(mem.totalMiB - d.cfg.MemReserveMiB),
+			MemChargedMiB:     int(chargedMem),
+			GPUHeld:           gpuHeld,
+		},
+		Alerts: snap.metricsAlerts,
+	}, nil
+}
+
+func loadMetricsSinceStartTx(ctx context.Context, tx store.Tx, epoch int64) (contractv1.MetricsClasses, contractv1.MetricsAlerts, *int64, error) {
+	var classes contractv1.MetricsClasses
+	evRows, err := tx.QueryContext(ctx, `
+		SELECT kind, payload_json FROM events
+		WHERE epoch = ? AND kind IN ('lease_granted', 'lease_timed_out')`, epoch)
+	if err != nil {
+		return classes, contractv1.MetricsAlerts{}, nil, err
+	}
+	for evRows.Next() {
+		var kind, payload string
+		if err := evRows.Scan(&kind, &payload); err != nil {
+			_ = evRows.Close()
+			return classes, contractv1.MetricsAlerts{}, nil, err
+		}
+		var p struct {
+			Class enum.Class `json:"class"`
+		}
+		if err := json.Unmarshal([]byte(payload), &p); err == nil {
+			if cm := classMetricsPtr(&classes, p.Class); cm != nil {
+				if kind == string(contractv1.KindLeaseGranted) {
+					cm.Granted++
+				} else {
+					cm.TimedOut++
+				}
+			}
+		}
+	}
+	if err := evRows.Close(); err != nil {
+		return classes, contractv1.MetricsAlerts{}, nil, err
+	}
+
+	alertRows, err := tx.QueryContext(ctx, `
+		SELECT kind, count(*) FROM events
+		WHERE epoch = ? AND severity <> 'info'
+		GROUP BY kind`, epoch)
+	if err != nil {
+		return classes, contractv1.MetricsAlerts{}, nil, err
+	}
+	var alerts contractv1.MetricsAlerts
+	for alertRows.Next() {
+		var kind string
+		var cnt int
+		if err := alertRows.Scan(&kind, &cnt); err != nil {
+			_ = alertRows.Close()
+			return classes, contractv1.MetricsAlerts{}, nil, err
+		}
+		c := cnt
+		switch contractv1.Kind(kind) {
+		case contractv1.KindLeaseZombie:
+			alerts.LeaseZombie = &c
+		case contractv1.KindHoldOverdue:
+			alerts.HoldOverdue = &c
+		case contractv1.KindLeaseWaitLong:
+			alerts.LeaseWaitLong = &c
+		case contractv1.KindLeaseMemThrottled:
+			alerts.LeaseMemThrottled = &c
+		case contractv1.KindLeaseConfirmDenied:
+			alerts.LeaseConfirmDenied = &c
+		case contractv1.KindGPUUnleasedDetected:
+			alerts.GPUUnleasedDetected = &c
+		case contractv1.KindOrphanSlice:
+			alerts.OrphanSlice = &c
+		case contractv1.KindEnforcementError:
+			alerts.EnforcementError = &c
+		case contractv1.KindClockRebased:
+			alerts.ClockRebased = &c
+		case contractv1.KindWriterStall:
+			alerts.WriterStall = &c
+		default:
+		}
+	}
+	if err := alertRows.Close(); err != nil {
+		return classes, contractv1.MetricsAlerts{}, nil, err
+	}
+
+	var maxSeq sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT max(seq) FROM events").Scan(&maxSeq); err != nil {
+		return classes, contractv1.MetricsAlerts{}, nil, err
+	}
+	var lastSeq *int64
+	if maxSeq.Valid {
+		v := maxSeq.Int64
+		lastSeq = &v
+	}
+	return classes, alerts, lastSeq, nil
 }
 
 func classMetricsPtr(c *contractv1.MetricsClasses, cls enum.Class) *contractv1.ClassMetrics {
@@ -988,16 +1250,29 @@ func classMetricsPtr(c *contractv1.MetricsClasses, cls enum.Class) *contractv1.C
 
 func (d *Daemon) buildHealth() contractv1.Health {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	d.mu.RLock()
-	instanceID := d.instanceID
-	startedAtMs := d.startedAtMs
-	dbOK := d.dbWritable && d.panicReason == ""
-	clockOK := !d.hasRebased || (nowBootMs-d.lastRebaseBootMs) >= 10*60*1000
-	d.mu.RUnlock()
+	snap := d.snap.Load()
+
+	d.healthMu.RLock()
+	dbOK := d.dbWritable && d.panicReason == "" && d.startupErr == ""
+	startupFailed := d.startupErr != ""
+	d.healthMu.RUnlock()
+
+	var instanceID string
+	var startedAtMs int64
+	clockOK := true
+	if snap != nil {
+		instanceID = snap.instanceID
+		startedAtMs = snap.startedAtMs
+		clockOK = !snap.hasRebased || (nowBootMs-snap.lastRebaseBootMs) >= 10*60*1000
+	}
 
 	dbRes := contractv1.HealthChecksElemResultOk
 	if !dbOK {
 		dbRes = contractv1.HealthChecksElemResultFailed
+	}
+	recRes := contractv1.HealthChecksElemResultOk
+	if startupFailed || snap == nil {
+		recRes = contractv1.HealthChecksElemResultFailed
 	}
 	clockRes := contractv1.HealthChecksElemResultOk
 	if !clockOK {
@@ -1005,7 +1280,7 @@ func (d *Daemon) buildHealth() contractv1.Health {
 	}
 
 	status := contractv1.HealthStatusOk
-	if !dbOK {
+	if !dbOK || startupFailed || snap == nil {
 		status = contractv1.HealthStatusFailing
 	} else if !clockOK {
 		status = contractv1.HealthStatusDegraded
@@ -1017,7 +1292,7 @@ func (d *Daemon) buildHealth() contractv1.Health {
 		HostID:          contractv1.HostID(d.cfg.HostID),
 		Mode:            d.cfg.Mode,
 		InstanceID:      contractv1.UUID(instanceID),
-		Recovering:      false,
+		Recovering:      snap == nil && !startupFailed,
 		StartedAt:       tsFromMs(startedAtMs),
 		Checks: []contractv1.HealthChecksElem{
 			{Check: contractv1.HealthChecksElemCheckDbWritable, Result: dbRes},
@@ -1025,7 +1300,7 @@ func (d *Daemon) buildHealth() contractv1.Health {
 			{Check: contractv1.HealthChecksElemCheckModePrerequisites, Result: contractv1.HealthChecksElemResultNotApplicable},
 			{Check: contractv1.HealthChecksElemCheckClassSlicesPresent, Result: contractv1.HealthChecksElemResultNotApplicable},
 			{Check: contractv1.HealthChecksElemCheckGPUScan, Result: contractv1.HealthChecksElemResultNotApplicable},
-			{Check: contractv1.HealthChecksElemCheckRecoveryDone, Result: contractv1.HealthChecksElemResultOk},
+			{Check: contractv1.HealthChecksElemCheckRecoveryDone, Result: recRes},
 			{Check: contractv1.HealthChecksElemCheckClockMonotonic, Result: clockRes},
 		},
 	}

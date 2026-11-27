@@ -7,7 +7,8 @@ RETURNING epoch;
 
 -- name: GetLatestDaemonStart :one
 SELECT epoch, instance_id, host_id, boot_id, manager_pid, manager_start_ticks,
-       mode, reset_cause, contract_minor, contract_patch, started_at_ms, reclaim_done_at_ms
+       mode, reset_cause, contract_minor, contract_patch, started_at_ms, reclaim_done_at_ms,
+       gpu_lock_delay_until_boot_ms
 FROM daemon_starts
 ORDER BY epoch DESC
 LIMIT 1;
@@ -35,7 +36,8 @@ RETURNING seq;
 -- name: GetLeaseByID :one
 SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, class,
        cpu_tokens, mem_mib, gpu, max_hold_s, wait_timeout_s, state, end_reason, outcome,
-       enqueued_at_ms, granted_at_ms, confirmed_at_ms, ended_at_ms, rev, wait_mark_boot_ms,
+       enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
+       wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
@@ -44,7 +46,8 @@ WHERE id = ?;
 -- name: GetLeaseBySessionRequest :one
 SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, class,
        cpu_tokens, mem_mib, gpu, max_hold_s, wait_timeout_s, state, end_reason, outcome,
-       enqueued_at_ms, granted_at_ms, confirmed_at_ms, ended_at_ms, rev, wait_mark_boot_ms,
+       enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
+       wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
@@ -53,7 +56,8 @@ WHERE session_id = ? AND request_id = ?;
 -- name: ListActiveLeases :many
 SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, class,
        cpu_tokens, mem_mib, gpu, max_hold_s, wait_timeout_s, state, end_reason, outcome,
-       enqueued_at_ms, granted_at_ms, confirmed_at_ms, ended_at_ms, rev, wait_mark_boot_ms,
+       enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
+       wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases

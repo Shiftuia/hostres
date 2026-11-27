@@ -29,7 +29,8 @@ func (q *Queries) AddLeaseWait(ctx context.Context, arg AddLeaseWaitParams) erro
 
 const getLatestDaemonStart = `-- name: GetLatestDaemonStart :one
 SELECT epoch, instance_id, host_id, boot_id, manager_pid, manager_start_ticks,
-       mode, reset_cause, contract_minor, contract_patch, started_at_ms, reclaim_done_at_ms
+       mode, reset_cause, contract_minor, contract_patch, started_at_ms, reclaim_done_at_ms,
+       gpu_lock_delay_until_boot_ms
 FROM daemon_starts
 ORDER BY epoch DESC
 LIMIT 1
@@ -51,6 +52,7 @@ func (q *Queries) GetLatestDaemonStart(ctx context.Context) (DaemonStart, error)
 		&i.ContractPatch,
 		&i.StartedAtMs,
 		&i.ReclaimDoneAtMs,
+		&i.GpuLockDelayUntilBootMs,
 	)
 	return i, err
 }
@@ -58,7 +60,8 @@ func (q *Queries) GetLatestDaemonStart(ctx context.Context) (DaemonStart, error)
 const getLeaseByID = `-- name: GetLeaseByID :one
 SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, class,
        cpu_tokens, mem_mib, gpu, max_hold_s, wait_timeout_s, state, end_reason, outcome,
-       enqueued_at_ms, granted_at_ms, confirmed_at_ms, ended_at_ms, rev, wait_mark_boot_ms,
+       enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
+       wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
@@ -87,10 +90,13 @@ func (q *Queries) GetLeaseByID(ctx context.Context, id string) (Lease, error) {
 		&i.Outcome,
 		&i.EnqueuedAtMs,
 		&i.GrantedAtMs,
+		&i.GrantedBootMs,
 		&i.ConfirmedAtMs,
 		&i.EndedAtMs,
 		&i.Rev,
 		&i.WaitMarkBootMs,
+		&i.PublishedReasonsJson,
+		&i.FinalWaitJson,
 		&i.VerifiedEpoch,
 		&i.Mode,
 		&i.CpuWeight,
@@ -107,7 +113,8 @@ func (q *Queries) GetLeaseByID(ctx context.Context, id string) (Lease, error) {
 const getLeaseBySessionRequest = `-- name: GetLeaseBySessionRequest :one
 SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, class,
        cpu_tokens, mem_mib, gpu, max_hold_s, wait_timeout_s, state, end_reason, outcome,
-       enqueued_at_ms, granted_at_ms, confirmed_at_ms, ended_at_ms, rev, wait_mark_boot_ms,
+       enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
+       wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
@@ -141,10 +148,13 @@ func (q *Queries) GetLeaseBySessionRequest(ctx context.Context, arg GetLeaseBySe
 		&i.Outcome,
 		&i.EnqueuedAtMs,
 		&i.GrantedAtMs,
+		&i.GrantedBootMs,
 		&i.ConfirmedAtMs,
 		&i.EndedAtMs,
 		&i.Rev,
 		&i.WaitMarkBootMs,
+		&i.PublishedReasonsJson,
+		&i.FinalWaitJson,
 		&i.VerifiedEpoch,
 		&i.Mode,
 		&i.CpuWeight,
@@ -455,7 +465,8 @@ func (q *Queries) InsertUsageReceipt(ctx context.Context, arg InsertUsageReceipt
 const listActiveLeases = `-- name: ListActiveLeases :many
 SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, class,
        cpu_tokens, mem_mib, gpu, max_hold_s, wait_timeout_s, state, end_reason, outcome,
-       enqueued_at_ms, granted_at_ms, confirmed_at_ms, ended_at_ms, rev, wait_mark_boot_ms,
+       enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
+       wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
@@ -491,10 +502,13 @@ func (q *Queries) ListActiveLeases(ctx context.Context) ([]Lease, error) {
 			&i.Outcome,
 			&i.EnqueuedAtMs,
 			&i.GrantedAtMs,
+			&i.GrantedBootMs,
 			&i.ConfirmedAtMs,
 			&i.EndedAtMs,
 			&i.Rev,
 			&i.WaitMarkBootMs,
+			&i.PublishedReasonsJson,
+			&i.FinalWaitJson,
 			&i.VerifiedEpoch,
 			&i.Mode,
 			&i.CpuWeight,

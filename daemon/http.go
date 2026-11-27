@@ -1,3 +1,5 @@
+//go:build linux
+
 package daemon
 
 import (
@@ -6,11 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -27,12 +32,19 @@ func (d *Daemon) newHTTPServer(isAdmin bool) *http.Server {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d.serveHTTP(w, r, isAdmin)
 		}),
+		BaseContext: func(net.Listener) context.Context {
+			return d.lifeCtx
+		},
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if cred, ok := extractPeerCred(c); ok {
 				return context.WithValue(ctx, peerCredKey, cred)
 			}
 			return ctx
 		},
+		ReadHeaderTimeout: d.getHTTPReadHeaderTimeout(),
+		ReadTimeout:       d.getHTTPReadTimeout(),
+		IdleTimeout:       d.getHTTPIdleTimeout(),
+		MaxHeaderBytes:    d.getHTTPMaxHeaderBytes(),
 	}
 }
 
@@ -74,7 +86,43 @@ func checkContractVersion(r *http.Request) *apiError {
 	return nil
 }
 
+// rejectUnexpectedBody rejects non-empty bodies on bodyless routes before dispatch, including chunked bodies (R4-19).
+func rejectUnexpectedBody(r *http.Request) *apiError {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil
+	}
+	if r.ContentLength > 0 {
+		return &apiError{
+			status:      http.StatusBadRequest,
+			code:        contractv1.ErrorCodeInvalidRequest,
+			message:     "unexpected request body",
+			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/", Keyword: "empty_body"}},
+		}
+	}
+	var buf [1]byte
+	n, err := r.Body.Read(buf[:])
+	if n > 0 {
+		return &apiError{
+			status:      http.StatusBadRequest,
+			code:        contractv1.ErrorCodeInvalidRequest,
+			message:     "unexpected request body",
+			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/", Keyword: "empty_body"}},
+		}
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return &apiError{
+			status:      http.StatusBadRequest,
+			code:        contractv1.ErrorCodeInvalidRequest,
+			message:     "failed to read request body",
+			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/", Keyword: "empty_body"}},
+		}
+	}
+	return nil
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(defaultHTTPWriteTimeout))
 	w.Header().Set(contractHdr, contractVal)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -168,12 +216,20 @@ func (d *Daemon) readMemForCmd() (memSnapshot, *apiError) {
 	return mem, nil
 }
 
-func (d *Daemon) syncDueWork(ctx context.Context) (memSnapshot, *apiError) {
+// syncDueWorkForRead avoids touching the writer on normal reads when nothing is due on the immutable snapshot,
+// while honoring pinned acceptance rule 1 (deaf-clock deadlines / backward wall steps) when work is already due (R4-6).
+func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError) {
 	mem, apiErr := d.readMemForCmd()
 	if apiErr != nil {
 		return memSnapshot{}, apiErr
 	}
 	if d.hasPanicFailure() {
+		return mem, nil
+	}
+	snap := d.snap.Load()
+	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	nowWallMs := d.opts.Clock.Wall().UnixMilli()
+	if snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs) {
 		return mem, nil
 	}
 	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork, mem: mem})
@@ -183,17 +239,24 @@ func (d *Daemon) syncDueWork(ctx context.Context) (memSnapshot, *apiError) {
 	return mem, nil
 }
 
+func isClientRoutePath(path string) bool {
+	return path == "/v1/sessions" ||
+		strings.HasPrefix(path, "/v1/sessions/") ||
+		path == "/v1/leases" ||
+		strings.HasPrefix(path, "/v1/leases/")
+}
+
 func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool) {
 	w.Header().Set(contractHdr, contractVal)
 
-	if cred, ok := peerCredFromRequest(r); ok && cred.uid != d.ownUID {
-		writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "peer uid mismatch"})
+	// R4-11: fail closed on missing peer credentials or uid mismatch.
+	cred, ok := peerCredFromRequest(r)
+	if !ok || cred.uid != d.ownUID {
+		writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "peer credentials unavailable or uid mismatch"})
 		return
 	}
-	if err := checkContractVersion(r); err != nil {
-		writeAPIError(w, err)
-		return
-	}
+
+	// R4-21: startup gate runs BEFORE version negotiation; everything answers 503 before phase A commits.
 	if !d.phaseADone.Load() {
 		writeAPIError(w, &apiError{
 			status:      http.StatusServiceUnavailable,
@@ -204,19 +267,14 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 		return
 	}
 
-	path := r.URL.Path
-
-	// Admin routes.
-	if strings.HasPrefix(path, "/v1/admin/") {
-		if !isAdmin {
-			writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "admin endpoint requires admin socket"})
-			return
-		}
-		d.routeAdmin(w, r, path)
+	if err := checkContractVersion(r); err != nil {
+		writeAPIError(w, err)
 		return
 	}
 
-	// Shared observability endpoints (both sockets).
+	path := r.URL.Path
+
+	// Shared observability endpoints (both sockets, contracts/README.md).
 	switch {
 	case r.Method == http.MethodGet && path == "/v1/status":
 		d.httpStatus(w, r)
@@ -229,6 +287,25 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 		return
 	case r.Method == http.MethodGet && path == "/v1/events":
 		d.httpEvents(w, r)
+		return
+	}
+
+	// R4-21: admin.sock serves only admin (+ observability) routes; client socket serves only client (+ observability) routes.
+	if isAdmin {
+		if strings.HasPrefix(path, "/v1/admin/") {
+			d.routeAdmin(w, r, path)
+			return
+		}
+		if isClientRoutePath(path) {
+			writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "client endpoint requires client socket"})
+			return
+		}
+		writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
+		return
+	}
+
+	if strings.HasPrefix(path, "/v1/admin/") {
+		writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "admin endpoint requires admin socket"})
 		return
 	}
 
@@ -317,15 +394,26 @@ func (d *Daemon) httpOpenSession(w http.ResponseWriter, r *http.Request) {
 	}
 	req := *val.(*contractv1.SessionOpen)
 
-	var expectedTok string
+	// R4-11: reject bind_peer=true with contract validation error until step 5.
+	if req.BindPeer {
+		writeAPIError(w, &apiError{
+			status:      http.StatusBadRequest,
+			code:        contractv1.ErrorCodeInvalidRequest,
+			message:     "bind_peer is not supported until step 5",
+			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/bind_peer", Keyword: "unsupported"}},
+		})
+		return
+	}
+
+	var expectedTokHash []byte
 	if req.Tenant != contractv1.TenantAdhoc {
-		// Read tenant token outside any write transaction.
-		tok, err := readTenantToken(d.cfg.StateDir, string(req.Tenant))
+		// R4-12: open token file safely outside any write transaction and hash it.
+		tokHash, err := readTenantTokenHash(d.cfg.StateDir, string(req.Tenant), d.ownUID)
 		if err != nil {
-			writeAPIError(w, &apiError{status: http.StatusUnauthorized, code: contractv1.ErrorCodeUnauthorized, message: "tenant token not configured"})
+			writeAPIError(w, &apiError{status: http.StatusUnauthorized, code: contractv1.ErrorCodeUnauthorized, message: "tenant token not configured or invalid"})
 			return
 		}
-		expectedTok = tok
+		expectedTokHash = tokHash
 	}
 
 	mem, apiErr := d.readMemForCmd()
@@ -335,11 +423,11 @@ func (d *Daemon) httpOpenSession(w http.ResponseWriter, r *http.Request) {
 	}
 	cred, _ := peerCredFromRequest(r)
 	res := d.sendWriter(r.Context(), writerReq{
-		kind:          cmdOpenSession,
-		mem:           mem,
-		sessionOpen:   req,
-		expectedToken: expectedTok,
-		peerPID:       cred.pid,
+		kind:              cmdOpenSession,
+		mem:               mem,
+		sessionOpen:       req,
+		expectedTokenHash: expectedTokHash,
+		peerPID:           cred.pid,
 	})
 	if res.apiErr != nil {
 		writeAPIError(w, res.apiErr)
@@ -397,8 +485,23 @@ func (d *Daemon) httpCloseSession(w http.ResponseWriter, r *http.Request, sid st
 }
 
 func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid string) {
-	requestID := r.URL.Query().Get("request_id")
-	if requestID == "" || len(requestID) > 128 {
+	if apiErr := rejectUnexpectedBody(r); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
+	// R4-18: percent-decode query strictly and enforce schema code-point bounds (1..128 UTF-8 runes, <= 512 bytes).
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeAPIError(w, &apiError{
+			status:      http.StatusBadRequest,
+			code:        contractv1.ErrorCodeInvalidRequest,
+			message:     "malformed query string",
+			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/request_id", Keyword: "format"}},
+		})
+		return
+	}
+	vals, ok := q["request_id"]
+	if !ok || len(vals) != 1 {
 		writeAPIError(w, &apiError{
 			status:      http.StatusBadRequest,
 			code:        contractv1.ErrorCodeInvalidRequest,
@@ -407,7 +510,19 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		})
 		return
 	}
-	mem, apiErr := d.syncDueWork(r.Context())
+	requestID := vals[0]
+	rc := utf8.RuneCountInString(requestID)
+	if !utf8.ValidString(requestID) || rc < 1 || rc > 128 || len(requestID) > 512 {
+		writeAPIError(w, &apiError{
+			status:      http.StatusBadRequest,
+			code:        contractv1.ErrorCodeInvalidRequest,
+			message:     "request_id must be 1..128 valid UTF-8 characters",
+			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/request_id", Keyword: "maxLength"}},
+		})
+		return
+	}
+
+	mem, apiErr := d.syncDueWorkForRead(r.Context())
 	if apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
@@ -418,13 +533,15 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		return
 	}
 
+	snap := d.snap.Load()
+	hasGPU := snap != nil && snap.hasGPU
 	nowWall := d.opts.Clock.Wall()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	_, _, _, _, _, _, gpuLockBoot, _, grantedBoot, published, timedOutWait := d.snapshotRuntimeForRead()
 
+	// R4-6: read lease and all marks from ONE single SQLite snapshot (zero runtime maps).
 	var view contractv1.LeaseView
 	var notFound bool
-	err := d.opts.Store.Read(r.Context(), func(tx store.Tx) error {
+	err = d.opts.Store.Read(r.Context(), func(tx store.Tx) error {
 		row, err := store.NewQueries(tx).GetLeaseBySessionRequest(r.Context(), store.GetLeaseBySessionRequestParams{
 			SessionID: sessRow.ID,
 			RequestID: requestID,
@@ -436,10 +553,14 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		if err != nil {
 			return err
 		}
-		view, err = d.buildLeaseViewTx(r.Context(), tx, row, sessRow.Holder, mem, nowBootMs, nowWall, nil, timedOutWait, grantedBoot, published, gpuLockBoot)
+		view, err = d.buildLeaseViewTx(r.Context(), tx, row, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil)
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, errProjectionUnavailable) {
+			writeAPIError(w, &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeInternal, message: "daemon failing: unable to compute lease view"})
+			return
+		}
 		writeAPIError(w, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to look up lease"})
 		return
 	}
@@ -475,6 +596,10 @@ func (d *Daemon) httpSubmitLease(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string) {
+	if apiErr := rejectUnexpectedBody(r); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
 	q := r.URL.Query()
 	var waitS int
 	var sinceRev int
@@ -507,8 +632,13 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		hasSinceRev = true
 	}
 
+	if waitS > 0 && hasSinceRev {
+		// R4-19: long-poll manages its own boot-clock deadline; clear the request-body ReadTimeout.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	}
+
 	readOnce := func() (contractv1.LeaseView, *apiError) {
-		mem, apiErr := d.syncDueWork(r.Context())
+		mem, apiErr := d.syncDueWorkForRead(r.Context())
 		if apiErr != nil {
 			return contractv1.LeaseView{}, apiErr
 		}
@@ -516,10 +646,12 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		if apiErr != nil {
 			return contractv1.LeaseView{}, apiErr
 		}
+		snap := d.snap.Load()
+		hasGPU := snap != nil && snap.hasGPU
 		nowWall := d.opts.Clock.Wall()
 		nowBootMs := d.opts.Clock.Boot().Milliseconds()
-		_, _, _, _, _, _, gpuLockBoot, _, grantedBoot, published, timedOutWait := d.snapshotRuntimeForRead()
 
+		// R4-6: single SQLite snapshot with zero runtime maps.
 		var view contractv1.LeaseView
 		var readErr *apiError
 		err := d.opts.Store.Read(r.Context(), func(tx store.Tx) error {
@@ -535,10 +667,13 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 				readErr = &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeNotOwner, message: "lease belongs to another session"}
 				return nil
 			}
-			view, err = d.buildLeaseViewTx(r.Context(), tx, l, sessRow.Holder, mem, nowBootMs, nowWall, nil, timedOutWait, grantedBoot, published, gpuLockBoot)
+			view, err = d.buildLeaseViewTx(r.Context(), tx, l, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil)
 			return err
 		})
 		if err != nil {
+			if errors.Is(err, errProjectionUnavailable) {
+				return contractv1.LeaseView{}, &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeInternal, message: "daemon failing: unable to compute lease view"}
+			}
 			return contractv1.LeaseView{}, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to read lease"}
 		}
 		return view, readErr
@@ -617,6 +752,10 @@ func (d *Daemon) httpReleaseLease(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (d *Daemon) httpConfirmLease(w http.ResponseWriter, r *http.Request, id string) {
+	if apiErr := rejectUnexpectedBody(r); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
 	mem, apiErr := d.readMemForCmd()
 	if apiErr != nil {
 		writeAPIError(w, apiErr)
@@ -684,13 +823,26 @@ func (d *Daemon) httpRevokeLease(w http.ResponseWriter, r *http.Request, id stri
 }
 
 func (d *Daemon) httpStatus(w http.ResponseWriter, r *http.Request) {
-	mem, apiErr := d.syncDueWork(r.Context())
+	if apiErr := rejectUnexpectedBody(r); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
+	mem, apiErr := d.syncDueWorkForRead(r.Context())
 	if apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
 	}
 	st, err := d.buildStatus(r.Context(), mem)
 	if err != nil {
+		if errors.Is(err, errProjectionUnavailable) {
+			// R4-7: after a recovered panic, an uncomputable status answers 503 internal/failing, never a schema-invalid 200.
+			writeAPIError(w, &apiError{
+				status:  http.StatusServiceUnavailable,
+				code:    contractv1.ErrorCodeInternal,
+				message: "daemon failing: status projection unavailable",
+			})
+			return
+		}
 		writeAPIError(w, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to build status"})
 		return
 	}
@@ -698,13 +850,21 @@ func (d *Daemon) httpStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) httpMetrics(w http.ResponseWriter, r *http.Request) {
-	mem, apiErr := d.syncDueWork(r.Context())
+	if apiErr := rejectUnexpectedBody(r); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
+	mem, apiErr := d.syncDueWorkForRead(r.Context())
 	if apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
 	}
-	m, err := d.buildMetrics(r.Context(), mem)
+	m, err := d.buildMetrics(mem)
 	if err != nil {
+		if errors.Is(err, errProjectionUnavailable) {
+			writeAPIError(w, &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeInternal, message: "daemon failing: metrics projection unavailable"})
+			return
+		}
 		writeAPIError(w, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to build metrics"})
 		return
 	}
@@ -712,11 +872,33 @@ func (d *Daemon) httpMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) httpHealth(w http.ResponseWriter, r *http.Request) {
-	_, _ = d.syncDueWork(r.Context())
+	if apiErr := rejectUnexpectedBody(r); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
+	_, _ = d.syncDueWorkForRead(r.Context())
 	writeJSON(w, http.StatusOK, d.buildHealth())
 }
 
+// sseEventWire preserves stored event payloads as json.RawMessage so exact 64-bit integers are never rounded through float64 (R4-25).
+type sseEventWire struct {
+	Seq        contractv1.EventSeq  `json:"seq"`
+	EventID    contractv1.UUID      `json:"event_id"`
+	At         contractv1.Timestamp `json:"at"`
+	InstanceID contractv1.UUID      `json:"instance_id"`
+	HostID     contractv1.HostID    `json:"host_id"`
+	Kind       contractv1.Kind      `json:"kind"`
+	Severity   contractv1.Severity  `json:"severity"`
+	LeaseID    *contractv1.UUID     `json:"lease_id,omitzero"`
+	SessionID  *contractv1.UUID     `json:"session_id,omitzero"`
+	Payload    json.RawMessage      `json:"payload"`
+}
+
 func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
+	if apiErr := rejectUnexpectedBody(r); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
 	q := r.URL.Query()
 	var since int64
 	if s := q.Get("since"); s != "" {
@@ -734,7 +916,7 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	instance := strings.TrimSpace(q.Get("instance"))
 
-	if _, apiErr := d.syncDueWork(r.Context()); apiErr != nil {
+	if _, apiErr := d.syncDueWorkForRead(r.Context()); apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
 	}
@@ -785,30 +967,66 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rc := http.NewResponseController(w)
+	// R4-19: SSE uses per-write deadlines; clear request-body ReadTimeout.
+	_ = rc.SetReadDeadline(time.Time{})
+
+	writeTimeout := d.getSSEWriteTimeout()
+	pageSize := d.getSSEPageSize()
+
+	_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
 	w.Header().Set(contractHdr, contractVal)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
+	// R4-13: subscribe before reading, page by seq with fixed pageSize, drain full pages immediately,
+	// apply per-write deadlines, and drop slow subscribers by closing the stream.
 	cursor := since
 	for {
-		ch := d.subscribe()
-		evs, err := d.readEventsSince(r.Context(), cursor)
-		if err != nil {
+		select {
+		case <-r.Context().Done():
 			return
+		case <-d.stopCh:
+			return
+		default:
 		}
-		for _, ev := range evs {
-			raw, err := json.Marshal(ev)
+
+		ch := d.subscribe()
+		for {
+			evs, err := d.readEventsPage(r.Context(), cursor, pageSize)
 			if err != nil {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Seq, raw); err != nil {
-				return
+			if len(evs) == 0 {
+				break
 			}
-			flusher.Flush()
-			cursor = int64(ev.Seq)
+			for _, ev := range evs {
+				if r.Context().Err() != nil {
+					return
+				}
+				select {
+				case <-d.stopCh:
+					return
+				default:
+				}
+				raw, err := json.Marshal(ev)
+				if err != nil {
+					return
+				}
+				_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+				if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Seq, raw); err != nil {
+					return
+				}
+				flusher.Flush()
+				cursor = int64(ev.Seq)
+			}
+			if len(evs) < pageSize {
+				break
+			}
 		}
+
 		select {
 		case <-ch:
 		case <-r.Context().Done():
@@ -819,8 +1037,8 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (d *Daemon) readEventsSince(ctx context.Context, since int64) ([]contractv1.EventRecord, error) {
-	var out []contractv1.EventRecord
+func (d *Daemon) readEventsPage(ctx context.Context, since int64, limit int) ([]sseEventWire, error) {
+	var out []sseEventWire
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
 		rows, err := tx.QueryContext(ctx, `
 			SELECT e.seq, e.id, e.at_ms, d.instance_id, d.host_id, e.kind, e.severity,
@@ -828,7 +1046,8 @@ func (d *Daemon) readEventsSince(ctx context.Context, since int64) ([]contractv1
 			FROM events e
 			JOIN daemon_starts d ON d.epoch = e.epoch
 			WHERE e.seq > ?
-			ORDER BY e.seq ASC`, since)
+			ORDER BY e.seq ASC
+			LIMIT ?`, since, limit)
 		if err != nil {
 			return err
 		}
@@ -840,11 +1059,7 @@ func (d *Daemon) readEventsSince(ctx context.Context, since int64) ([]contractv1
 			if err := rows.Scan(&seq, &id, &atMs, &instID, &hostID, &kind, &sev, &leaseID, &sessionID, &payloadJSON); err != nil {
 				return err
 			}
-			var payload contractv1.EventRecordPayload
-			if err := json.Unmarshal([]byte(payloadJSON), &payload); err != nil {
-				return err
-			}
-			rec := contractv1.EventRecord{
+			rec := sseEventWire{
 				Seq:        contractv1.EventSeq(seq),
 				EventID:    contractv1.UUID(id),
 				At:         tsFromMs(atMs),
@@ -852,7 +1067,7 @@ func (d *Daemon) readEventsSince(ctx context.Context, since int64) ([]contractv1
 				HostID:     contractv1.HostID(hostID),
 				Kind:       contractv1.Kind(kind),
 				Severity:   contractv1.Severity(sev),
-				Payload:    payload,
+				Payload:    json.RawMessage(payloadJSON),
 			}
 			if leaseID.Valid {
 				u := contractv1.UUID(leaseID.String)

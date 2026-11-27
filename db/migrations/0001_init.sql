@@ -26,6 +26,7 @@ CREATE TABLE daemon_starts (
     contract_patch      INTEGER NOT NULL CHECK (contract_patch >= 0),
     started_at_ms       INTEGER NOT NULL,   -- phase A commit (this row, reset, session renewal) is one transaction
     reclaim_done_at_ms  INTEGER,            -- phase B (unit listing) committed; NULL = grants still wait
+    gpu_lock_delay_until_boot_ms INTEGER CHECK (gpu_lock_delay_until_boot_ms IS NULL OR gpu_lock_delay_until_boot_ms >= 0),
     CHECK ((mode = 'cgroup') = (manager_pid IS NOT NULL)),
     CHECK ((manager_pid IS NULL) = (manager_start_ticks IS NULL))
 ) STRICT;
@@ -65,7 +66,7 @@ CREATE TABLE leases (
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
     session_id          TEXT    NOT NULL REFERENCES sessions (id),
     tenant              TEXT    NOT NULL CHECK (tenant IN ('faro', 'video-studio', 'variants', 'adhoc')),
-    request_id          TEXT    NOT NULL CHECK (length(request_id) BETWEEN 1 AND 128),
+    request_id          TEXT    NOT NULL CHECK (length(CAST(request_id AS BLOB)) BETWEEN 1 AND 512),
     request_sha256      BLOB    NOT NULL CHECK (length(request_sha256) = 32),      -- of the canonical request after defaults
     holder_label        TEXT    CHECK (holder_label IS NULL OR length(holder_label) BETWEEN 1 AND 200),
     class               TEXT    NOT NULL CHECK (class IN ('interactive', 'prod', 'work', 'bg')),
@@ -84,10 +85,13 @@ CREATE TABLE leases (
     outcome             TEXT    CHECK (outcome IN ('success', 'failure', 'abandoned')),   -- as reported by the client
     enqueued_at_ms      INTEGER NOT NULL,
     granted_at_ms       INTEGER,
+    granted_boot_ms     INTEGER CHECK (granted_boot_ms IS NULL OR granted_boot_ms >= 0),
     confirmed_at_ms     INTEGER,            -- first hostres exec confirm (ADR-0001 §7); NULL = no payload ever started
     ended_at_ms         INTEGER,
     rev                 INTEGER NOT NULL DEFAULT 0 CHECK (rev >= 0),
     wait_mark_boot_ms   INTEGER CHECK (wait_mark_boot_ms IS NULL OR wait_mark_boot_ms >= 0),  -- boot clock at the last fold; queued only
+    published_reasons_json TEXT CHECK (published_reasons_json IS NULL OR (json_valid(published_reasons_json) AND json_type(published_reasons_json) = 'array')),
+    final_wait_json     TEXT CHECK (final_wait_json IS NULL OR (json_valid(final_wait_json) AND json_type(final_wait_json) = 'object')),
     verified_epoch      INTEGER REFERENCES daemon_starts (epoch),  -- start whose inspection verified the slice; confirm needs the current one
     -- grant (set in the same transaction as state = 'granted'). The slice name is derived from class and id, not stored.
     mode                TEXT    CHECK (mode IN ('cgroup', 'slots')),

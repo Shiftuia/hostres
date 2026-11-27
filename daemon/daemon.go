@@ -1,19 +1,23 @@
+//go:build linux
+
 package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
-	"github.com/Shiftuia/hostres/policy"
 )
 
 const (
@@ -22,6 +26,14 @@ const (
 	contractPatch = 0
 	contractHdr   = "Hostres-Contract"
 	contractVal   = "1.0"
+
+	defaultHTTPReadHeaderTimeout = 5 * time.Second
+	defaultHTTPReadTimeout       = 15 * time.Second
+	defaultHTTPIdleTimeout       = 60 * time.Second
+	defaultHTTPMaxHeaderBytes    = 16 << 10 // 16 KiB
+	defaultHTTPWriteTimeout      = 10 * time.Second
+	defaultSSEWriteTimeout       = 5 * time.Second
+	defaultSSEPageSize           = 128
 )
 
 // Daemon is the hostres resource broker daemon.
@@ -30,40 +42,54 @@ type Daemon struct {
 	opts   Options
 	ownUID int
 
-	lockFile  *os.File
-	clientLn  net.Listener
-	adminLn   net.Listener
-	clientSrv *http.Server
-	adminSrv  *http.Server
-
+	// Lifecycle coordination (R4-4): Start and writerLoop share lifeCtx; Stop joins Start and wg before unlocking.
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
 	stopCh     chan struct{}
 	stopOnce   sync.Once
 	wg         sync.WaitGroup
 	phaseADone atomic.Bool
 
+	startMu   sync.Mutex
+	started   bool
+	stopped   bool
+	startDone chan struct{}
+
+	lockMu   sync.Mutex
+	lockFile *os.File
+
+	srvMu     sync.Mutex
+	clientLn  net.Listener
+	adminLn   net.Listener
+	clientSrv *http.Server
+	adminSrv  *http.Server
+
 	cmdCh chan writerReq
 
-	// mu protects read-side snapshots synced by the writer goroutine after commit.
-	mu                    sync.RWMutex
-	epoch                 int64
-	instanceID            string
-	bootID                string
-	startedAtMs           int64
-	hasGPU                bool
-	renderMinor           *int
-	dbWritable            bool
-	panicReason           string
-	hasRebased            bool
-	lastRebaseBootMs      int64
-	gpuLockDelayUntilBoot int64
-	gpuLockDelayUntilWall int64
-	leaseGrantedBoot      map[string]int64
-	leasePublished        map[string][]policy.Reason
-	leaseTimedOutWait     map[string]contractv1.WaitStatus
-	notifyCh              chan struct{}
+	// snap is an immutable committed snapshot swapped atomically by the writer after each commit (R4-6).
+	snap atomic.Pointer[readSnapshot]
+
+	// notifyMu protects the broadcast wakeup channel for long-poll and SSE subscribers.
+	notifyMu sync.RWMutex
+	notifyCh chan struct{}
+
+	// healthMu protects out-of-band failure flags (DB write errors, recovered panics, startup failures).
+	healthMu    sync.RWMutex
+	dbWritable  bool
+	panicReason string
+	startupErr  string
 
 	// ws is owned exclusively by the writer goroutine (and Phase A before it starts).
 	ws writerState
+
+	// Optional test hooks (zero values use production defaults).
+	randRead              func([]byte) (int, error)
+	httpReadHeaderTimeout time.Duration
+	httpReadTimeout       time.Duration
+	httpIdleTimeout       time.Duration
+	httpMaxHeaderBytes    int
+	sseWriteTimeout       time.Duration
+	ssePageSize           int
 }
 
 // New validates cfg and constructs a Daemon without performing any IO.
@@ -80,19 +106,105 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 	if opts.DevFS == nil {
 		opts.DevFS = os.DirFS("/dev")
 	}
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		cfg:               cfg,
-		opts:              opts,
-		ownUID:            os.Getuid(),
-		stopCh:            make(chan struct{}),
-		cmdCh:             make(chan writerReq, 64),
-		dbWritable:        true,
-		leaseGrantedBoot:  make(map[string]int64),
-		leasePublished:    make(map[string][]policy.Reason),
-		leaseTimedOutWait: make(map[string]contractv1.WaitStatus),
-		notifyCh:          make(chan struct{}),
+		cfg:        cfg,
+		opts:       opts,
+		ownUID:     os.Getuid(),
+		lifeCtx:    lifeCtx,
+		lifeCancel: lifeCancel,
+		stopCh:     make(chan struct{}),
+		cmdCh:      make(chan writerReq, 64),
+		notifyCh:   make(chan struct{}),
+		dbWritable: true,
 	}
 	return d, nil
+}
+
+func (d *Daemon) newEventIDSource() (*uuidv7Source, error) {
+	fn := d.randRead
+	if fn == nil {
+		fn = rand.Read
+	}
+	return newUUIDv7Source(fn)
+}
+
+func (d *Daemon) getHTTPReadHeaderTimeout() time.Duration {
+	if d.httpReadHeaderTimeout > 0 {
+		return d.httpReadHeaderTimeout
+	}
+	return defaultHTTPReadHeaderTimeout
+}
+
+func (d *Daemon) getHTTPReadTimeout() time.Duration {
+	if d.httpReadTimeout > 0 {
+		return d.httpReadTimeout
+	}
+	return defaultHTTPReadTimeout
+}
+
+func (d *Daemon) getHTTPIdleTimeout() time.Duration {
+	if d.httpIdleTimeout > 0 {
+		return d.httpIdleTimeout
+	}
+	return defaultHTTPIdleTimeout
+}
+
+func (d *Daemon) getHTTPMaxHeaderBytes() int {
+	if d.httpMaxHeaderBytes > 0 {
+		return d.httpMaxHeaderBytes
+	}
+	return defaultHTTPMaxHeaderBytes
+}
+
+func (d *Daemon) getSSEWriteTimeout() time.Duration {
+	if d.sseWriteTimeout > 0 {
+		return d.sseWriteTimeout
+	}
+	return defaultSSEWriteTimeout
+}
+
+func (d *Daemon) getSSEPageSize() int {
+	if d.ssePageSize > 0 {
+		return d.ssePageSize
+	}
+	return defaultSSEPageSize
+}
+
+func readHostFacts(ctx context.Context, procFS, devFS fs.FS) (hostFacts, error) {
+	type result struct {
+		facts hostFacts
+		err   error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		bootID, err := readBootID(procFS)
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		mem, err := readMemInfo(procFS)
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		hasGPU, renderMinor := readGPU(devFS)
+		ch <- result{
+			facts: hostFacts{
+				bootID:      bootID,
+				memTotalMiB: mem.totalMiB,
+				memAvailMiB: mem.availMiB,
+				hasGPU:      hasGPU,
+				renderMinor: renderMinor,
+			},
+		}
+	}()
+	select {
+	case res := <-ch:
+		return res.facts, res.err
+	case <-ctx.Done():
+		return hostFacts{}, ctx.Err()
+	}
 }
 
 // Start acquires the state lock, migrates the store, starts listening on both unix sockets,
@@ -105,65 +217,103 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return fmt.Errorf("daemon: mode %q is not implemented in step 3", d.cfg.Mode)
 	}
 
+	d.startMu.Lock()
+	if d.stopped {
+		d.startMu.Unlock()
+		return errors.New("daemon: already stopped")
+	}
+	if d.started {
+		d.startMu.Unlock()
+		return errors.New("daemon: already started")
+	}
+	d.started = true
+	d.startDone = make(chan struct{})
+	d.startMu.Unlock()
+	defer close(d.startDone)
+
+	startCtx, startCancel := context.WithCancel(ctx)
+	defer startCancel()
+	stopLink := context.AfterFunc(d.lifeCtx, startCancel)
+	defer stopLink()
+
+	if err := startCtx.Err(); err != nil {
+		return err
+	}
+
 	lockFile, err := acquireFlock(d.cfg.StateDir)
 	if err != nil {
 		return err
 	}
+	d.lockMu.Lock()
 	d.lockFile = lockFile
+	d.lockMu.Unlock()
 
 	cleanup := func() {
-		d.stopOnce.Do(func() { close(d.stopCh) })
-		if d.clientSrv != nil {
-			_ = d.clientSrv.Close()
+		d.stopOnce.Do(func() {
+			d.lifeCancel()
+			close(d.stopCh)
+		})
+		d.srvMu.Lock()
+		cSrv, aSrv := d.clientSrv, d.adminSrv
+		cLn, aLn := d.clientLn, d.adminLn
+		d.clientSrv, d.adminSrv = nil, nil
+		d.clientLn, d.adminLn = nil, nil
+		d.srvMu.Unlock()
+
+		if cSrv != nil {
+			_ = cSrv.Close()
 		}
-		if d.adminSrv != nil {
-			_ = d.adminSrv.Close()
+		if aSrv != nil {
+			_ = aSrv.Close()
 		}
-		if d.clientLn != nil {
-			_ = d.clientLn.Close()
+		if cLn != nil {
+			_ = cLn.Close()
 		}
-		if d.adminLn != nil {
-			_ = d.adminLn.Close()
+		if aLn != nil {
+			_ = aLn.Close()
 		}
 		d.wg.Wait()
-		releaseFlock(d.lockFile)
-		d.lockFile = nil
+		d.lockMu.Lock()
+		if d.lockFile != nil {
+			releaseFlock(d.lockFile)
+			d.lockFile = nil
+		}
+		d.lockMu.Unlock()
 	}
 
-	if err := d.opts.Store.MigrateUp(ctx); err != nil {
+	if err := d.opts.Store.MigrateUp(startCtx); err != nil {
+		d.setStartupFailure(err.Error())
 		cleanup()
 		return fmt.Errorf("daemon: migrate store: %w", err)
 	}
 
 	if err := d.startListeners(); err != nil {
+		d.setStartupFailure(err.Error())
 		cleanup()
 		return err
 	}
 
-	// Read host facts from ProcFS/DevFS outside any write transaction (ADR-0001 §8).
-	bootID, err := readBootID(d.opts.ProcFS)
+	// Read host facts from ProcFS/DevFS outside any write transaction, interruptibly (ADR-0001 §8, R4-4, R4-20).
+	facts, err := readHostFacts(startCtx, d.opts.ProcFS, d.opts.DevFS)
 	if err != nil {
+		d.setStartupFailure(err.Error())
 		cleanup()
 		return fmt.Errorf("daemon: %w", err)
 	}
-	mem, err := readMemInfo(d.opts.ProcFS)
-	if err != nil {
+	if err := startCtx.Err(); err != nil {
 		cleanup()
-		return fmt.Errorf("daemon: %w", err)
-	}
-	hasGPU, renderMinor := readGPU(d.opts.DevFS)
-
-	facts := hostFacts{
-		bootID:      bootID,
-		memTotalMiB: mem.totalMiB,
-		memAvailMiB: mem.availMiB,
-		hasGPU:      hasGPU,
-		renderMinor: renderMinor,
+		return err
 	}
 
-	if err := d.runPhaseA(ctx, facts); err != nil {
+	if err := d.runPhaseA(startCtx, facts); err != nil {
+		d.setStartupFailure(err.Error())
 		cleanup()
 		return fmt.Errorf("daemon: phase A: %w", err)
+	}
+
+	if err := startCtx.Err(); err != nil {
+		cleanup()
+		return err
 	}
 
 	d.phaseADone.Store(true)
@@ -175,26 +325,50 @@ func (d *Daemon) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop shuts down HTTP listeners, stops the writer loop without committing state, and releases the flock.
+// Stop cancels startup and writer lifecycles, waits for Start and all goroutines to finish,
+// shuts down HTTP listeners without committing state, and only then releases the flock (R4-4).
 func (d *Daemon) Stop(ctx context.Context) error {
-	d.stopOnce.Do(func() { close(d.stopCh) })
+	d.stopOnce.Do(func() {
+		d.lifeCancel()
+		close(d.stopCh)
+	})
+
+	d.startMu.Lock()
+	d.stopped = true
+	startDone := d.startDone
+	d.startMu.Unlock()
+
+	if startDone != nil {
+		<-startDone
+	}
+
+	d.srvMu.Lock()
+	cSrv, aSrv := d.clientSrv, d.adminSrv
+	d.clientSrv, d.adminSrv = nil, nil
+	d.clientLn, d.adminLn = nil, nil
+	d.srvMu.Unlock()
 
 	var errs []error
-	if d.clientSrv != nil {
-		if err := d.clientSrv.Shutdown(ctx); err != nil {
-			_ = d.clientSrv.Close()
+	if cSrv != nil {
+		if err := cSrv.Shutdown(ctx); err != nil {
+			_ = cSrv.Close()
 			errs = append(errs, err)
 		}
 	}
-	if d.adminSrv != nil {
-		if err := d.adminSrv.Shutdown(ctx); err != nil {
-			_ = d.adminSrv.Close()
+	if aSrv != nil {
+		if err := aSrv.Shutdown(ctx); err != nil {
+			_ = aSrv.Close()
 			errs = append(errs, err)
 		}
 	}
 	d.wg.Wait()
-	releaseFlock(d.lockFile)
-	d.lockFile = nil
+
+	d.lockMu.Lock()
+	if d.lockFile != nil {
+		releaseFlock(d.lockFile)
+		d.lockFile = nil
+	}
+	d.lockMu.Unlock()
 	return errors.Join(errs...)
 }
 
@@ -214,31 +388,43 @@ func (d *Daemon) startListeners() error {
 		}
 	}
 
-	var err error
-	if d.clientLn, err = net.Listen("unix", clientPath); err != nil {
+	cLn, err := net.Listen("unix", clientPath)
+	if err != nil {
 		return fmt.Errorf("daemon: listen %s: %w", clientPath, err)
 	}
 	if err := os.Chmod(clientPath, 0o600); err != nil {
+		_ = cLn.Close()
 		return fmt.Errorf("daemon: chmod %s: %w", clientPath, err)
 	}
-	if d.adminLn, err = net.Listen("unix", adminPath); err != nil {
+	aLn, err := net.Listen("unix", adminPath)
+	if err != nil {
+		_ = cLn.Close()
 		return fmt.Errorf("daemon: listen %s: %w", adminPath, err)
 	}
 	if err := os.Chmod(adminPath, 0o600); err != nil {
+		_ = cLn.Close()
+		_ = aLn.Close()
 		return fmt.Errorf("daemon: chmod %s: %w", adminPath, err)
 	}
 
-	d.clientSrv = d.newHTTPServer(false)
-	d.adminSrv = d.newHTTPServer(true)
+	cSrv := d.newHTTPServer(false)
+	aSrv := d.newHTTPServer(true)
+
+	d.srvMu.Lock()
+	d.clientLn = cLn
+	d.adminLn = aLn
+	d.clientSrv = cSrv
+	d.adminSrv = aSrv
+	d.srvMu.Unlock()
 
 	d.wg.Add(2)
 	go func() {
 		defer d.wg.Done()
-		_ = d.clientSrv.Serve(d.clientLn)
+		_ = cSrv.Serve(cLn)
 	}()
 	go func() {
 		defer d.wg.Done()
-		_ = d.adminSrv.Serve(d.adminLn)
+		_ = aSrv.Serve(aLn)
 	}()
 	return nil
 }
@@ -248,34 +434,40 @@ func (d *Daemon) clientEndpoint() contractv1.Endpoint {
 }
 
 func (d *Daemon) subscribe() <-chan struct{} {
-	d.mu.RLock()
+	d.notifyMu.RLock()
 	ch := d.notifyCh
-	d.mu.RUnlock()
+	d.notifyMu.RUnlock()
 	return ch
 }
 
 func (d *Daemon) broadcast() {
-	d.mu.Lock()
+	d.notifyMu.Lock()
 	close(d.notifyCh)
 	d.notifyCh = make(chan struct{})
-	d.mu.Unlock()
+	d.notifyMu.Unlock()
 }
 
 func (d *Daemon) setDBWritable(ok bool) {
-	d.mu.Lock()
+	d.healthMu.Lock()
 	d.dbWritable = ok
-	d.mu.Unlock()
+	d.healthMu.Unlock()
 }
 
 func (d *Daemon) setPanicFailure(reason string) {
-	d.mu.Lock()
+	d.healthMu.Lock()
 	d.panicReason = reason
-	d.mu.Unlock()
+	d.healthMu.Unlock()
+}
+
+func (d *Daemon) setStartupFailure(reason string) {
+	d.healthMu.Lock()
+	d.startupErr = reason
+	d.healthMu.Unlock()
 }
 
 func (d *Daemon) hasPanicFailure() bool {
-	d.mu.RLock()
+	d.healthMu.RLock()
 	has := d.panicReason != ""
-	d.mu.RUnlock()
+	d.healthMu.RUnlock()
 	return has
 }

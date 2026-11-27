@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"net"
-	"os"
 
 	"golang.org/x/sys/unix"
 )
@@ -12,7 +11,7 @@ import (
 func extractPeerCred(conn net.Conn) (peerCred, bool) {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
-		return peerCred{uid: os.Getuid(), pid: os.Getpid()}, false
+		return peerCred{}, false
 	}
 	raw, err := uc.SyscallConn()
 	if err != nil {
@@ -20,12 +19,14 @@ func extractPeerCred(conn net.Conn) (peerCred, bool) {
 	}
 	var cred peerCred
 	var okCred bool
-	_ = raw.Control(func(fd uintptr) {
+	if err := raw.Control(func(fd uintptr) {
 		ucred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		if err == nil {
+		if err == nil && ucred.Pid > 0 {
 			cred = peerCred{uid: int(ucred.Uid), pid: int(ucred.Pid)}
 			okCred = true
 		}
-	})
+	}); err != nil {
+		return peerCred{}, false
+	}
 	return cred, okCred
 }

@@ -501,13 +501,17 @@ func buildNonGPReasons(
 		}
 	}
 	if q.Need.GPU && (!s.HasGPU || state.gpuCount > 0) {
-		var blockers []holder
-		for _, h := range state.holders {
-			if h.need.GPU {
-				blockers = append(blockers, h)
+		ids := []string{}
+		var eta *int64
+		if s.HasGPU {
+			var blockers []holder
+			for _, h := range state.holders {
+				if h.need.GPU {
+					blockers = append(blockers, h)
+				}
 			}
+			ids, eta = holderIDsAndEta(blockers)
 		}
-		ids, eta := holderIDsAndEta(blockers)
 		r := enum.ResourceGPU
 		short := int64(1)
 		rs = append(rs, Reason{

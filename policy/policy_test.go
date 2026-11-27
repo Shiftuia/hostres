@@ -138,3 +138,52 @@ func TestGuardPreventsEmptyReasonPositiveFold(t *testing.T) {
 		}, 1_001)
 	})
 }
+
+func TestAbsentGPUWithSurvivingHolderReportsNoBlockersOrETA(t *testing.T) {
+	// R4-23: restart with HasGPU=false, a surviving charged GPU lease H with MaxHoldS,
+	// and a queued GPU waiter Q. Q must be fenced with gpu_held, blocked_by=[], eta_at=nil.
+	s := policy.Snapshot{
+		Mode:                    contractv1.ModeSlots,
+		CPUCapacity:             12,
+		MemBudgetMiB:            40_960,
+		MemAvailableMiB:         40_960,
+		MemLiveFloorMiB:         2_048,
+		HasGPU:                  false,
+		InteractiveMaxPerTenant: 1,
+		Charged: []policy.Charged{
+			{
+				ID:        "H",
+				Seq:       1,
+				Need:      policy.Need{Class: contractv1.ClassWork, Tenant: contractv1.TenantFaro, GPU: true},
+				GrantedMs: 1_000,
+				MaxHoldS:  intPtr(600),
+			},
+		},
+		Queued: []policy.Queued{
+			{
+				ID:     "Q",
+				Seq:    2,
+				Need:   policy.Need{Class: contractv1.ClassWork, Tenant: contractv1.TenantFaro, GPU: true},
+				MarkMs: 5_000,
+			},
+		},
+	}
+
+	d := policy.Pass(s, 5_000)
+	if len(d.Granted) != 0 || d.Prepare != "" {
+		t.Fatalf("GPU waiter granted/prepared with HasGPU=false: %+v", d)
+	}
+	if len(d.Waits) != 1 || d.Waits[0].LeaseID != "Q" || len(d.Waits[0].Reasons) == 0 {
+		t.Fatalf("unexpected waits: %+v", d.Waits)
+	}
+	r := d.Waits[0].Reasons[0]
+	if r.Reason != contractv1.WaitReasonGPUHeld {
+		t.Fatalf("reason = %q, want gpu_held", r.Reason)
+	}
+	if len(r.BlockedBy) != 0 {
+		t.Fatalf("BlockedBy = %v, want [] when GPU is absent", r.BlockedBy)
+	}
+	if r.EtaMs != nil {
+		t.Fatalf("EtaMs = %d, want nil when GPU is absent", *r.EtaMs)
+	}
+}
