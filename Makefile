@@ -26,9 +26,9 @@ SCHEMA_ROOT_TYPES := \
 .PHONY: contracts queries check
 
 contracts:
-	@mkdir -p contractv1 contractv1/enum
+	@mkdir -p contractv1 contractv1/enum contractv1/types
 	go tool go-jsonschema \
-		-p contractv1 \
+		-p types \
 		--tags json \
 		--disable-omitempty \
 		--only-models \
@@ -40,7 +40,7 @@ contracts:
 		--capitalization TTL \
 		--capitalization MiB \
 		$(SCHEMA_ROOT_TYPES) \
-		-o contractv1/types_gen.go \
+		-o contractv1/types/types_gen.go \
 		$(CONTRACT_SCHEMAS)
 	go run ./internal/contractgen
 
