@@ -8,6 +8,14 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-091 Spec-and-tests review gate before implementation; negative-input checklist for test briefs
+- Date: 2026-11-27 · Decided by: Dima + orchestrator
+- Decision: after the test author's run and before the implementation run, a model of a different family from the test author (Codex with a review bundle; Neon when Codex is rate-limited) reviews only the spec, ADR excerpts and acceptance tests for behaviour that is unpinned or pinned wrong and for spec ambiguities; ambiguities are decided before code. Every acceptance brief carries a checklist: a deliberately inconsistent variant for every input builder, a null case for every nullable field, boundary values taken from the schema, an oracle that derives the expected result from before-state and input, and a no-aliasing check after the call.
+- Why: about half of the majors in faro review 0007 and several in hostres 0010/0011 were tests pinning wrong behaviour or never feeding inconsistent inputs, which cost a full test-amend plus fix round each. Rejected: changing the test author (the implementer's family must stay different, and Codex is the scarcest quota).
+- Source: chat with Dima, 2026-11-27; faro review 0007, hostres reviews 0010, 0011
+- Status: active from the next step (hostres step 5, faro step 4)
+
+
 ### D-090 Native Go fuzzing runs nightly, not in make check (deferred)
 - Date: 2026-11-27 · Decided by: Dima
 - Decision: add Go native fuzz targets (`go test -fuzz`) for decoders, config and pure-core transitions, run as a separate nightly job at idle CPU weight; inputs it finds are committed to `testdata/fuzz/` and then run as ordinary regression cases in `make check`. Not implemented now.
