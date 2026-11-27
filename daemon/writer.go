@@ -100,8 +100,10 @@ type writerState struct {
 	phaseALeasesEnded           int
 	preparing                   *policy.Preparation
 	prepCleanup                 *prepCleanupHold
+	orphanCharges               map[string]orphanCharge
 	prepWaitCh                  chan writerResp
 	prepLaunchedID              string
+	pendingPassRetry            bool
 	leaseRetryAt                map[string]int64
 	leaseMemBaseline            map[string]sliceMemEvents
 	sliceRemovalGen             map[string]uint64
@@ -128,6 +130,7 @@ func newWriterState() writerState {
 		grantedAlerts:          make(map[string]grantedAlertInfo),
 		drainingAlerts:         make(map[string]drainingAlertInfo),
 		metricsAlerts:          make(map[contractv1.Kind]int),
+		orphanCharges:          make(map[string]orphanCharge),
 		leaseRetryAt:           make(map[string]int64),
 		leaseMemBaseline:       make(map[string]sliceMemEvents),
 		sliceRemovalGen:        make(map[string]uint64),
@@ -159,6 +162,10 @@ func (ws writerState) clone() writerState {
 	if ws.prepCleanup != nil {
 		pc := *ws.prepCleanup
 		cp.prepCleanup = &pc
+	}
+	cp.orphanCharges = make(map[string]orphanCharge, len(ws.orphanCharges))
+	for k, v := range ws.orphanCharges {
+		cp.orphanCharges[k] = v
 	}
 	cp.sessionDeadlines = make(map[string]int64, len(ws.sessionDeadlines))
 	for k, v := range ws.sessionDeadlines {
@@ -361,6 +368,10 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 		pc := *ws.prepCleanup
 		prepCleanup = &pc
 	}
+	orphanCharges := make(map[string]orphanCharge, len(ws.orphanCharges))
+	for k, v := range ws.orphanCharges {
+		orphanCharges[k] = v
+	}
 	retryAt := make(map[string]int64, len(ws.leaseRetryAt))
 	for k, v := range ws.leaseRetryAt {
 		retryAt[k] = v
@@ -396,6 +407,7 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 		recovering:            ws.recovering,
 		preparing:             prep,
 		prepCleanup:           prepCleanup,
+		orphanCharges:         orphanCharges,
 		retryAt:               retryAt,
 		modePrereqsOK:         ws.modePrereqsOK,
 		classSlicesPresent:    ws.classSlicesPresent,
@@ -407,6 +419,7 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 		sessionDeadlines:      sessDeadlines,
 		pendingDrainRetry:     drainRetry,
 		hasCachedReceipt:      cachedReceipt,
+		hasPendingRetries:     d.hasPendingRetriesFor(ws),
 		nextGPUScanBootMs:     ws.nextGPUScanBootMs,
 		cpuCapacity:           cpuCap,
 		paused:                paused,
@@ -441,6 +454,8 @@ const (
 	cmdFinishPhaseB
 	cmdFinishPrep
 	cmdFinishPrepCleanup
+	cmdPrepCleanupAlert
+	cmdGPUScanResult
 	cmdApplyLiveReconcile
 	cmdApplyPeriodicReinspect
 	cmdSliceRemoved
@@ -479,6 +494,7 @@ type writerReq struct {
 	phaseBResult      phaseBResult
 	prepFinish        prepFinishData
 	prepCleanupDone   prepCleanupDonePayload
+	prepCleanupAlert  prepCleanupAlertPayload
 	reconcileResult   liveReconcileResult
 	periodicResult    periodicReinspectResult
 	sliceRemovedEv    sliceRemovedPayload
@@ -1027,9 +1043,8 @@ func (d *Daemon) buildTimerHostReadRequest(nowBootMs int64) hostReadRequest {
 	if d.cfg.Mode != contractv1.ModeCgroup {
 		return req
 	}
-	if d.ws.hasGPU && d.ws.nextGPUScanBootMs > 0 && nowBootMs >= d.ws.nextGPUScanBootMs {
-		req.gpuScan = true
-	}
+	// R7-8: GPU scan runs on its own dedicated gpuScanWorkerLoop so a slow /proc walk
+	// never delays timer-driven session expiry, wait timeouts, or drain retries.
 	snap := d.snap.Load()
 	if snap == nil {
 		return req
@@ -1067,6 +1082,7 @@ func (d *Daemon) writerLoop() {
 	var retryBackoffMs int64
 	var retryAtBootMs int64
 	var timerHostInFlight bool
+	var gpuScanInFlight bool
 
 	setRetry := func(backoffMs, atMs int64) {
 		retryBackoffMs = backoffMs
@@ -1104,7 +1120,7 @@ func (d *Daemon) writerLoop() {
 			// R4-5: failed timer commit retries on bounded injected-clock backoff; never disarm the timer.
 			targetMs = retryAtBootMs
 		} else {
-			nextMs, ok := d.nextTimerDeadlineMsFor(&d.ws)
+			nextMs, ok := d.nextTimerDeadlineMsForLoop(&d.ws, gpuScanInFlight)
 			if !ok {
 				return
 			}
@@ -1141,19 +1157,41 @@ func (d *Daemon) writerLoop() {
 		case <-timerCh:
 			timer = nil
 			timerCh = nil
-			// R6-14: Writer never reads ProcFS/CgroupFS; hand timer host reads to timerHostWorkerLoop.
+			// R6-14, R7-8: Writer never reads ProcFS/CgroupFS; dispatch GPU scans independently
+			// of non-GPU timer host reads so a slow /proc walk cannot delay expiries/timeouts.
 			nowBootMs := d.opts.Clock.Boot().Milliseconds()
-			hreq := d.buildTimerHostReadRequest(nowBootMs)
-			select {
-			case d.timerHostWorkCh <- hreq:
-				timerHostInFlight = true
-			default:
-				// A timer host read is already queued; it will deliver cmdTimerDueWork and rearm.
-				timerHostInFlight = true
+			nowWallMs := d.opts.Clock.Wall().UnixMilli()
+			if d.cfg.Mode == contractv1.ModeCgroup && d.ws.hasGPU && !gpuScanInFlight &&
+				d.ws.nextGPUScanBootMs > 0 && nowBootMs >= d.ws.nextGPUScanBootMs {
+				select {
+				case d.gpuScanWorkCh <- struct{}{}:
+					gpuScanInFlight = true
+				default:
+					gpuScanInFlight = true
+				}
+			}
+			periodicDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering && d.ws.hasChargedLeases &&
+				nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs
+			reconcileDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering &&
+				nowBootMs-d.ws.lastReconcileBootMs >= liveReconcileIntervalMs
+			if retryAtBootMs > 0 || periodicDue || reconcileDue || d.hasNonGPUDueWork(nowBootMs, nowWallMs) {
+				hreq := d.buildTimerHostReadRequest(nowBootMs)
+				select {
+				case d.timerHostWorkCh <- hreq:
+					timerHostInFlight = true
+				default:
+					// A timer host read is already queued; it will deliver cmdTimerDueWork and rearm.
+					timerHostInFlight = true
+				}
+			} else {
+				rearm()
 			}
 		case req := <-d.cmdCh:
 			if req.kind == cmdTimerDueWork {
 				timerHostInFlight = false
+			}
+			if req.kind == cmdGPUScanResult {
+				gpuScanInFlight = false
 			}
 			if req.mem.totalMiB > 0 {
 				d.ws.lastValidMem = req.mem
@@ -1172,19 +1210,24 @@ func (d *Daemon) writerLoop() {
 				continue
 			}
 			isInternalErr := res.apiErr != nil && res.apiErr.code == contractv1.ErrorCodeInternal
+			if !isInternalErr && req.kind == cmdFinishPrep {
+				if pcr, ok := res.body.(prepCommitReply); ok && pcr.outcome == prepOutcomeCommitFailed {
+					isInternalErr = true
+				}
+			}
 			ctxCanceled := req.ctx != nil && req.ctx.Err() != nil
 			switch req.kind {
-			case cmdSyncDueWork, cmdTimerDueWork, cmdCgroupEventsResult, cmdMemoryEventsResult,
-				cmdSliceRemoved, cmdWatcherRescan, cmdApplyPeriodicReinspect:
+			case cmdSyncDueWork, cmdTimerDueWork, cmdGPUScanResult, cmdCgroupEventsResult, cmdMemoryEventsResult,
+				cmdSliceRemoved, cmdWatcherRescan, cmdApplyPeriodicReinspect, cmdFinishPrep, cmdFinishPrepCleanup, cmdPrepCleanupAlert:
 				if isInternalErr {
 					if !ctxCanceled {
 						bumpBackoff()
 					}
-				} else if len(d.ws.pendingDrainRetry) == 0 && len(d.ws.pendingThrottleRetry) == 0 && len(d.pendingDBInvalidations()) == 0 {
+				} else if !d.hasPendingRetriesFor(&d.ws) {
 					setRetry(0, 0)
 				}
 			default:
-				if !isInternalErr && len(d.ws.pendingDrainRetry) == 0 && len(d.ws.pendingThrottleRetry) == 0 && len(d.pendingDBInvalidations()) == 0 {
+				if !isInternalErr && !d.hasPendingRetriesFor(&d.ws) {
 					setRetry(0, 0)
 				}
 			}
@@ -1194,7 +1237,18 @@ func (d *Daemon) writerLoop() {
 	}
 }
 
+func (d *Daemon) hasPendingRetriesFor(ws *writerState) bool {
+	return ws.pendingPassRetry || len(ws.pendingDrainRetry) > 0 || len(ws.pendingThrottleRetry) > 0 || len(d.pendingDBInvalidations()) > 0
+}
+
 func (d *Daemon) nextTimerDeadlineMsFor(ws *writerState) (int64, bool) {
+	return d.nextTimerDeadlineMsForLoop(ws, false)
+}
+
+func (d *Daemon) nextTimerDeadlineMsForLoop(ws *writerState, skipGPUScan bool) (int64, bool) {
+	if d.hasPendingRetriesFor(ws) {
+		return 1, true
+	}
 	var minMs int64
 	setMin := func(v int64) {
 		if v <= 0 {
@@ -1211,6 +1265,9 @@ func (d *Daemon) nextTimerDeadlineMsFor(ws *writerState) (int64, bool) {
 	setMin(ws.gpuLockDelayUntilBoot)
 	for _, rt := range ws.leaseRetryAt {
 		setMin(rt)
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && ws.preparing != nil {
+		setMin(ws.preparing.StartedMs + prepBoundMs + prepWatchdogGraceMs)
 	}
 
 	waitAlertMs := int64(d.cfg.WaitAlertS) * 1000
@@ -1229,7 +1286,7 @@ func (d *Daemon) nextTimerDeadlineMsFor(ws *writerState) (int64, bool) {
 		setMin(da.alertOriginBootMs + drainAlertMs)
 	}
 	if d.cfg.Mode == contractv1.ModeCgroup {
-		if ws.hasGPU && ws.nextGPUScanBootMs > 0 {
+		if !skipGPUScan && ws.hasGPU && ws.nextGPUScanBootMs > 0 {
 			setMin(ws.nextGPUScanBootMs)
 		}
 		if !ws.recovering && ws.hasChargedLeases {
@@ -1246,7 +1303,11 @@ func (d *Daemon) nextTimerDeadlineMsFor(ws *writerState) (int64, bool) {
 }
 
 func (d *Daemon) hasDueWork(nowBootMs, nowWallMs int64) bool {
-	if len(d.ws.pendingDrainRetry) > 0 || len(d.ws.pendingThrottleRetry) > 0 || len(d.pendingDBInvalidations()) > 0 {
+	if d.hasPendingRetriesFor(&d.ws) {
+		return true
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && d.ws.preparing != nil &&
+		nowBootMs >= d.ws.preparing.StartedMs+prepBoundMs+prepWatchdogGraceMs {
 		return true
 	}
 	expectedWall := d.ws.clockAnchorWallMs + (nowBootMs - d.ws.clockAnchorBootMs)
@@ -1721,7 +1782,19 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 			}
 		}
 
-		// 4. Scheduled pass (timeouts, lock delay, or prep retry backoff).
+		// 4. Scheduled pass (timeouts, lock delay, prep retry backoff, pending pass retry, or prep watchdog).
+		if next.pendingPassRetry {
+			next.pendingPassRetry = false
+			needPass = true
+		}
+		if d.cfg.Mode == contractv1.ModeCgroup && next.preparing != nil &&
+			nowBootMs >= next.preparing.StartedMs+prepBoundMs+prepWatchdogGraceMs {
+			// R7-1 watchdog: clear any preparing slot stuck well past its 10 s bound.
+			next.preparing = nil
+			next.prepWaitCh = nil
+			next.prepLaunchedID = ""
+			needPass = true
+		}
 		if next.lastPassNextMs > 0 && nowBootMs >= next.lastPassNextMs {
 			needPass = true
 		}
@@ -1813,6 +1886,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 	}
 	d.ws = next
 	d.snap.Store(committedSnap)
+	d.pruneTerminalInMem(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
 	for _, cr := range toStop {
@@ -1829,7 +1903,11 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 }
 
 func (d *Daemon) hasNonPeriodicDueWork(nowBootMs, nowWallMs int64) bool {
-	if len(d.ws.pendingDrainRetry) > 0 || len(d.ws.pendingThrottleRetry) > 0 || len(d.pendingDBInvalidations()) > 0 {
+	if d.hasPendingRetriesFor(&d.ws) {
+		return true
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && d.ws.preparing != nil &&
+		nowBootMs >= d.ws.preparing.StartedMs+prepBoundMs+prepWatchdogGraceMs {
 		return true
 	}
 	expectedWall := d.ws.clockAnchorWallMs + (nowBootMs - d.ws.clockAnchorBootMs)
@@ -1892,7 +1970,7 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		}
 	}()
 
-	// Event-worker notifications apply directly without blocking on unrelated due work.
+	// Event-worker and async host-worker notifications apply directly without blocking on unrelated due work.
 	switch req.kind {
 	case cmdSliceRemoved:
 		return d.handleSliceRemovedCmd(req)
@@ -1902,18 +1980,52 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handleCgroupEventsCmd(req)
 	case cmdMemoryEventsResult:
 		return d.handleMemoryEventsCmd(req)
+	case cmdPrepCleanupAlert:
+		return d.handlePrepCleanupAlert(req)
+	case cmdGPUScanResult:
+		return d.handleGPUScanResult(req)
 	default:
 	}
 
 	// R6-12: Worker callbacks (Phase B, prep finish, live reconcile, periodic reinspect)
 	// run due work first, same as external commands. When nothing is due (e.g. S-4),
 	// runDueWorkIfNeeded performs zero SQLite writes.
-	allowGPU := req.kind == cmdSyncDueWork || req.kind == cmdTimerDueWork
-	needRead, err := d.runDueWorkIfNeeded(req.ctx, req.mem, req.dueReads, allowGPU)
+	// R7-1: Respect the due-work retry backoff on internal worker callbacks so a failing DB
+	// does not trigger redundant due-work commits on every worker notification.
+	skipDueForBackoff := false
+	if !isExternalHTTPCmd(req.kind) && req.kind != cmdSyncDueWork && req.kind != cmdTimerDueWork {
+		if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && d.opts.Clock.Boot().Milliseconds() < retryAt {
+			skipDueForBackoff = true
+		}
+	}
+	allowGPU := req.kind == cmdSyncDueWork
+	var needRead *hostReadRequest
+	var err error
+	if !skipDueForBackoff {
+		needRead, err = d.runDueWorkIfNeeded(req.ctx, req.mem, req.dueReads, allowGPU)
+	}
 	if needRead != nil {
 		return writerResp{needRead: needRead}
 	}
 	if err != nil {
+		// R7-1 (4e principle): A failed due-work commit must NEVER strand ws.preparing or ws.prepCleanup.
+		switch req.kind {
+		case cmdFinishPrep:
+			nowBootMs := d.opts.Clock.Boot().Milliseconds()
+			d.rollbackPrepOnErr(req.prepFinish, nowBootMs)
+			return writerResp{status: http.StatusOK, body: prepCommitReply{
+				outcome:         prepOutcomeCommitFailed,
+				needCleanupHold: !req.prepFinish.sliceOK && req.prepFinish.needCleanupHold,
+				resp: writerResp{apiErr: &apiError{
+					status:  http.StatusInternalServerError,
+					code:    contractv1.ErrorCodeInternal,
+					message: "internal database error",
+				}},
+			}}
+		case cmdFinishPrepCleanup:
+			d.rollbackPrepCleanupOnErr(req.prepCleanupDone)
+		default:
+		}
 		return writerResp{apiErr: &apiError{
 			status:  http.StatusInternalServerError,
 			code:    contractv1.ErrorCodeInternal,
@@ -2274,6 +2386,7 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 
 	d.ws = next
 	d.snap.Store(committedSnap)
+	d.pruneTerminalInMem(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
 	for _, cr := range toStop {
@@ -2786,6 +2899,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 
 	d.ws = next
 	d.snap.Store(committedSnap)
+	d.pruneTerminalInMem(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
 	if stopAfterCommit {
@@ -3132,10 +3246,28 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 
 	d.ws = next
 	d.snap.Store(committedSnap)
+	d.pruneTerminalInMem(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
 	d.launchPrepIfPending()
 	return writerResp{status: http.StatusOK, body: view}
+}
+
+// pruneLeaseWriterState removes all per-lease tracking entries from ws at terminal commit (R7-9).
+func pruneLeaseWriterState(ws *writerState, leaseID string) {
+	delete(ws.leaseGrantedBoot, leaseID)
+	delete(ws.leasePublished, leaseID)
+	delete(ws.queuedAlerts, leaseID)
+	delete(ws.grantedAlerts, leaseID)
+	delete(ws.drainingAlerts, leaseID)
+	delete(ws.leaseRetryAt, leaseID)
+	delete(ws.leaseMemBaseline, leaseID)
+	delete(ws.sliceRemovalGen, leaseID)
+	delete(ws.pendingDrainRetry, leaseID)
+	delete(ws.pendingTerminalReceipt, leaseID)
+	delete(ws.leaseCgroupID, leaseID)
+	delete(ws.leaseCountersLost, leaseID)
+	delete(ws.pendingThrottleRetry, leaseID)
 }
 
 func (d *Daemon) endQueuedLeaseTx(
@@ -3187,8 +3319,7 @@ func (d *Daemon) endQueuedLeaseTx(
 		string(toState), string(endReason), outcomeNull, nowWallMs, l.ID); err != nil {
 		return err
 	}
-	delete(ws.leasePublished, l.ID)
-	delete(ws.leaseRetryAt, l.ID)
+	pruneLeaseWriterState(ws, l.ID)
 
 	waited := int(sumWaitMap(waits))
 	wm := buildWaitMsByReason(waits)
@@ -3247,8 +3378,7 @@ func (d *Daemon) endGrantedLeaseTx(
 	}); err != nil {
 		return err
 	}
-	delete(ws.leaseGrantedBoot, l.ID)
-	delete(ws.grantedAlerts, l.ID)
+	pruneLeaseWriterState(ws, l.ID)
 
 	waits, err := loadLeaseWaits(ctx, tx, l.ID)
 	if err != nil {
@@ -3389,8 +3519,7 @@ func (d *Daemon) runPassTxWithFailed(
 				return err
 			}
 		}
-		delete(ws.leasePublished, exit.LeaseID)
-		delete(ws.leaseRetryAt, exit.LeaseID)
+		pruneLeaseWriterState(ws, exit.LeaseID)
 
 		waited := int(sumWaitMap(waits))
 		wm := buildWaitMsByReason(waits)

@@ -24,7 +24,9 @@ const (
 	systemdUnsetUint64          = uint64(math.MaxUint64)
 	prepBoundMs                 = int64(10_000)
 	prepInspectReserveMs        = int64(2_000)
+	prepWatchdogGraceMs         = int64(20_000)
 	prepRetryDelayMs            = int64(5_000)
+	prepCleanupAlertAfterFails  = 3
 	phaseBRetryDelayMs          = int64(5_000)
 	gpuScanIntervalMs           = int64(30_000)
 	periodicReinspectIntervalMs = int64(10_000)

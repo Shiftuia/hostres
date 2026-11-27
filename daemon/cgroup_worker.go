@@ -90,21 +90,23 @@ type prepTask struct {
 }
 
 type prepFinishData struct {
-	leaseID         string
-	seq             int64
-	need            policy.Need
-	sliceName       string
-	sliceOK         bool
-	needCleanupHold bool
-	failOp          contractv1.EnforcementPayloadOperation
-	failErr         string
-	initialMemEv    sliceMemEvents
-	hasInitialMemEv bool
-	wantProps       expectedSliceProps
-	verifiedGen     uint64
-	verifiedRGen    uint64
-	cgID            cgroupIdentity
-	orphanPopulated string
+	leaseID          string
+	seq              int64
+	need             policy.Need
+	sliceName        string
+	startedBootMs    int64
+	sliceOK          bool
+	needCleanupHold  bool
+	failOp           contractv1.EnforcementPayloadOperation
+	failErr          string
+	initialMemEv     sliceMemEvents
+	hasInitialMemEv  bool
+	wantProps        expectedSliceProps
+	verifiedGen      uint64
+	verifiedRGen     uint64
+	cgID             cgroupIdentity
+	orphanPopulated  string
+	orphanUnreadable bool
 }
 
 type phaseBResult struct {
@@ -114,8 +116,9 @@ type phaseBResult struct {
 	countersLostIDs []string
 	missingDrainIDs []string
 	emptyDrainUsage map[string]sliceUsage
-	memBaselines    map[string]sliceMemEvents
+	memSamples      map[string]memoryEventsPayload
 	orphanPopulated []string
+	orphanNeeds     map[string]orphanCharge
 	modePrereqsOK   bool
 	rescanGen       uint64
 	slicesKept      int
@@ -131,7 +134,7 @@ type liveReconcileResult struct {
 	invalidatedIDs  []string
 	missingDrainIDs []string
 	emptyDrainUsage map[string]sliceUsage
-	memBaselines    map[string]sliceMemEvents
+	memSamples      map[string]memoryEventsPayload
 	orphanPopulated []string
 	modePrereqsOK   bool
 	rescanGen       uint64
@@ -308,6 +311,29 @@ func (d *Daemon) timerHostWorkerLoop() {
 			wreq := writerReq{kind: cmdTimerDueWork}
 			d.executeHostReadRequest(hreq, &wreq)
 			_ = d.sendWriter(d.lifeCtx, wreq)
+		}
+	}
+}
+
+// gpuScanWorkerLoop runs periodic /proc GPU scans on a dedicated goroutine so a slow /proc walk
+// never delays timer-driven session expiry, wait timeouts, or drain retries (R7-8).
+func (d *Daemon) gpuScanWorkerLoop() {
+	for {
+		select {
+		case <-d.stopCh:
+			return
+		case <-d.gpuScanWorkCh:
+			gen := d.gpuScanGenSeq.Add(1)
+			samples, err := scanGPUHolders(d.opts.ProcFS)
+			_ = d.sendWriter(d.lifeCtx, writerReq{
+				kind: cmdGPUScanResult,
+				dueReads: dueHostReads{
+					hasGPU:     true,
+					gpuScanGen: gen,
+					gpuSamples: samples,
+					gpuScanErr: err,
+				},
+			})
 		}
 	}
 }
@@ -697,24 +723,34 @@ const (
 	stopOutcomeFailed stopSliceOutcome = iota
 	stopOutcomeStopped
 	stopOutcomeAlreadyAbsent
+	stopOutcomePopulated
+	stopOutcomeUnreadable
 )
 
 // stopSliceIfEmpty stops an unleased, confirmed-empty slice using mode "fail" (R6-5, R6-21).
 // Returns true ONLY when the slice is confirmed stopped (job "done" or verified absent).
 // Watches are disarmed ONLY after the slice is confirmed stopped.
 func (d *Daemon) stopSliceIfEmpty(ctx context.Context, req cleanupReq) bool {
-	return d.stopSliceIfEmptyOutcome(ctx, req) == stopOutcomeStopped
+	out, _ := d.stopSliceIfEmptyOutcome(ctx, req)
+	return out == stopOutcomeStopped
 }
 
-func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) stopSliceOutcome {
+func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (stopSliceOutcome, string) {
 	if !d.tryBeginSliceStop(req.sliceName, req.gen, req.checkGen) {
-		return stopOutcomeFailed
+		return stopOutcomeFailed, "slice stop blocked by active slice operation"
 	}
 	defer d.endSliceStop(req.sliceName)
 
 	pop, err := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
-	if err != nil || pop == popPopulated || pop == popUnknown {
-		return stopOutcomeFailed
+	if pop == popPopulated {
+		return stopOutcomePopulated, "slice is populated"
+	}
+	if err != nil || pop == popUnknown {
+		errStr := "cgroup.events unreadable"
+		if err != nil {
+			errStr = err.Error()
+		}
+		return stopOutcomeUnreadable, errStr
 	}
 
 	stopCtx, _, release := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
@@ -723,11 +759,11 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) st
 	if pop == popAbsent {
 		absent, cerr := d.confirmSliceAbsent(stopCtx, req.sliceName)
 		if cerr != nil {
-			return stopOutcomeFailed
+			return stopOutcomeFailed, cerr.Error()
 		}
 		if absent {
 			d.disarmSliceWatches(req.sliceName)
-			return stopOutcomeAlreadyAbsent
+			return stopOutcomeAlreadyAbsent, ""
 		}
 	}
 
@@ -737,24 +773,44 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) st
 		if errors.Is(perr, ErrManagerDisconnected) {
 			d.triggerFatal(perr)
 		}
-		return stopOutcomeFailed
+		return stopOutcomeFailed, perr.Error()
 	}
 	if !sliceLoadedAndActive(props) {
-		popNow, _ := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
+		popNow, perrNow := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
 		if popNow == popAbsent {
 			d.disarmSliceWatches(req.sliceName)
-			return stopOutcomeAlreadyAbsent
+			return stopOutcomeAlreadyAbsent, ""
 		}
-		return stopOutcomeFailed
+		if popNow == popPopulated {
+			return stopOutcomePopulated, "slice is populated"
+		}
+		if perrNow != nil || popNow == popUnknown {
+			errStr := "cgroup.events unreadable"
+			if perrNow != nil {
+				errStr = perrNow.Error()
+			}
+			return stopOutcomeUnreadable, errStr
+		}
+		return stopOutcomeFailed, "slice inactive with lingering cgroup"
 	}
 	if hasNonEmptyConsistsOf(props) {
-		return stopOutcomeFailed
+		return stopOutcomePopulated, "slice has active child units"
 	}
 
 	// Re-check cgroup population immediately before StopUnit.
 	pop2, err2 := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
-	if err2 != nil || pop2 != popEmpty {
-		return stopOutcomeFailed
+	if pop2 == popPopulated {
+		return stopOutcomePopulated, "slice is populated"
+	}
+	if err2 != nil || pop2 == popUnknown {
+		errStr := "cgroup.events unreadable"
+		if err2 != nil {
+			errStr = err2.Error()
+		}
+		return stopOutcomeUnreadable, errStr
+	}
+	if pop2 != popEmpty {
+		return stopOutcomeFailed, "slice disappeared before StopUnit"
 	}
 
 	ch := make(chan string, 1)
@@ -762,15 +818,15 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) st
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return stopOutcomeFailed
+		return stopOutcomeFailed, err.Error()
 	}
 	select {
 	case jobRes := <-ch:
 		if jobRes != "done" {
-			return stopOutcomeFailed
+			return stopOutcomeFailed, "stop job " + jobRes
 		}
 		d.disarmSliceWatches(req.sliceName)
-		return stopOutcomeStopped
+		return stopOutcomeStopped, ""
 	case <-stopCtx.Done():
 		// Verify whether the slice actually disappeared before counting it stopped (R6-21).
 		checkCtx, _, relCheck := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
@@ -780,45 +836,108 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) st
 			if errors.Is(cerr, ErrManagerDisconnected) {
 				d.triggerFatal(cerr)
 			}
-			return stopOutcomeFailed
+			return stopOutcomeFailed, cerr.Error()
 		}
-		popAfter, _ := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
+		popAfter, perrAfter := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
 		if !sliceLoadedAndActive(p) && popAfter == popAbsent {
 			d.disarmSliceWatches(req.sliceName)
-			return stopOutcomeStopped
+			return stopOutcomeStopped, ""
 		}
-		return stopOutcomeFailed
+		if popAfter == popPopulated {
+			return stopOutcomePopulated, "slice is populated"
+		}
+		if perrAfter != nil || popAfter == popUnknown {
+			errStr := "cgroup.events unreadable"
+			if perrAfter != nil {
+				errStr = perrAfter.Error()
+			}
+			return stopOutcomeUnreadable, errStr
+		}
+		return stopOutcomeFailed, "stop job timed out"
 	}
 }
 
 func (d *Daemon) handleStopSliceReq(req cleanupReq) {
-	out := d.stopSliceIfEmptyOutcome(d.lifeCtx, req)
+	attemptStart := d.opts.Clock.Boot()
+	out, errStr := d.stopSliceIfEmptyOutcome(d.lifeCtx, req)
 	if !req.prepCleanup {
 		return
 	}
-	if out == stopOutcomeStopped || out == stopOutcomeAlreadyAbsent {
+	readMem := func() memSnapshot {
 		mem, err := readMemInfo(d.opts.ProcFS)
 		if err != nil {
-			mem = memSnapshot{}
+			return memSnapshot{}
 		}
+		return mem
+	}
+	switch out {
+	case stopOutcomeStopped, stopOutcomeAlreadyAbsent:
 		_ = d.sendWriter(d.lifeCtx, writerReq{
 			kind: cmdFinishPrepCleanup,
-			mem:  mem,
+			mem:  readMem(),
 			prepCleanupDone: prepCleanupDonePayload{
 				sliceName: req.sliceName,
 				gen:       req.gen,
+				outcome:   prepCleanupStopped,
 			},
 		})
 		return
+	case stopOutcomePopulated:
+		// R7-2 (pinned rule 19): release hold, report orphan_slice, keep capacity charged through orphan path, never stop.
+		_ = d.sendWriter(d.lifeCtx, writerReq{
+			kind: cmdFinishPrepCleanup,
+			mem:  readMem(),
+			prepCleanupDone: prepCleanupDonePayload{
+				sliceName: req.sliceName,
+				gen:       req.gen,
+				outcome:   prepCleanupOrphanPopulated,
+				errStr:    errStr,
+			},
+		})
+		return
+	case stopOutcomeUnreadable:
+		// R7-2 (pinned rule 19): release hold, report orphan_slice + enforcement_error alert, keep capacity charged, never stop.
+		_ = d.sendWriter(d.lifeCtx, writerReq{
+			kind: cmdFinishPrepCleanup,
+			mem:  readMem(),
+			prepCleanupDone: prepCleanupDonePayload{
+				sliceName: req.sliceName,
+				gen:       req.gen,
+				outcome:   prepCleanupOrphanUnreadable,
+				errStr:    errStr,
+			},
+		})
+		return
+	case stopOutcomeFailed:
 	}
 	// Cleanup StopUnit failed (e.g. transient D-Bus error): keep capacity charged and retry after 5 s boot clock.
+	// Raise an enforcement_error {stop_unit} alert once repeated failures occur (R7-2, pinned rule 19).
 	if d.lifeCtx.Err() != nil {
 		return
 	}
+	req.attempts++
+	if !req.alertSent && req.attempts >= prepCleanupAlertAfterFails {
+		resp := d.sendWriter(d.lifeCtx, writerReq{
+			kind: cmdPrepCleanupAlert,
+			prepCleanupAlert: prepCleanupAlertPayload{
+				sliceName: req.sliceName,
+				gen:       req.gen,
+				errStr:    errStr,
+			},
+		})
+		if resp.apiErr == nil {
+			req.alertSent = true
+		}
+	}
+	retryTarget := attemptStart + time.Duration(prepRetryDelayMs)*time.Millisecond
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		if !d.waitBootDuration(d.lifeCtx, prepRetryDelayMs) {
+		t := d.opts.Clock.TimerAt(retryTarget)
+		defer t.Stop()
+		select {
+		case <-t.C():
+		case <-d.lifeCtx.Done():
 			return
 		}
 		select {
@@ -913,9 +1032,13 @@ func (d *Daemon) runPhaseBOnce() bool {
 	}
 
 	listedLeaseSlices := make(map[string]bool)
+	listedActiveSlices := make(map[string]bool)
 	for _, u := range units {
 		if _, _, isLease := parseLeaseSliceName(u.Name); isLease {
 			listedLeaseSlices[u.Name] = true
+			if u.LoadState == "loaded" && u.ActiveState == "active" {
+				listedActiveSlices[u.Name] = true
+			}
 		}
 	}
 
@@ -941,7 +1064,8 @@ func (d *Daemon) runPhaseBOnce() bool {
 		verifiedGens:    make(map[string]uint64),
 		verifiedCgroup:  make(map[string]cgroupIdentity),
 		emptyDrainUsage: make(map[string]sliceUsage),
-		memBaselines:    make(map[string]sliceMemEvents),
+		memSamples:      make(map[string]memoryEventsPayload),
+		orphanNeeds:     make(map[string]orphanCharge),
 		modePrereqsOK:   prereqsOK,
 		rescanGen:       rgenBefore,
 	}
@@ -952,11 +1076,13 @@ func (d *Daemon) runPhaseBOnce() bool {
 		chargedSlices[sliceName] = true
 		// R6-23: Enforce the committed limits stored on the lease.
 		want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
-		exists := listedLeaseSlices[sliceName]
+		// R7-5: A slice listed as inactive (not loaded/active) is checked with confirmSliceAbsent
+		// so a gone cgroup triggers re-creation (granted) or reset-end (draining) instead of looping forever.
+		exists := listedActiveSlices[sliceName]
 		genBefore, _ := d.sliceGen(sliceName)
 
 		if !exists {
-			// R6-7: Absence from ListUnits only counts when confirmed by GetUnitProperties + popAbsent.
+			// R6-7, R7-5: Absence counts when confirmed by GetUnitProperties + popAbsent.
 			confCtx, _, relConf := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 			absent, cerr := d.confirmSliceAbsent(confCtx, sliceName)
 			relConf()
@@ -978,10 +1104,15 @@ func (d *Daemon) runPhaseBOnce() bool {
 			if err := d.armSliceWatches(sliceName); err != nil {
 				return false
 			}
+			cgBefore, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 			inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
-			ok, _, _ := d.inspectAndCorrectSlice(inspCtx, sliceName, want)
+			ok, absentNow, _, _ := d.inspectAndCorrectSliceWithAbsence(inspCtx, sliceName, want)
 			rel()
 			if !ok {
+				if absentNow {
+					res.missingDrainIDs = append(res.missingDrainIDs, l.ID)
+					continue
+				}
 				// R6-10: Fail closed — retry phase B instead of exiting recovery with unverified lease.
 				return false
 			}
@@ -990,21 +1121,28 @@ func (d *Daemon) runPhaseBOnce() bool {
 				// R6-1: Unknown population blocks release and reclaim; retry phase B.
 				return false
 			}
-			cgID, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+			cgID, cgErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+			if cgErr != nil || (cgBefore.valid && cgBefore.replacedBy(cgID)) {
+				return false
+			}
 			res.verifiedIDs = append(res.verifiedIDs, l.ID)
 			res.verifiedGens[l.ID] = genBefore
 			res.verifiedCgroup[l.ID] = cgID
 			res.slicesKept++
-			if ev, _, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
-				res.memBaselines[l.ID] = ev
+			if ev, curBytes, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
+				res.memSamples[l.ID] = memoryEventsPayload{
+					leaseID:   l.ID,
+					sliceName: sliceName,
+					ev:        ev,
+					curBytes:  curBytes,
+				}
 			}
 			if pop == popEmpty {
 				res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
 			}
 		case contractv1.LeaseStateGranted:
 			recreated := false
-			if !exists {
-				// Granted with slice confirmed absent -> re-create slice (ADR-0001 §8).
+			recreateGranted := func() bool {
 				jobCh := make(chan string, 1)
 				startCtx, _, relStart := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 				_, serr := d.opts.Systemd.StartTransientUnit(startCtx, sliceName, "replace", want.props, jobCh)
@@ -1023,14 +1161,35 @@ func (d *Daemon) runPhaseBOnce() bool {
 				}
 				relStart()
 				recreated = true
+				return true
+			}
+			if !exists {
+				// Granted with slice confirmed absent -> re-create slice (ADR-0001 §8).
+				if !recreateGranted() {
+					return false
+				}
 			}
 			// Arm watches BEFORE inspecting properties/population (R6-3, R6-4).
 			if err := d.armSliceWatches(sliceName); err != nil {
 				return false
 			}
+			cgBefore, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 			inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
-			ok, _, _ := d.inspectAndCorrectSlice(inspCtx, sliceName, want)
+			ok, absentNow, _, _ := d.inspectAndCorrectSliceWithAbsence(inspCtx, sliceName, want)
 			rel()
+			if !ok && absentNow && !recreated {
+				// R7-5: Slice became inactive+absent right before inspection -> re-create once and re-inspect.
+				if !recreateGranted() {
+					return false
+				}
+				if err := d.armSliceWatches(sliceName); err != nil {
+					return false
+				}
+				cgBefore, _ = statCgroupIdentity(d.opts.CgroupFS, sliceName)
+				inspCtx2, _, rel2 := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
+				ok, _, _ = d.inspectAndCorrectSlice(inspCtx2, sliceName, want)
+				rel2()
+			}
 			if !ok {
 				// R6-10: Fail closed — retry phase B until every charged lease slice is verified.
 				return false
@@ -1039,7 +1198,10 @@ func (d *Daemon) runPhaseBOnce() bool {
 			if perr != nil || pop == popUnknown {
 				return false
 			}
-			cgID, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+			cgID, cgErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+			if cgErr != nil || (cgBefore.valid && cgBefore.replacedBy(cgID)) {
+				return false
+			}
 			res.verifiedIDs = append(res.verifiedIDs, l.ID)
 			res.verifiedGens[l.ID] = genBefore
 			res.verifiedCgroup[l.ID] = cgID
@@ -1047,8 +1209,13 @@ func (d *Daemon) runPhaseBOnce() bool {
 				res.countersLostIDs = append(res.countersLostIDs, l.ID)
 			}
 			res.slicesKept++
-			if ev, _, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
-				res.memBaselines[l.ID] = ev
+			if ev, curBytes, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
+				res.memSamples[l.ID] = memoryEventsPayload{
+					leaseID:   l.ID,
+					sliceName: sliceName,
+					ev:        ev,
+					curBytes:  curBytes,
+				}
 			}
 		default:
 		}
@@ -1250,8 +1417,12 @@ func (d *Daemon) runLiveReconcileOnce() {
 		return
 	}
 	skipLeaseID := ""
+	skipCleanupSlice := ""
 	if snap.preparing != nil {
 		skipLeaseID = snap.preparing.LeaseID
+	}
+	if snap.prepCleanup != nil {
+		skipCleanupSlice = snap.prepCleanup.sliceName
 	}
 
 	_, rgenBefore := d.sliceGen("")
@@ -1271,12 +1442,16 @@ func (d *Daemon) runLiveReconcileOnce() {
 	}
 
 	listedLeaseSlices := make(map[string]bool)
+	listedActiveSlices := make(map[string]bool)
 	for _, u := range units {
 		if _, lid, isLease := parseLeaseSliceName(u.Name); isLease {
 			if skipLeaseID != "" && lid == skipLeaseID {
 				continue
 			}
 			listedLeaseSlices[u.Name] = true
+			if u.LoadState == "loaded" && u.ActiveState == "active" {
+				listedActiveSlices[u.Name] = true
+			}
 		}
 	}
 
@@ -1301,7 +1476,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 		verifiedGens:    make(map[string]uint64),
 		verifiedCgroup:  make(map[string]cgroupIdentity),
 		emptyDrainUsage: make(map[string]sliceUsage),
-		memBaselines:    make(map[string]sliceMemEvents),
+		memSamples:      make(map[string]memoryEventsPayload),
 		modePrereqsOK:   prereqsOK,
 		rescanGen:       rgenBefore,
 		fullRescan:      fullRescan,
@@ -1315,7 +1490,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 			continue
 		}
 		verified := l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == snap.epoch && !d.isConfirmBlockedInMem(l.ID)
-		exists := listedLeaseSlices[sliceName]
+		exists := listedActiveSlices[sliceName]
 		want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
 		genBefore, _ := d.sliceGen(sliceName)
 
@@ -1329,7 +1504,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 		}
 
 		if !exists {
-			// R6-7: Confirm absence via GetUnitProperties + popAbsent.
+			// R6-7, R7-5: Confirm absence via GetUnitProperties + popAbsent.
 			confCtx, _, relConf := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 			absent, cerr := d.confirmSliceAbsent(confCtx, sliceName)
 			relConf()
@@ -1351,17 +1526,23 @@ func (d *Daemon) runLiveReconcileOnce() {
 					invalidateLease(l)
 					continue
 				}
+				cgBefore, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 				inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 				ok, _, _ := d.inspectAndCorrectSlice(inspCtx, sliceName, want)
 				rel()
 				pop, perr := readSlicePopulation(d.opts.CgroupFS, sliceName)
-				if ok && perr == nil && pop != popUnknown {
-					cgID, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+				cgID, cgErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+				if ok && perr == nil && pop != popUnknown && cgErr == nil && (!cgBefore.valid || !cgBefore.replacedBy(cgID)) {
 					res.verifiedIDs = append(res.verifiedIDs, l.ID)
 					res.verifiedGens[l.ID] = genBefore
 					res.verifiedCgroup[l.ID] = cgID
-					if ev, _, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
-						res.memBaselines[l.ID] = ev
+					if ev, curBytes, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
+						res.memSamples[l.ID] = memoryEventsPayload{
+							leaseID:   l.ID,
+							sliceName: sliceName,
+							ev:        ev,
+							curBytes:  curBytes,
+						}
 					}
 					if pop == popEmpty {
 						if snap.hasCachedReceipt[l.ID] {
@@ -1398,20 +1579,26 @@ func (d *Daemon) runLiveReconcileOnce() {
 					invalidateLease(l)
 					continue
 				}
+				cgBefore, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 				inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 				ok, _, _ := d.inspectAndCorrectSlice(inspCtx, sliceName, want)
 				rel()
 				pop, perr := readSlicePopulation(d.opts.CgroupFS, sliceName)
-				if ok && perr == nil && pop != popUnknown {
-					cgID, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+				cgID, cgErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+				if ok && perr == nil && pop != popUnknown && cgErr == nil && (!cgBefore.valid || !cgBefore.replacedBy(cgID)) {
 					res.verifiedIDs = append(res.verifiedIDs, l.ID)
 					res.verifiedGens[l.ID] = genBefore
 					res.verifiedCgroup[l.ID] = cgID
 					if recreated {
 						res.countersLostIDs = append(res.countersLostIDs, l.ID)
 					}
-					if ev, _, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
-						res.memBaselines[l.ID] = ev
+					if ev, curBytes, merr := readSliceMemEvents(d.opts.CgroupFS, sliceName); merr == nil {
+						res.memSamples[l.ID] = memoryEventsPayload{
+							leaseID:   l.ID,
+							sliceName: sliceName,
+							ev:        ev,
+							curBytes:  curBytes,
+						}
 					}
 				} else {
 					invalidateLease(l)
@@ -1421,14 +1608,22 @@ func (d *Daemon) runLiveReconcileOnce() {
 		}
 	}
 
-	// Re-check preparing lease before stopping any unleased slice so we never touch a newly started preparation.
-	if latest := d.snap.Load(); latest != nil && latest.preparing != nil {
-		skipLeaseID = latest.preparing.LeaseID
+	// Re-check preparing lease and active cleanup hold before stopping any unleased slice.
+	if latest := d.snap.Load(); latest != nil {
+		if latest.preparing != nil {
+			skipLeaseID = latest.preparing.LeaseID
+		}
+		if latest.prepCleanup != nil {
+			skipCleanupSlice = latest.prepCleanup.sliceName
+		}
 	}
 
 	var unleasedNames []string
 	for name := range listedLeaseSlices {
 		if !chargedSlices[name] {
+			if skipCleanupSlice != "" && name == skipCleanupSlice {
+				continue
+			}
 			if _, lid, ok := parseLeaseSliceName(name); ok && skipLeaseID != "" && lid == skipLeaseID {
 				continue
 			}
@@ -1525,6 +1720,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	var hasInitMemEv bool
 	var cgID cgroupIdentity
 	var orphanPopulated string
+	var orphanUnreadable bool
 
 	if !acquired {
 		failOp = contractv1.EnforcementPayloadOperationStartUnit
@@ -1567,10 +1763,11 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			return
 		}
 
-		// Step 3 (ADR-0001 §7.1, R6-1, R6-2, R6-3, R6-11, pinned rule 9):
-		// Arm watches BEFORE inspection, inspect properties in the 2 s reserve under prepCtx,
-		// AND verify cgroup.events == popEmpty in the same pass.
+		// Step 3 (ADR-0001 §7.1, R6-1, R6-2, R6-3, R6-11, R7-2, R7-7, pinned rules 9, 19):
+		// Arm watches and stat cgroup identity BEFORE inspection, inspect properties in the 2 s reserve
+		// under prepCtx, AND ALWAYS read cgroup.events (even when inspection failed, R7-2).
 		watchErr := d.armSliceWatches(task.sliceName)
+		idBefore, idBeforeErr := statCgroupIdentity(d.opts.CgroupFS, task.sliceName)
 		var inspOp contractv1.EnforcementPayloadOperation
 		var inspErr string
 		sliceOK, sliceAbsent, inspOp, inspErr = d.inspectAndCorrectSliceWithAbsence(prepCtx, task.sliceName, want)
@@ -1583,39 +1780,64 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		if sliceOK {
 			pop, popErr := readSlicePopulation(d.opts.CgroupFS, task.sliceName)
 			switch {
-			case popErr != nil || pop == popUnknown || pop == popAbsent:
-				// R6-1: Fail closed if cgroup.events is unreadable, malformed, or absent.
-				sliceOK = false
-				inspOp = contractv1.EnforcementPayloadOperationStartUnit
-				if popErr != nil {
-					inspErr = "read cgroup.events: " + popErr.Error()
-				} else {
-					inspErr = "slice cgroup.events unavailable"
-				}
 			case pop == popPopulated:
-				// R6-2: Never adopt a populated slice into a fresh grant; report orphan.
+				// R6-2, R7-2: Never adopt a populated slice into a fresh grant; report orphan.
 				sliceOK = false
 				inspOp = contractv1.EnforcementPayloadOperationStartUnit
 				inspErr = "existing slice is already populated"
 				orphanPopulated = task.sliceName
+			case popErr != nil || pop == popUnknown:
+				// R6-1, R7-2 (pinned rule 19): Unreadable cgroup.events fails closed, reports orphan_slice
+				// and raises enforcement_error {read_cgroup}, without entering an unstoppable cleanup hold.
+				sliceOK = false
+				inspOp = contractv1.EnforcementPayloadOperationReadCgroup
+				if popErr != nil {
+					inspErr = "read cgroup.events: " + popErr.Error()
+				} else {
+					inspErr = "slice cgroup.events unreadable"
+				}
+				orphanPopulated = task.sliceName
+				orphanUnreadable = true
+			case pop == popAbsent:
+				sliceOK = false
+				inspOp = contractv1.EnforcementPayloadOperationStartUnit
+				inspErr = "slice cgroup.events unavailable"
 			case watchErr != nil:
 				// R6-4: Fail closed if watches could not be armed.
 				sliceOK = false
 				inspOp = contractv1.EnforcementPayloadOperationStartUnit
 				inspErr = watchErr.Error()
 			default:
-				id1, idErr := statCgroupIdentity(d.opts.CgroupFS, task.sliceName)
+				idAfter, idAfterErr := statCgroupIdentity(d.opts.CgroupFS, task.sliceName)
 				curGen, curRGen := d.sliceGen(task.sliceName)
-				if idErr != nil || curGen != genBefore || curRGen != rgenBefore || d.isWatcherRescanPending() {
+				replaced := idBeforeErr == nil && idBefore.replacedBy(idAfter)
+				if idAfterErr != nil || replaced || curGen != genBefore || curRGen != rgenBefore || d.isWatcherRescanPending() {
 					sliceOK = false
 					inspOp = contractv1.EnforcementPayloadOperationStartUnit
 					inspErr = "slice changed during verification"
 				} else {
-					cgID = id1
+					cgID = idAfter
 					if ev, _, merr := readSliceMemEvents(d.opts.CgroupFS, task.sliceName); merr == nil {
 						initMemEv = ev
 						hasInitMemEv = true
 					}
+				}
+			}
+		} else if !sliceAbsent {
+			// R7-2 (pinned rule 19): Read population even when inspection failed so a populated or
+			// unreadable slice is converted immediately to orphan_slice instead of wedging a cleanup hold.
+			pop, popErr := readSlicePopulation(d.opts.CgroupFS, task.sliceName)
+			switch {
+			case pop == popPopulated:
+				orphanPopulated = task.sliceName
+			case popErr != nil || pop == popUnknown:
+				orphanPopulated = task.sliceName
+				orphanUnreadable = true
+				failOp = contractv1.EnforcementPayloadOperationReadCgroup
+				if popErr != nil {
+					failErr = "read cgroup.events: " + popErr.Error()
+				} else {
+					failErr = "slice cgroup.events unreadable"
 				}
 			}
 		}
@@ -1631,8 +1853,9 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 
 	releasePrep()
 
-	// Pinned rule 9: fail closed whenever inspection did not verify the slice and did not prove
-	// it absent (and it is not a populated orphan, which must never be stopped).
+	// Pinned rules 9 & 19: hold capacity and block other preparations whenever inspection did not
+	// verify the slice and did not prove it absent, EXCEPT when the slice is already populated or
+	// unreadable (converted to orphan_slice with capacity charged through the orphan path).
 	needCleanupHold := !sliceOK && !sliceAbsent && orphanPopulated == ""
 
 	mem, err := readMemInfo(d.opts.ProcFS)
@@ -1644,21 +1867,23 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		kind: cmdFinishPrep,
 		mem:  mem,
 		prepFinish: prepFinishData{
-			leaseID:         task.leaseID,
-			seq:             task.seq,
-			need:            task.need,
-			sliceName:       task.sliceName,
-			sliceOK:         sliceOK,
-			needCleanupHold: needCleanupHold,
-			failOp:          failOp,
-			failErr:         failErr,
-			initialMemEv:    initMemEv,
-			hasInitialMemEv: hasInitMemEv,
-			wantProps:       want,
-			verifiedGen:     genBefore,
-			verifiedRGen:    rgenBefore,
-			cgID:            cgID,
-			orphanPopulated: orphanPopulated,
+			leaseID:          task.leaseID,
+			seq:              task.seq,
+			need:             task.need,
+			sliceName:        task.sliceName,
+			startedBootMs:    task.startedBootMs,
+			sliceOK:          sliceOK,
+			needCleanupHold:  needCleanupHold,
+			failOp:           failOp,
+			failErr:          failErr,
+			initialMemEv:     initMemEv,
+			hasInitialMemEv:  hasInitMemEv,
+			wantProps:        want,
+			verifiedGen:      genBefore,
+			verifiedRGen:     rgenBefore,
+			cgID:             cgID,
+			orphanPopulated:  orphanPopulated,
+			orphanUnreadable: orphanUnreadable,
 		},
 	})
 

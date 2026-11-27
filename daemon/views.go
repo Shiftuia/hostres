@@ -36,6 +36,7 @@ type policyCgroupInput struct {
 	enforcementDown   bool
 	preparing         *policy.Preparation
 	prepCleanup       *prepCleanupHold
+	orphanCharges     map[string]orphanCharge
 	retryAt           map[string]int64
 	prepFailedLeaseID string
 }
@@ -56,6 +57,7 @@ type readSnapshot struct {
 	recovering         bool
 	preparing          *policy.Preparation
 	prepCleanup        *prepCleanupHold
+	orphanCharges      map[string]orphanCharge
 	retryAt            map[string]int64
 	modePrereqsOK      bool
 	classSlicesPresent bool
@@ -67,6 +69,7 @@ type readSnapshot struct {
 	sessionDeadlines   map[string]int64
 	pendingDrainRetry  map[string]bool
 	hasCachedReceipt   map[string]bool
+	hasPendingRetries  bool
 	nextGPUScanBootMs  int64
 
 	cpuCapacity    int
@@ -93,9 +96,10 @@ func (s *readSnapshot) cgroupInput() policyCgroupInput {
 	}
 	return policyCgroupInput{
 		recovering:      s.recovering,
-		enforcementDown: !s.modePrereqsOK || s.prepCleanup != nil,
+		enforcementDown: !s.modePrereqsOK,
 		preparing:       s.preparing,
 		prepCleanup:     s.prepCleanup,
+		orphanCharges:   s.orphanCharges,
 		retryAt:         s.retryAt,
 	}
 }
@@ -103,6 +107,9 @@ func (s *readSnapshot) cgroupInput() policyCgroupInput {
 func (s *readSnapshot) hasDueWork(nowBootMs, nowWallMs int64) bool {
 	if s == nil {
 		return false
+	}
+	if s.hasPendingRetries {
+		return true
 	}
 	expectedWall := s.clockAnchorWallMs + (nowBootMs - s.clockAnchorBootMs)
 	div := nowWallMs - expectedWall
@@ -658,17 +665,23 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		InteractiveMaxPerTenant: d.cfg.InteractiveMaxPerTenant,
 		Paused:                  paused,
 		Recovering:              cg.recovering,
-		EnforcementDown:         d.cfg.Mode == contractv1.ModeCgroup && (cg.enforcementDown || cg.prepCleanup != nil),
+		EnforcementDown:         d.cfg.Mode == contractv1.ModeCgroup && cg.enforcementDown,
 		GPULockDelayUntilMs:     gpuLockDelayBoot,
 		Preparing:               cg.preparing,
 	}
 
+	chargedLeaseIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+1)
 	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
+		snap.PrepHold = &policy.Preparation{
+			LeaseID:   cg.prepCleanup.leaseID,
+			StartedMs: cg.prepCleanup.startedBootMs,
+		}
 		snap.Charged = append(snap.Charged, policy.Charged{
 			ID:   cg.prepCleanup.leaseID,
 			Seq:  cg.prepCleanup.seq,
 			Need: cg.prepCleanup.need,
 		})
+		chargedLeaseIDs[cg.prepCleanup.leaseID] = true
 	}
 
 	for _, l := range activeLeases {
@@ -693,6 +706,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 				GrantedMs: gb,
 				MaxHoldS:  maxHold,
 			})
+			chargedLeaseIDs[l.ID] = true
 		case contractv1.LeaseStateQueued:
 			var wt *int
 			if l.WaitTimeoutS.Valid {
@@ -722,6 +736,25 @@ func (d *Daemon) buildPolicySnapshotFromData(
 				MaxHoldS:     maxHold,
 			})
 		default:
+		}
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.orphanCharges) > 0 {
+		keys := make([]string, 0, len(cg.orphanCharges))
+		for k := range cg.orphanCharges {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			oc := cg.orphanCharges[k]
+			if chargedLeaseIDs[oc.leaseID] {
+				continue
+			}
+			snap.Charged = append(snap.Charged, policy.Charged{
+				ID:   oc.leaseID,
+				Seq:  oc.seq,
+				Need: oc.need,
+			})
+			chargedLeaseIDs[oc.leaseID] = true
 		}
 	}
 	return snap
@@ -1036,12 +1069,14 @@ func (d *Daemon) buildStatusFromData(
 	var chargedMem int64
 	var gpuHolder any
 	var chargedRows, queuedRows []store.Lease
+	chargedIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+1)
 	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
 		chargedCPU += cg.prepCleanup.need.CPU
 		chargedMem += cg.prepCleanup.need.MemMiB
 		if cg.prepCleanup.need.GPU {
 			gpuHolder = cg.prepCleanup.leaseID
 		}
+		chargedIDs[cg.prepCleanup.leaseID] = true
 	}
 	for _, l := range activeLeases {
 		switch contractv1.LeaseState(l.State) {
@@ -1051,10 +1086,30 @@ func (d *Daemon) buildStatusFromData(
 			if l.Gpu == string(contractv1.GPUExclusive) {
 				gpuHolder = l.ID
 			}
+			chargedIDs[l.ID] = true
 			chargedRows = append(chargedRows, l)
 		case contractv1.LeaseStateQueued:
 			queuedRows = append(queuedRows, l)
 		default:
+		}
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.orphanCharges) > 0 {
+		keys := make([]string, 0, len(cg.orphanCharges))
+		for k := range cg.orphanCharges {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			oc := cg.orphanCharges[k]
+			if chargedIDs[oc.leaseID] {
+				continue
+			}
+			chargedCPU += oc.need.CPU
+			chargedMem += oc.need.MemMiB
+			if oc.need.GPU && gpuHolder == nil {
+				gpuHolder = oc.leaseID
+			}
+			chargedIDs[oc.leaseID] = true
 		}
 	}
 

@@ -22,18 +22,43 @@ type drainingAlertInfo struct {
 }
 
 // prepCleanupHold holds the failed preparation's capacity and blocks any other preparation
-// until the detached cleanup StopUnit succeeds (step-4 pinned rule 9).
+// until the detached cleanup StopUnit succeeds (step-4 pinned rules 9, 18).
 type prepCleanupHold struct {
+	leaseID       string
+	sliceName     string
+	need          policy.Need
+	seq           int64
+	gen           uint64
+	startedBootMs int64
+}
+
+// orphanCharge retains capacity charged for an orphaned slice while it remains in unleasedSlices (R7-2, pinned rule 19).
+type orphanCharge struct {
 	leaseID   string
+	seq       int64
 	sliceName string
 	need      policy.Need
-	seq       int64
-	gen       uint64
 }
+
+type prepCleanupOutcome int
+
+const (
+	prepCleanupStopped prepCleanupOutcome = iota
+	prepCleanupOrphanPopulated
+	prepCleanupOrphanUnreadable
+)
 
 type prepCleanupDonePayload struct {
 	sliceName string
 	gen       uint64
+	outcome   prepCleanupOutcome
+	errStr    string
+}
+
+type prepCleanupAlertPayload struct {
+	sliceName string
+	gen       uint64
+	errStr    string
 }
 
 // pendingDBInvalidations returns only those leases in invalidationPending that currently
@@ -84,9 +109,10 @@ func (ws *writerState) cgroupInputWithFailed(prepFailedLeaseID string) policyCgr
 	}
 	return policyCgroupInput{
 		recovering:        ws.recovering,
-		enforcementDown:   !ws.modePrereqsOK || ws.prepCleanup != nil,
+		enforcementDown:   !ws.modePrereqsOK,
 		preparing:         prep,
 		prepCleanup:       cleanup,
+		orphanCharges:     ws.orphanCharges,
 		retryAt:           ws.leaseRetryAt,
 		prepFailedLeaseID: prepFailedLeaseID,
 	}
@@ -167,6 +193,10 @@ func (d *Daemon) publishSnapshotNoTx() {
 	} else {
 		cp.prepCleanup = nil
 	}
+	cp.orphanCharges = make(map[string]orphanCharge, len(d.ws.orphanCharges))
+	for k, v := range d.ws.orphanCharges {
+		cp.orphanCharges[k] = v
+	}
 	cp.retryAt = make(map[string]int64, len(d.ws.leaseRetryAt))
 	for k, v := range d.ws.leaseRetryAt {
 		cp.retryAt[k] = v
@@ -179,6 +209,7 @@ func (d *Daemon) publishSnapshotNoTx() {
 	for k := range d.ws.pendingTerminalReceipt {
 		cp.hasCachedReceipt[k] = true
 	}
+	cp.hasPendingRetries = d.hasPendingRetriesFor(&d.ws)
 	d.snap.Store(&cp)
 }
 
@@ -312,15 +343,7 @@ func (d *Daemon) endGrantedLeaseWithUsageTx(
 	if err := q.InsertUsageReceipt(ctx, receiptParamsFromSliceUsage(l.ID, u, wallMs, nowWallMs)); err != nil {
 		return err
 	}
-	delete(ws.leaseGrantedBoot, l.ID)
-	delete(ws.grantedAlerts, l.ID)
-	delete(ws.drainingAlerts, l.ID)
-	delete(ws.leaseMemBaseline, l.ID)
-	delete(ws.pendingDrainRetry, l.ID)
-	delete(ws.pendingTerminalReceipt, l.ID)
-	delete(ws.leaseCgroupID, l.ID)
-	delete(ws.leaseCountersLost, l.ID)
-	delete(ws.pendingThrottleRetry, l.ID)
+	pruneLeaseWriterState(ws, l.ID)
 
 	waits, err := loadLeaseWaits(ctx, tx, l.ID)
 	if err != nil {
@@ -384,6 +407,11 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 	next := d.ws.clone()
 	res := req.phaseBResult
 	var toStop []cleanupReq
+	type endedLeaseEntry struct {
+		id    string
+		slice string
+	}
+	var endedLeases []endedLeaseEntry
 	type verifiedEntry struct {
 		id    string
 		slice string
@@ -423,8 +451,22 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 				next.leaseCgroupID[lid] = cgID
 			}
 		}
-		for lid, base := range res.memBaselines {
-			next.leaseMemBaseline[lid] = base
+		// R7-3 (pinned rule 21): Set memory.events baseline only when absent; otherwise route through growth check.
+		memIDs := make([]string, 0, len(res.memSamples))
+		for lid := range res.memSamples {
+			memIDs = append(memIDs, lid)
+		}
+		slices.Sort(memIDs)
+		for _, lid := range memIDs {
+			mp := res.memSamples[lid]
+			prev, hasBase := next.leaseMemBaseline[lid]
+			if !hasBase {
+				next.leaseMemBaseline[lid] = mp.ev
+			} else if mp.ev.high > prev.high || mp.ev.max > prev.max {
+				if err := d.applyThrottleAlertTx(req.ctx, tx, idSrc, &next, mp, nowWallMs); err != nil {
+					return err
+				}
+			}
 		}
 
 		leasesEndedB := 0
@@ -444,6 +486,7 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
+			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: leaseSliceName(enum.Class(l.Class), l.ID)})
 			leasesEndedB++
 		}
 
@@ -463,13 +506,19 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
-			toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			toStop = append(toStop, cleanupReq{sliceName: sn})
+			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: sn})
 			leasesEndedB++
 		}
 
 		// Record populated orphan slices and emit orphan_slice once per new orphan (pinned rule 15).
 		newUnleased := make(map[string]contractv1.UnleasedSlice, len(res.orphanPopulated))
+		newOrphanCharges := make(map[string]orphanCharge)
 		for _, unitName := range res.orphanPopulated {
+			if oc, ok := next.orphanCharges[unitName]; ok {
+				newOrphanCharges[unitName] = oc
+			}
 			if prev, ok := next.unleasedSlices[unitName]; ok {
 				newUnleased[unitName] = prev
 				continue
@@ -485,6 +534,7 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			}
 		}
 		next.unleasedSlices = newUnleased
+		next.orphanCharges = newOrphanCharges
 
 		next.recovering = false
 		next.modePrereqsOK = res.modePrereqsOK
@@ -531,6 +581,9 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 	d.finishWatcherRescan(res.rescanGen)
 	d.ws = next
 	d.snap.Store(committedSnap)
+	for _, el := range endedLeases {
+		d.pruneLeaseInMem(el.id, el.slice)
+	}
 	d.setDBWritable(true)
 	d.setCgroupHealth(true, true)
 	d.broadcast()
@@ -542,29 +595,81 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 	return writerResp{status: http.StatusOK}
 }
 
-func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
-	idSrc, err := d.newEventIDSource()
-	if err != nil {
-		return writerResp{status: http.StatusOK, body: prepCommitReply{
-			outcome: prepOutcomeCommitFailed,
-			resp:    writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}},
-		}}
+func (d *Daemon) rollbackPrepOnErr(pf prepFinishData, nowBootMs int64) {
+	if d.ws.preparing != nil && d.ws.preparing.LeaseID == pf.leaseID {
+		d.ws.preparing = nil
+		d.ws.prepWaitCh = nil
+		d.ws.prepLaunchedID = ""
 	}
+	d.ws.leaseRetryAt[pf.leaseID] = nowBootMs + prepRetryDelayMs
+	if !pf.sliceOK && pf.needCleanupHold {
+		d.ws.prepCleanup = &prepCleanupHold{
+			leaseID:       pf.leaseID,
+			sliceName:     pf.sliceName,
+			need:          pf.need,
+			seq:           pf.seq,
+			gen:           pf.verifiedGen,
+			startedBootMs: pf.startedBootMs,
+		}
+	} else if !pf.sliceOK && pf.orphanPopulated != "" {
+		d.ws.orphanCharges[pf.orphanPopulated] = orphanCharge{
+			leaseID:   pf.leaseID,
+			seq:       pf.seq,
+			sliceName: pf.orphanPopulated,
+			need:      pf.need,
+		}
+		d.triggerReconcile()
+	}
+	d.publishSnapshotNoTx()
+}
 
+func (d *Daemon) rollbackPrepCleanupOnErr(done prepCleanupDonePayload) {
+	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != done.sliceName || d.ws.prepCleanup.gen != done.gen {
+		return
+	}
+	hold := *d.ws.prepCleanup
+	d.ws.prepCleanup = nil
+	d.ws.pendingPassRetry = true
+	if done.outcome == prepCleanupOrphanPopulated || done.outcome == prepCleanupOrphanUnreadable {
+		d.ws.orphanCharges[hold.sliceName] = orphanCharge{
+			leaseID:   hold.leaseID,
+			seq:       hold.seq,
+			sliceName: hold.sliceName,
+			need:      hold.need,
+		}
+		d.triggerReconcile()
+	}
+	d.publishSnapshotNoTx()
+}
+
+func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	pf := req.prepFinish
+
+	idSrc, err := d.newEventIDSource()
+	if err != nil {
+		// R7-1: Never strand d.ws.preparing on entropy failure.
+		d.rollbackPrepOnErr(pf, nowBootMs)
+		return writerResp{status: http.StatusOK, body: prepCommitReply{
+			outcome:         prepOutcomeCommitFailed,
+			needCleanupHold: !pf.sliceOK && pf.needCleanupHold,
+			resp:            writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}},
+		}}
+	}
 
 	mem := req.mem
 	if mem.totalMiB <= 0 {
 		mem = d.ws.lastValidMem
 	}
-	pf := req.prepFinish
 
 	next := d.ws.clone()
-	next.preparing = nil
-	next.prepWaitCh = nil
-	next.prepLaunchedID = ""
+	if next.preparing != nil && next.preparing.LeaseID == pf.leaseID {
+		next.preparing = nil
+		next.prepWaitCh = nil
+		next.prepLaunchedID = ""
+	}
 
 	var outcome prepCommitOutcome
 	var finalView contractv1.LeaseView
@@ -582,8 +687,14 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			return err
 		}
 
-		// Record populated orphan discovered during prep adoption check (R6-2).
+		// Record populated/unreadable orphan discovered during prep (R6-2, R7-2, pinned rule 19).
 		if pf.orphanPopulated != "" {
+			next.orphanCharges[pf.orphanPopulated] = orphanCharge{
+				leaseID:   l.ID,
+				seq:       l.Seq,
+				sliceName: pf.orphanPopulated,
+				need:      needFromLease(l),
+			}
 			if _, exists := next.unleasedSlices[pf.orphanPopulated]; !exists {
 				us := contractv1.UnleasedSlice{
 					Unit:      contractv1.UnitName(pf.orphanPopulated),
@@ -715,15 +826,16 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			} else {
 				next.leaseRetryAt[l.ID] = nowBootMs + prepRetryDelayMs
 			}
-			// Pinned rule 9: when inspection could not verify or prove absence, keep capacity
-			// charged and block any other preparation until the detached cleanup StopUnit succeeds.
+			// Pinned rules 9 & 18: when inspection could not verify or prove absence (and slice is not
+			// an orphan), keep capacity charged and block any other preparation until cleanup confirms.
 			if needCleanupHold {
 				next.prepCleanup = &prepCleanupHold{
-					leaseID:   l.ID,
-					sliceName: pf.sliceName,
-					need:      needFromLease(l),
-					seq:       l.Seq,
-					gen:       pf.verifiedGen,
+					leaseID:       l.ID,
+					sliceName:     pf.sliceName,
+					need:          needFromLease(l),
+					seq:           l.Seq,
+					gen:           pf.verifiedGen,
+					startedBootMs: pf.startedBootMs,
 				}
 			}
 			op := pf.failOp
@@ -762,22 +874,10 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		// ADR-0001 §7.1 step 5, S-4: failed grant commit leaves lease queued, health failing, retries after 5 s.
+		// ADR-0001 §7.1 step 5, S-4, R7-1: failed grant commit leaves lease queued, health failing,
+		// rolls back preparing without stranding flags, and retries after 5 s.
 		d.recordWriteErr(req.ctx, err)
-		d.ws.preparing = nil
-		d.ws.prepWaitCh = nil
-		d.ws.prepLaunchedID = ""
-		d.ws.leaseRetryAt[pf.leaseID] = nowBootMs + prepRetryDelayMs
-		if !pf.sliceOK && pf.needCleanupHold {
-			d.ws.prepCleanup = &prepCleanupHold{
-				leaseID:   pf.leaseID,
-				sliceName: pf.sliceName,
-				need:      pf.need,
-				seq:       pf.seq,
-				gen:       pf.verifiedGen,
-			}
-		}
-		d.publishSnapshotNoTx()
+		d.rollbackPrepOnErr(pf, nowBootMs)
 		return writerResp{status: http.StatusOK, body: prepCommitReply{
 			outcome:         prepOutcomeCommitFailed,
 			needCleanupHold: !pf.sliceOK && pf.needCleanupHold,
@@ -792,6 +892,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	}
 	d.ws = next
 	d.snap.Store(committedSnap)
+	d.pruneTerminalInMem(committedSnap)
 	d.setDBWritable(true)
 	if pf.sliceOK {
 		d.setCgroupHealth(true, d.ws.classSlicesPresent)
@@ -813,39 +914,43 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	}
 
 	nowWall := d.opts.Clock.Wall()
+	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	mem := req.mem
 	if mem.totalMiB <= 0 {
 		mem = d.ws.lastValidMem
 	}
 
+	isOrphan := done.outcome == prepCleanupOrphanPopulated || done.outcome == prepCleanupOrphanUnreadable
+
 	// Check whether releasing prepCleanup produces any DB state change (step-3 pinned rule 2).
-	needWrite := false
-	if snap := d.snap.Load(); snap != nil {
-		hasQueued := false
-		for _, l := range snap.activeLeases {
-			if contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
-				hasQueued = true
-				break
+	needWrite := isOrphan
+	if !needWrite {
+		if snap := d.snap.Load(); snap != nil {
+			hasQueued := false
+			for _, l := range snap.activeLeases {
+				if contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
+					hasQueued = true
+					break
+				}
 			}
-		}
-		if hasQueued {
-			cgAfter := d.ws.cgroupInput()
-			cgAfter.prepCleanup = nil
-			cgAfter.enforcementDown = !d.ws.modePrereqsOK
-			pSnap := d.buildPolicySnapshotFromData(
-				snap.cpuCapacity, snap.paused, snap.activeLeases, snap.activeWaits,
-				mem, d.ws.hasGPU, d.ws.leaseGrantedBoot, d.ws.leasePublished,
-				d.ws.gpuLockDelayUntilBoot, cgAfter,
-			)
-			dec, passErr := safePass(pSnap, nowBootMs)
-			if passErr != nil || len(dec.TimedOut) > 0 || len(dec.Granted) > 0 || dec.Prepare != "" {
-				needWrite = true
-			} else {
-				for _, w := range dec.Waits {
-					if w.Changed {
-						needWrite = true
-						break
+			if hasQueued {
+				cgAfter := d.ws.cgroupInput()
+				cgAfter.prepCleanup = nil
+				pSnap := d.buildPolicySnapshotFromData(
+					snap.cpuCapacity, snap.paused, snap.activeLeases, snap.activeWaits,
+					mem, d.ws.hasGPU, d.ws.leaseGrantedBoot, d.ws.leasePublished,
+					d.ws.gpuLockDelayUntilBoot, cgAfter,
+				)
+				dec, passErr := safePass(pSnap, nowBootMs)
+				if passErr != nil || len(dec.TimedOut) > 0 || len(dec.Granted) > 0 || dec.Prepare != "" {
+					needWrite = true
+				} else {
+					for _, w := range dec.Waits {
+						if w.Changed {
+							needWrite = true
+							break
+						}
 					}
 				}
 			}
@@ -859,14 +964,50 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
+		// R7-1: Never strand prepCleanup on entropy error.
+		d.rollbackPrepCleanupOnErr(done)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
 	}
 
+	hold := *d.ws.prepCleanup
 	next := d.ws.clone()
 	next.prepCleanup = nil
 	var committedSnap *readSnapshot
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if isOrphan {
+			// R7-2 (pinned rule 19): release hold, report orphan_slice, keep capacity charged through orphan path.
+			next.orphanCharges[hold.sliceName] = orphanCharge{
+				leaseID:   hold.leaseID,
+				seq:       hold.seq,
+				sliceName: hold.sliceName,
+				need:      hold.need,
+			}
+			if _, exists := next.unleasedSlices[hold.sliceName]; !exists {
+				us := contractv1.UnleasedSlice{
+					Unit:      contractv1.UnitName(hold.sliceName),
+					Populated: true,
+					FirstSeen: tsFromMs(nowWallMs),
+				}
+				next.unleasedSlices[hold.sliceName] = us
+				if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindOrphanSlice, nil, nil, us); err != nil {
+					return err
+				}
+			}
+			if done.outcome == prepCleanupOrphanUnreadable {
+				errMsg := done.errStr
+				if errMsg == "" {
+					errMsg = "cgroup.events unreadable during cleanup"
+				}
+				if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, nil, nil, contractv1.EnforcementPayload{
+					Operation: contractv1.EnforcementPayloadOperationReadCgroup,
+					Unit:      contractv1.UnitName(hold.sliceName),
+					DbusError: truncateDBusErr(errMsg),
+				}); err != nil {
+					return err
+				}
+			}
+		}
 		if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
@@ -878,8 +1019,7 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	})
 	if err != nil {
 		d.recordWriteErr(req.ctx, err)
-		d.ws.prepCleanup = nil
-		d.publishSnapshotNoTx()
+		d.rollbackPrepCleanupOnErr(done)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to finish prep cleanup"}}
 	}
 
@@ -888,6 +1028,130 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	d.setDBWritable(true)
 	d.broadcast()
 	d.launchPrepIfPending()
+	return writerResp{status: http.StatusOK}
+}
+
+func (d *Daemon) handlePrepCleanupAlert(req writerReq) writerResp {
+	ap := req.prepCleanupAlert
+	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != ap.sliceName || d.ws.prepCleanup.gen != ap.gen {
+		return writerResp{status: http.StatusOK}
+	}
+	idSrc, err := d.newEventIDSource()
+	if err != nil {
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
+	}
+	nowWallMs := d.opts.Clock.Wall().UnixMilli()
+	next := d.ws.clone()
+	var committedSnap *readSnapshot
+	errMsg := ap.errStr
+	if errMsg == "" {
+		errMsg = "cleanup StopUnit keeps failing"
+	}
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, nil, nil, contractv1.EnforcementPayload{
+			Operation: contractv1.EnforcementPayloadOperationStopUnit,
+			Unit:      contractv1.UnitName(ap.sliceName),
+			DbusError: truncateDBusErr(errMsg),
+		}); err != nil {
+			return err
+		}
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		return err
+	})
+	if err != nil {
+		d.recordWriteErr(req.ctx, err)
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to record cleanup alert"}}
+	}
+	d.ws = next
+	d.snap.Store(committedSnap)
+	d.setDBWritable(true)
+	d.broadcast()
+	return writerResp{status: http.StatusOK}
+}
+
+// handleGPUScanResult applies an asynchronous /proc GPU scan result from gpuScanWorkerLoop (R7-8).
+func (d *Daemon) handleGPUScanResult(req writerReq) writerResp {
+	dueReads := req.dueReads
+	if !dueReads.hasGPU || dueReads.gpuScanGen < d.ws.lastGPUScanGen {
+		return writerResp{status: http.StatusOK}
+	}
+	nowWall := d.opts.Clock.Wall()
+	nowWallMs := nowWall.UnixMilli()
+	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+
+	if dueReads.gpuScanErr != nil {
+		d.ws.gpuScanOK = false
+		d.ws.lastGPUScanGen = dueReads.gpuScanGen
+		d.ws.nextGPUScanBootMs = nowBootMs + gpuScanIntervalMs
+		d.publishSnapshotNoTx()
+		return writerResp{status: http.StatusOK}
+	}
+
+	snap := d.snap.Load()
+	var activeLeases []store.Lease
+	if snap != nil {
+		activeLeases = snap.activeLeases
+	}
+	unleased, nextTracked, emitDet, emitClr := classifyGPUHolders(d.opts.CgroupRoot, activeLeases, dueReads.gpuSamples, d.ws.gpuHolders, nowWallMs)
+	if !emitDet && !emitClr {
+		d.ws.gpuScanOK = true
+		d.ws.lastGPUScanGen = dueReads.gpuScanGen
+		d.ws.gpuHolders = nextTracked
+		d.ws.gpuScan = contractv1.StatusCapacityGPUScan{
+			ScanScope: contractv1.StatusCapacityGPUScanScanScopeOwnUid,
+			ScannedAt: tsFromMs(nowWallMs),
+			Unleased:  unleased,
+		}
+		d.ws.nextGPUScanBootMs = nowBootMs + gpuScanIntervalMs
+		d.publishSnapshotNoTx()
+		return writerResp{status: http.StatusOK}
+	}
+
+	idSrc, err := d.newEventIDSource()
+	if err != nil {
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
+	}
+	next := d.ws.clone()
+	var committedSnap *readSnapshot
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		activeNow, err := store.NewQueries(tx).ListActiveLeases(req.ctx)
+		if err != nil {
+			return err
+		}
+		ul, tr, det, clr := classifyGPUHolders(d.opts.CgroupRoot, activeNow, dueReads.gpuSamples, next.gpuHolders, nowWallMs)
+		next.gpuScanOK = true
+		next.lastGPUScanGen = dueReads.gpuScanGen
+		next.gpuHolders = tr
+		next.gpuScan = contractv1.StatusCapacityGPUScan{
+			ScanScope: contractv1.StatusCapacityGPUScanScanScopeOwnUid,
+			ScannedAt: tsFromMs(nowWallMs),
+			Unleased:  ul,
+		}
+		if det {
+			if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindGPUUnleasedDetected, nil, nil, contractv1.GPUUnleasedPayload{
+				Holders: ul,
+			}); err != nil {
+				return err
+			}
+		} else if clr {
+			if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindGPUUnleasedCleared, nil, nil, contractv1.GPUUnleasedPayload{
+				Holders: []contractv1.UnleasedGPUHolder{},
+			}); err != nil {
+				return err
+			}
+		}
+		next.nextGPUScanBootMs = nowBootMs + gpuScanIntervalMs
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		return err
+	})
+	if err != nil {
+		d.recordWriteErr(req.ctx, err)
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit GPU scan"}}
+	}
+	d.ws = next
+	d.snap.Store(committedSnap)
+	d.setDBWritable(true)
+	d.broadcast()
 	return writerResp{status: http.StatusOK}
 }
 
@@ -1010,17 +1274,52 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		}
 	}
 
-	// Check if any new populated orphans appeared.
+	// Check if any new populated orphans appeared or any existing charged orphan disappeared.
 	var newOrphans []string
+	orphanSet := make(map[string]bool, len(res.orphanPopulated))
 	for _, unitName := range res.orphanPopulated {
+		orphanSet[unitName] = true
 		if _, exists := d.ws.unleasedSlices[unitName]; !exists {
 			newOrphans = append(newOrphans, unitName)
 		}
 	}
+	orphanChargeCleared := false
+	for unitName := range d.ws.orphanCharges {
+		if !orphanSet[unitName] {
+			orphanChargeCleared = true
+			break
+		}
+	}
 
+	// R7-3 (pinned rule 21): Check memory.events growth against existing baselines without overwriting them.
+	var throttlePayloads []memoryEventsPayload
+	memSampleIDs := make([]string, 0, len(res.memSamples))
+	for lid := range res.memSamples {
+		memSampleIDs = append(memSampleIDs, lid)
+	}
+	slices.Sort(memSampleIDs)
+	for _, lid := range memSampleIDs {
+		mp := res.memSamples[lid]
+		l, ok := activeByID[lid]
+		if !ok || l.MemThrottleAlertedAtMs.Valid {
+			continue
+		}
+		st := contractv1.LeaseState(l.State)
+		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+			continue
+		}
+		if prev, hasBase := d.ws.leaseMemBaseline[lid]; hasBase {
+			if mp.ev.high > prev.high || mp.ev.max > prev.max {
+				throttlePayloads = append(throttlePayloads, mp)
+			}
+		}
+	}
+
+	// R6-9 / R7-4: Any prerequisite change (loss OR recovery) while queued leases exist must publish wait changes.
 	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
 	needWrite := len(filteredVerifiedDB) > 0 || len(filteredInvalidated) > 0 || len(filteredMissingDrain) > 0 ||
-		len(filteredEmptyDrain) > 0 || len(newOrphans) > 0 || (prereqsChanged && res.modePrereqsOK && hasQueued)
+		len(filteredEmptyDrain) > 0 || len(newOrphans) > 0 || len(throttlePayloads) > 0 ||
+		(prereqsChanged && hasQueued) || (orphanChargeCleared && hasQueued)
 	if !needWrite {
 		staleMismatch := preStaleMismatch
 		for _, v := range verifiedInMemOnly {
@@ -1029,20 +1328,48 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			}
 		}
 		updated := make(map[string]contractv1.UnleasedSlice, len(res.orphanPopulated))
+		updatedCharges := make(map[string]orphanCharge)
 		for _, unitName := range res.orphanPopulated {
 			if prev, ok := d.ws.unleasedSlices[unitName]; ok {
 				updated[unitName] = prev
 			}
+			if oc, ok := d.ws.orphanCharges[unitName]; ok {
+				updatedCharges[unitName] = oc
+			}
 		}
 		d.ws.unleasedSlices = updated
+		d.ws.orphanCharges = updatedCharges
 		d.ws.modePrereqsOK = res.modePrereqsOK
-		for lid, base := range res.memBaselines {
-			d.ws.leaseMemBaseline[lid] = base
+		for _, lid := range memSampleIDs {
+			l, ok := activeByID[lid]
+			if !ok {
+				continue
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
+			if _, hasBase := d.ws.leaseMemBaseline[lid]; !hasBase {
+				d.ws.leaseMemBaseline[lid] = res.memSamples[lid].ev
+			}
 		}
 		for _, lid := range res.countersLostIDs {
-			d.ws.leaseCountersLost[lid] = true
+			if l, ok := activeByID[lid]; ok {
+				st := contractv1.LeaseState(l.State)
+				if st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining {
+					d.ws.leaseCountersLost[lid] = true
+				}
+			}
 		}
 		for lid, cgID := range res.verifiedCgroup {
+			l, ok := activeByID[lid]
+			if !ok {
+				continue
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
 			if cgID.valid {
 				if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 					d.ws.leaseCountersLost[lid] = true
@@ -1071,6 +1398,11 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 
 	next := d.ws.clone()
 	var toStop []cleanupReq
+	type endedLeaseEntry struct {
+		id    string
+		slice string
+	}
+	var endedLeases []endedLeaseEntry
 	type verifiedEntry struct {
 		id    string
 		slice string
@@ -1117,11 +1449,26 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				next.leaseCgroupID[lid] = cgID
 			}
 		}
-		for lid, base := range res.memBaselines {
-			next.leaseMemBaseline[lid] = base
+		for _, mp := range throttlePayloads {
+			if err := d.applyThrottleAlertTx(req.ctx, tx, idSrc, &next, mp, nowWallMs); err != nil {
+				return err
+			}
+		}
+		for _, lid := range memSampleIDs {
+			l, ok := activeByID[lid]
+			if !ok {
+				continue
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
+			if _, hasBase := next.leaseMemBaseline[lid]; !hasBase {
+				next.leaseMemBaseline[lid] = res.memSamples[lid].ev
+			}
 		}
 
-		needPass := prereqsChanged && res.modePrereqsOK && hasQueued
+		needPass := (prereqsChanged && hasQueued) || (orphanChargeCleared && hasQueued)
 		next.modePrereqsOK = res.modePrereqsOK
 
 		for _, lid := range filteredMissingDrain {
@@ -1140,6 +1487,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
+			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: leaseSliceName(enum.Class(l.Class), l.ID)})
 			needPass = true
 		}
 
@@ -1159,12 +1507,18 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
-			toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			toStop = append(toStop, cleanupReq{sliceName: sn})
+			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: sn})
 			needPass = true
 		}
 
 		updated := make(map[string]contractv1.UnleasedSlice, len(res.orphanPopulated))
+		updatedCharges := make(map[string]orphanCharge)
 		for _, unitName := range res.orphanPopulated {
+			if oc, ok := next.orphanCharges[unitName]; ok {
+				updatedCharges[unitName] = oc
+			}
 			if prev, ok := next.unleasedSlices[unitName]; ok {
 				updated[unitName] = prev
 				continue
@@ -1180,6 +1534,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			}
 		}
 		next.unleasedSlices = updated
+		next.orphanCharges = updatedCharges
 		if res.dbusOK {
 			next.dbusReachable = true
 		}
@@ -1196,6 +1551,13 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 	})
 	if err != nil {
 		d.recordWriteErr(req.ctx, err)
+		// R7-3 / R6-17: Retain failed throttle alerts for due-work retry without advancing baselines.
+		for _, mp := range throttlePayloads {
+			d.ws.pendingThrottleRetry[mp.leaseID] = mp
+		}
+		if len(throttlePayloads) > 0 {
+			d.publishSnapshotNoTx()
+		}
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply live reconcile"}}
 	}
 
@@ -1217,6 +1579,9 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 	}
 	d.ws = next
 	d.snap.Store(committedSnap)
+	for _, el := range endedLeases {
+		d.pruneLeaseInMem(el.id, el.slice)
+	}
 	d.setDBWritable(true)
 	if res.dbusOK {
 		d.setCgroupHealth(true, d.ws.classSlicesPresent)
@@ -1281,9 +1646,52 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		}
 	}
 
-	// Track cgroup identity changes (R6-15) and check whether any memory throttle event grew.
+	// R7-7 (R6-3): Detect cgroup identity replacement on periodic re-read and invalidate verification.
+	replacedInval := make(map[string]bool)
+	needReconcileReplaced := false
+	for lid, cgID := range res.cgIDs {
+		l, ok := activeByID[lid]
+		if !ok {
+			continue
+		}
+		st := contractv1.LeaseState(l.State)
+		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+			continue
+		}
+		if cgID.valid {
+			if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+				needReconcileReplaced = true
+				if l.VerifiedEpoch.Valid {
+					d.markLeaseUnverifiedInMem(lid)
+					replacedInval[lid] = true
+				} else {
+					d.markLeaseUnverifiedOnlyInMem(lid)
+				}
+			}
+		}
+	}
+	if len(replacedInval) > 0 {
+		seen := make(map[string]bool, len(filteredInvalidated))
+		for _, lid := range filteredInvalidated {
+			seen[lid] = true
+		}
+		for lid := range replacedInval {
+			if !seen[lid] {
+				filteredInvalidated = append(filteredInvalidated, lid)
+			}
+		}
+		slices.Sort(filteredInvalidated)
+	}
+
+	// Track memory throttle event growth without blindly overwriting baselines (R7-3 / R6-17).
 	var throttlePayloads []memoryEventsPayload
-	for lid, mp := range res.memEvents {
+	memIDs := make([]string, 0, len(res.memEvents))
+	for lid := range res.memEvents {
+		memIDs = append(memIDs, lid)
+	}
+	slices.Sort(memIDs)
+	for _, lid := range memIDs {
+		mp := res.memEvents[lid]
 		l, ok := activeByID[lid]
 		if !ok || l.MemThrottleAlertedAtMs.Valid {
 			continue
@@ -1298,9 +1706,10 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		}
 	}
 
+	// R6-9 / R7-4: Any prerequisite change (loss OR recovery) while queued leases exist must publish wait changes.
 	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
 	needWrite := len(filteredInvalidated) > 0 || len(filteredEmptyDrain) > 0 ||
-		len(filteredMissingDrain) > 0 || len(throttlePayloads) > 0 || (prereqsChanged && res.modePrereqsOK && hasQueued)
+		len(filteredMissingDrain) > 0 || len(throttlePayloads) > 0 || (prereqsChanged && hasQueued)
 
 	if !needWrite {
 		changed := false
@@ -1309,6 +1718,14 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			changed = true
 		}
 		for lid, cgID := range res.cgIDs {
+			l, ok := activeByID[lid]
+			if !ok {
+				continue
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
 			if cgID.valid {
 				if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 					d.ws.leaseCountersLost[lid] = true
@@ -1316,11 +1733,24 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 				d.ws.leaseCgroupID[lid] = cgID
 			}
 		}
-		for lid, mp := range res.memEvents {
-			d.ws.leaseMemBaseline[lid] = mp.ev
+		for _, lid := range memIDs {
+			l, ok := activeByID[lid]
+			if !ok {
+				continue
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
+			if _, hasBase := d.ws.leaseMemBaseline[lid]; !hasBase {
+				d.ws.leaseMemBaseline[lid] = res.memEvents[lid].ev
+			}
 		}
 		if changed {
 			d.publishSnapshotNoTx()
+		}
+		if needReconcileReplaced {
+			d.triggerReconcile()
 		}
 		return writerResp{status: http.StatusOK}
 	}
@@ -1333,6 +1763,14 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	next := d.ws.clone()
 	next.modePrereqsOK = res.modePrereqsOK
 	for lid, cgID := range res.cgIDs {
+		l, ok := activeByID[lid]
+		if !ok {
+			continue
+		}
+		st := contractv1.LeaseState(l.State)
+		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+			continue
+		}
 		if cgID.valid {
 			if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 				next.leaseCountersLost[lid] = true
@@ -1341,6 +1779,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		}
 	}
 	var toStop []cleanupReq
+	type endedLeaseEntry struct {
+		id    string
+		slice string
+	}
+	var endedLeases []endedLeaseEntry
 	var committedSnap *readSnapshot
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
@@ -1354,7 +1797,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			}
 		}
 
-		needPass := prereqsChanged && res.modePrereqsOK && hasQueued
+		needPass := prereqsChanged && hasQueued
 
 		for _, lid := range filteredMissingDrain {
 			l, err := q.GetLeaseByID(req.ctx, lid)
@@ -1372,6 +1815,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
+			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: leaseSliceName(enum.Class(l.Class), l.ID)})
 			needPass = true
 		}
 
@@ -1391,7 +1835,9 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
-			toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			toStop = append(toStop, cleanupReq{sliceName: sn})
+			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: sn})
 			needPass = true
 		}
 
@@ -1400,8 +1846,18 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 				return err
 			}
 		}
-		for lid, mp := range res.memEvents {
-			next.leaseMemBaseline[lid] = mp.ev
+		for _, lid := range memIDs {
+			l, ok := activeByID[lid]
+			if !ok {
+				continue
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
+			if _, hasBase := next.leaseMemBaseline[lid]; !hasBase {
+				next.leaseMemBaseline[lid] = res.memEvents[lid].ev
+			}
 		}
 
 		if needPass {
@@ -1435,10 +1891,16 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	}
 	d.ws = next
 	d.snap.Store(committedSnap)
+	for _, el := range endedLeases {
+		d.pruneLeaseInMem(el.id, el.slice)
+	}
 	d.setDBWritable(true)
 	d.broadcast()
 	for _, cr := range toStop {
 		d.enqueueStopSlice(cr)
+	}
+	if needReconcileReplaced {
+		d.triggerReconcile()
 	}
 	d.launchPrepIfPending()
 	return writerResp{status: http.StatusOK}
@@ -1619,6 +2081,7 @@ func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 
 	d.ws = next
 	d.snap.Store(committedSnap)
+	d.pruneLeaseInMem(ev.leaseID, ev.sliceName)
 	d.setDBWritable(true)
 	d.broadcast()
 	// Stop the slice ONLY AFTER the terminal commit (pinned rule 6).

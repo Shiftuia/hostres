@@ -4,12 +4,34 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"sync"
 
 	"golang.org/x/sys/unix"
 )
+
+// probePeerPidfdSupport verifies at startup that the host kernel supports SO_PEERPIDFD
+// (Linux >= 6.5, required for race-free cgroup-mode confirm pinning, R6-16 / R7-10).
+func probePeerPidfdSupport() error {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("probe SO_PEERPIDFD socketpair: %w", err)
+	}
+	defer func() {
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+	}()
+	pfd, err := unix.GetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	if err != nil {
+		return fmt.Errorf("kernel does not support SO_PEERPIDFD (requires Linux >= 6.5): %w", err)
+	}
+	if pfd >= 0 {
+		_ = unix.Close(pfd)
+	}
+	return nil
+}
 
 // peerPin holds a SO_PEERPIDFD file descriptor pinned to the connecting process (R6-16).
 type peerPin struct {

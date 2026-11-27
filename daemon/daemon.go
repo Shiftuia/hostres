@@ -79,6 +79,7 @@ type Daemon struct {
 	stopSliceCh         chan cleanupReq
 	eventSyncCh         chan chan struct{}
 	timerHostWorkCh     chan hostReadRequest
+	gpuScanWorkCh       chan struct{}
 
 	// Crash-only manager failure signaling (R6-8).
 	fatalCh   chan error
@@ -124,6 +125,7 @@ type Daemon struct {
 	txWrap                func(store.Tx) store.Tx
 	onSSEWriteErr         func(error)
 	onCmdQueued           func()
+	probePeerPidfd        func() error
 	disablePeerPidfd      bool
 	httpReadHeaderTimeout time.Duration
 	httpReadTimeout       time.Duration
@@ -145,6 +147,8 @@ type cleanupReq struct {
 	gen         uint64
 	checkGen    bool
 	prepCleanup bool
+	attempts    int
+	alertSent   bool
 }
 
 // New validates cfg and constructs a Daemon without performing any IO.
@@ -176,6 +180,7 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		stopSliceCh:         make(chan cleanupReq, 256),
 		eventSyncCh:         make(chan chan struct{}, 64),
 		timerHostWorkCh:     make(chan hostReadRequest, 1),
+		gpuScanWorkCh:       make(chan struct{}, 1),
 		fatalCh:             make(chan error, 1),
 		sliceTrack:          make(map[string]*sliceTrackState),
 		unverifiedInMem:     make(map[string]bool),
@@ -190,6 +195,28 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 // (e.g., D-Bus manager disconnect or user-manager identity change while running, R6-8).
 func (d *Daemon) Fatal() <-chan error {
 	return d.fatalCh
+}
+
+// Run starts the daemon and blocks until ctx is canceled or a crash-only fatal error occurs
+// (R6-8, R7-6). On fatal error it stops the daemon (closing sockets and releasing the flock)
+// and returns the fatal error so a daemon entry point exits non-zero.
+func (d *Daemon) Run(ctx context.Context) error {
+	if err := d.Start(ctx); err != nil {
+		return err
+	}
+	var fatalErr error
+	select {
+	case <-ctx.Done():
+	case err := <-d.Fatal():
+		fatalErr = err
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stopErr := d.Stop(stopCtx)
+	if fatalErr != nil {
+		return fatalErr
+	}
+	return stopErr
 }
 
 func (d *Daemon) triggerFatal(err error) {
@@ -436,8 +463,87 @@ func (d *Daemon) endSliceStop(sliceName string) {
 			close(st.stopDone)
 			st.stopDone = nil
 		}
+		if !st.prepActive && d.canPruneSliceTrackLocked(sliceName) {
+			delete(d.sliceTrack, sliceName)
+		}
 	}
 	d.sliceMu.Unlock()
+}
+
+func (d *Daemon) canPruneSliceTrackLocked(sliceName string) bool {
+	snap := d.snap.Load()
+	if snap == nil {
+		return false
+	}
+	if snap.prepCleanup != nil && snap.prepCleanup.sliceName == sliceName {
+		return false
+	}
+	if snap.preparing != nil {
+		for _, l := range snap.activeLeases {
+			if l.ID == snap.preparing.LeaseID && leaseSliceName(enum.Class(l.Class), l.ID) == sliceName {
+				return false
+			}
+		}
+	}
+	for _, l := range snap.activeLeases {
+		if leaseSliceName(enum.Class(l.Class), l.ID) == sliceName {
+			return false
+		}
+	}
+	return true
+}
+
+// pruneLeaseInMem removes terminal-lease entries from in-memory daemon maps after commit (R7-9).
+func (d *Daemon) pruneLeaseInMem(leaseID, sliceName string) {
+	d.sliceMu.Lock()
+	if leaseID != "" {
+		delete(d.unverifiedInMem, leaseID)
+		delete(d.invalidationPending, leaseID)
+	}
+	if sliceName != "" {
+		if st, ok := d.sliceTrack[sliceName]; ok && !st.prepActive && !st.stopActive && d.canPruneSliceTrackLocked(sliceName) {
+			delete(d.sliceTrack, sliceName)
+		}
+	}
+	d.sliceMu.Unlock()
+}
+
+// pruneTerminalInMem prunes in-memory slice/verification tracking maps for any lease no longer
+// active or held in snap (R7-9). Called after committing a new snapshot.
+func (d *Daemon) pruneTerminalInMem(snap *readSnapshot) {
+	if snap == nil {
+		return
+	}
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	if len(d.unverifiedInMem) == 0 && len(d.invalidationPending) == 0 && len(d.sliceTrack) == 0 {
+		return
+	}
+	activeIDs := make(map[string]bool, len(snap.activeLeases)+1)
+	activeSlices := make(map[string]bool, len(snap.activeLeases)+1)
+	for _, l := range snap.activeLeases {
+		activeIDs[l.ID] = true
+		activeSlices[leaseSliceName(enum.Class(l.Class), l.ID)] = true
+	}
+	if snap.prepCleanup != nil {
+		activeIDs[snap.prepCleanup.leaseID] = true
+		activeSlices[snap.prepCleanup.sliceName] = true
+	}
+	for lid := range d.unverifiedInMem {
+		if !activeIDs[lid] {
+			delete(d.unverifiedInMem, lid)
+		}
+	}
+	for lid := range d.invalidationPending {
+		if !activeIDs[lid] {
+			delete(d.invalidationPending, lid)
+		}
+	}
+	for sn, st := range d.sliceTrack {
+		if !activeSlices[sn] && !st.prepActive && !st.stopActive {
+			delete(d.sliceTrack, sn)
+		}
+	}
 }
 
 func (d *Daemon) isStopping() bool {
@@ -674,6 +780,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 		if d.opts.Watcher == nil {
 			return errors.New("daemon: CgroupWatcher is required in cgroup mode")
 		}
+		probe := d.probePeerPidfd
+		if probe == nil {
+			probe = probePeerPidfdSupport
+		}
+		if err := probe(); err != nil {
+			return fmt.Errorf("daemon: cgroup-mode prerequisite failed: %w", err)
+		}
 	}
 
 	d.startMu.Lock()
@@ -808,7 +921,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		d.timerHostWorkerLoop()
 	}()
 	if d.cfg.Mode == contractv1.ModeCgroup {
-		d.wg.Add(2)
+		d.wg.Add(3)
 		go func() {
 			defer d.wg.Done()
 			d.eventWorkerLoop()
@@ -816,6 +929,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 		go func() {
 			defer d.wg.Done()
 			d.cgroupWorkerLoop()
+		}()
+		go func() {
+			defer d.wg.Done()
+			d.gpuScanWorkerLoop()
 		}()
 	}
 	d.phaseADone.Store(true)
