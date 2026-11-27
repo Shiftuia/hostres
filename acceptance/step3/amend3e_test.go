@@ -143,7 +143,7 @@ func (p *faultProxy) serve(conn net.Conn) {
 }
 
 // forward relays one request and reports whether the connection stays open. From the moment the request is read
-// until its reply is written (or dropped) it counts as in flight in the fake clock's ledger, which the driver
+// until just before its reply is written (or until it is dropped) it counts as in flight in the fake clock's ledger, which the driver
 // uses to advance the clock only while the client is quiescent (README "Deterministic time").
 func (p *faultProxy) forward(conn net.Conn, br *bufio.Reader) bool {
 	req, err := http.ReadRequest(br)
@@ -155,7 +155,14 @@ func (p *faultProxy) forward(conn net.Conn, br *bufio.Reader) bool {
 		return false
 	}
 	p.h.clk.requestBegin()
-	defer p.h.clk.requestEnd()
+	ended := false
+	end := func() {
+		if !ended {
+			ended = true
+			p.h.clk.requestEnd()
+		}
+	}
+	defer end() // no reply: serve closes the connection after this, so the ledger still leads the client
 	rec := proxied{method: req.Method, path: req.URL.Path, at: p.h.clk.Boot()}
 	out, err := http.NewRequestWithContext(p.ctx, req.Method, "http://hostres"+req.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
@@ -191,6 +198,10 @@ func (p *faultProxy) forward(conn net.Conn, br *bufio.Reader) bool {
 	resp.ContentLength = int64(len(rbody))
 	resp.TransferEncoding = nil
 	resp.Header.Del("Content-Length")
+	// The ledger records the reply before its first byte reaches the client. Otherwise the client can read it
+	// and arm its next timer first; that timer then looks older than the reply, and the driver never sees the
+	// client quiescent again (step 3j: the 20 s TestClientUnavailable flake).
+	end()
 	if err := resp.Write(conn); err != nil || resp.Close || req.Close {
 		return false
 	}

@@ -217,7 +217,7 @@ Brief: `plan/f2-03e-acceptance-amend.md`. Only `acceptance/step3/` changed.
 
 ## Deterministic time (amendment 3h)
 Brief: `plan/f2-03h-deterministic-tests.md`. Only `acceptance/step3/` changed. The fake clock never moves on real time. Every advance is one of two kinds: an explicit `Advance` followed by a call (pinned rule 1), or a driver step taken only while the system under test is quiescent.
-- **Ledger.** `fakeClock` numbers every timer arm, proxied reply, mark and advance with one sequence. `faultProxy` counts a request as in flight from the moment it reads it until it writes or drops the reply. Waiters block on a change channel, not on a poll.
+- **Ledger.** `fakeClock` numbers every timer arm, proxied reply, mark and advance with one sequence. `faultProxy` counts a request as in flight from the moment it reads it until it writes or drops the reply. It records the reply in the ledger *before* the first reply byte reaches the client; otherwise the client could arm its next timer first and look busy forever (step 3j). Waiters block on a change channel, not on a poll.
 - **Owner views.** The client under test gets `clk.as(clientOwner)`: the same clocks, with its timers tagged so they can be told apart from the daemon's. This uses only the `clock.Clock` port, so no implementation seam is needed.
 - **Driver** (`fakes_test.go`). It replaces the real-time `pump`. It advances only when all of these hold:
   - no proxied request is in flight;
@@ -228,7 +228,7 @@ Brief: `plan/f2-03h-deterministic-tests.md`. Only `acceptance/step3/` changed. T
   It then advances exactly to the client's earliest pending deadline, and daemon timers due by then fire with it. So a heartbeat reaches the proxy at exactly the boot time the client chose for it. The `ttl_s/4..ttl_s/2` window is unchanged.
 - **Parked long-polls.** `awaitTimer` waits until the daemon has armed its `wait_s` timer at `Boot()+wait_s`. Only then does the test release or advance (`TestLongPollOnRev`).
 - **What real time is still used for.**
-  - **Liveness bounds:** `livenessLimit` (60 s), `callTimeout` and `ctxT`. They turn a hang into a failure. No outcome depends on them, because the clock does not move while they run.
+  - **Liveness bounds:** `livenessLimit` (60 s), `callTimeout` (= `livenessLimit`), and `ctxT` and the `holdPhaseA` Start context (2 × `livenessLimit`, so a stalled driver reports its ledger first). They turn a hang into a failure. No outcome depends on them, because the clock does not move while they run.
   - **Negative windows:** the 200 ms "has not returned yet" checks in `TestLongPollOnRev` and `TestClientAcquireWaitsForTheGrant`. They can only catch an early answer and cannot fail a correct implementation.
   - **`eventually`:** kept only for waiting until the socket file appears in `holdPhaseA`.
 
