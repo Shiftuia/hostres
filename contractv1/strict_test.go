@@ -212,8 +212,8 @@ func TestRegressions(t *testing.T) {
 				}
 			}
 		}
-		if _, err := contractv1.Timestamp(bigStr).Time(); err == nil || len(err.Error()) > 128 {
-			t.Errorf("Timestamp.Time error not bounded: %v", err)
+		if _, err := contractv1.ParseTimestamp(contractv1.Timestamp(bigStr)); err == nil || len(err.Error()) > 128 {
+			t.Errorf("ParseTimestamp error not bounded: %v", err)
 		}
 	})
 
@@ -251,8 +251,8 @@ func TestRegressions(t *testing.T) {
 			}
 		}
 
-		if _, err := contractv1.Timestamp(strings.Repeat("\x00", 64)).Time(); err == nil || len(err.Error()) > 256 {
-			t.Errorf("Timestamp.Time 64-NUL error length > 256 or nil: %v", err)
+		if _, err := contractv1.ParseTimestamp(contractv1.Timestamp(strings.Repeat("\x00", 64))); err == nil || len(err.Error()) > 256 {
+			t.Errorf("ParseTimestamp 64-NUL error length > 256 or nil: %v", err)
 		}
 	})
 

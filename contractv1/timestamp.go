@@ -12,11 +12,8 @@ func FormatTimestamp(t time.Time) Timestamp {
 	return Timestamp(t.UTC().Format(canonicalTimestampLayout))
 }
 
-// String returns the exact RFC 3339 wire text of the timestamp.
-func (t Timestamp) String() string { return string(t) }
-
-// Time parses the timestamp wire text into a time.Time value.
-func (t Timestamp) Time() (time.Time, error) {
+// ParseTimestamp parses the timestamp wire text into a time.Time value.
+func ParseTimestamp(t Timestamp) (time.Time, error) {
 	s := string(t)
 	if !isDateTime(s) {
 		return time.Time{}, boundError(fmt.Errorf("invalid date-time %q", truncateValue(s)))

@@ -154,7 +154,7 @@ EXIT_TEMPFAIL = 75 ; EXIT_UNAVAILABLE = 69 ; EXIT_REJECTED = 65 ; EXIT_LEASE_LOS
 Admin calls (switches, pause included, and revoke) are not in the client library; operators use the CLI on `admin.sock`.
 
 ## 5. Go client package (API surface only)
-Package `client` in this repo; message types are generated from `contracts/v1` into package `contractv1`. The `hostres` CLI and faro use it.
+Package `client` in this repo; message types are generated from `contracts/v1` into `contractv1/types` and aliased in `contractv1` (pure consumers import `contractv1/types`). The `hostres` CLI and faro use it.
 ```go
 type Options struct { Endpoint string; Clock clock.Clock; Timeout time.Duration; Retry RetryPolicy }
 func New(Options) (*Client, error)

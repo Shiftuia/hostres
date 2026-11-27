@@ -1,9 +1,9 @@
 // Package contractv1 holds the generated hostres.v1 wire models and strict decoders.
 //
 // Decode, DecodeWithLimit, DecodeReader, DecodeReaderWithLimit, and Decoders are the only
-// supported wire entry points for decoding hostres.v1 messages. The generated model types in
-// types_gen.go carry no UnmarshalJSON validation methods and must not be decoded directly from
-// untrusted bytes with json.Unmarshal.
+// supported wire entry points for decoding hostres.v1 messages. The generated model types live in
+// the validator-free leaf package contractv1/types (aliased here), carry no UnmarshalJSON
+// validation methods, and must not be decoded directly from untrusted bytes with json.Unmarshal.
 //
 // HTTP handlers reading untrusted request bodies should use DecodeReader / DecodeReaderWithLimit
 // and/or wrap the request body in http.MaxBytesReader with the same limit (at most

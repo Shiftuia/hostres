@@ -78,3 +78,43 @@ No existing test was weakened.
   - all of step 2 passed, including `TestPolicyIsPure` and `TestPolicyDepsArePure`, with step 2's reference policy and store fixes also in place.
 
   The trial was then reverted with `git checkout` and the leaf removed. The implementation has to make `make contracts` itself produce the leaf and the aliases, and this is raised in the step result.
+
+# Amendment: Ф2 step 3i-a (models leaf `contractv1/types`)
+
+Brief: `plan/f2-03i-a-acceptance-amend.md`. Date: 2026-11-27. Branch `f2-step3i`.
+
+## Why
+Step 3i (`plan/f2-03i-types-leaf.md`) moves the generated models into the validator-free leaf `contractv1/types`, so that faro's pure core (NFR-6) can name hostres types without the validator's `os`, `net/url`, `regexp` and jsonschema. `contractv1` keeps its API as aliases of the leaf types. The implementer blocked the step because of two step-1 tests:
+- `checkGeneratedType` required `PkgPath() == .../contractv1`, but an alias reports `.../contractv1/types`;
+- `typedStringConstants` read only `contractv1` and `contractv1/enum`.
+
+## Changed (only `acceptance/step1/`)
+- `checkGeneratedType` (contract_test.go) accepts a named type of `contractv1` or `contractv1/types` (`typesPkg` in helpers_test.go). Distinct types per schema are still required.
+- `typedStringConstants` (source_test.go) also reads `contractv1/types` when it exists. Keys stay per directory.
+- **New, types_leaf_test.go:**
+  - `TestTypesLeafDepsAreExactlyLeaves`: `go list -deps ./contractv1/types`, std included, is exactly `{contractv1/enum, contractv1/types}`, on the host and for `darwin/arm64` with `CGO_ENABLED=0`. `typesLeafStd` (empty) is the by-name hatch for one unavoidable std package. A guard rejects `fmt`, `encoding/json`, `reflect`, `os`, `io/fs`, `net/...`, `regexp`, `math/rand`, `unsafe` and `syscall` there.
+  - `TestContractAliasesTypesLeaf`: four checks:
+    - every exported leaf type has a same-name alias in `contractv1`, not a type of its own;
+    - the leaf is package `types`;
+    - `Timestamp` is `type Timestamp string`;
+    - `contractv1` declares the free function `ParseTimestamp` with one parameter and two results.
+- No acceptance test called `Timestamp.Time()` (`grep -rn '\.Time()' acceptance/` is empty), so none was rewritten. `README.md` gains the models-leaf interface, two table rows and the amendment.
+
+No existing test was weakened, apart from the binding widening of the decoded type's package.
+
+## Verified
+- **Against the current main** (this branch = `origin/main` 1821281 plus this commit), `go test -count=1 -v ./acceptance/...`: step 2 and step 3 pass. Step 1 runs 32 tests, and **exactly 2 fail** until the implementation lands, both new:
+  - `TestTypesLeafDepsAreExactlyLeaves`;
+  - `TestContractAliasesTypesLeaf`.
+
+  Both stop at "no package contractv1/types".
+- `make check`: generate+diff, vet and lint (0 issues) pass, then `go test` fails on those two tests only.
+- **Trial.** A throwaway generator did four things:
+  - moved `types_gen.go` into `contractv1/types` and copied the enum aliases there;
+  - moved `Timestamp.String()` into the leaf;
+  - wrote `type X = types.X` and `const C = types.C` aliases into `contractv1`;
+  - turned `Time()` into `ParseTimestamp`.
+
+  With that change `go list -deps ./contractv1/types` printed only `contractv1/enum` and `contractv1/types`, and `go test -short` of step 1, step 2 and step 3 passed in full. So the binding "no std at all" closure is reachable with today's `--only-models` output, which has no imports. Adding one `strings` import made the deps test fail as intended. The trial was reverted with `git checkout -- contractv1` and the new files were removed.
+- Finding: any std import pulls in `runtime`, `unsafe` and about 30 `internal/*` packages. So a std package allowed "by name only" can never satisfy an exact-set check. The hatch therefore also allows the named package's own closure, which includes `unsafe`. This is raised in the step result.
+- Seen once: `TestClientUnavailable` (step 3) failed after 20 s in one full run. It passed alone in 0.04 s and in both later full runs. This looks like a timing flake under load, unrelated to this amendment.
