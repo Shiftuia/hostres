@@ -57,6 +57,8 @@ type jobPlan struct {
 	// inspectGate (plans by name only): GetUnitProperties and SetUnitProperties of the unit block until it is
 	// closed, so no inspection of the slice can complete while a test holds it.
 	inspectGate chan struct{}
+	// stopGate (by name, or from a queued plan): StopUnit of the unit blocks until it is closed or its ctx ends.
+	stopGate chan struct{}
 }
 
 // holdInspection blocks a GetUnitProperties or SetUnitProperties of name while its plan's inspectGate is open.
@@ -650,7 +652,10 @@ type fakeSystemd struct{ f *fakeHost }
 
 var _ daemon.Systemd = fakeSystemd{}
 
-func (s fakeSystemd) begin(op, unit string, props []daemon.UnitProperty) (*sdCall, bool) {
+// begin records the call and returns the error it fails with at once: errDBusDown while the bus is down, or
+// the ctx's error when the ctx has already ended. The real adapter (go-systemd) fails an expired context at
+// once too; every blocking point below also returns when the ctx ends (review 0010 R6-11).
+func (s fakeSystemd) begin(ctx context.Context, op, unit string, props []daemon.UnitProperty) (*sdCall, error) {
 	f := s.f
 	f.guard("Systemd." + op + " " + unit)
 	f.mu.Lock()
@@ -662,7 +667,10 @@ func (s fakeSystemd) begin(op, unit string, props []daemon.UnitProperty) (*sdCal
 	}
 	f.calls = append(f.calls, c)
 	f.notifyLocked()
-	return c, f.down
+	if f.down {
+		return c, errDBusDown
+	}
+	return c, ctx.Err()
 }
 
 func (s fakeSystemd) end(c *sdCall, err error) {
@@ -722,16 +730,19 @@ func (s fakeSystemd) deliver(ch chan<- string, result string, after time.Duratio
 }
 
 func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, mode string, props []daemon.UnitProperty, ch chan<- string) (int, error) {
-	c, down := s.begin("StartTransientUnit", name, props)
+	c, err := s.begin(ctx, "StartTransientUnit", name, props)
 	f := s.f
-	if down {
-		s.end(c, errDBusDown)
-		return 0, errDBusDown
+	if err != nil {
+		s.end(c, err)
+		return 0, err
 	}
 	f.mu.Lock()
 	plan, ok := f.plans[name]
 	if !ok && isLeaseSlice(name) && len(f.next) > 0 {
 		plan, f.next = f.next[0], f.next[1:]
+		if plan.inspectGate != nil || plan.stopGate != nil { // later calls on this unit meet the same gates
+			f.plans[name] = jobPlan{inspectGate: plan.inspectGate, stopGate: plan.stopGate}
+		}
 	}
 	f.mu.Unlock()
 	if plan.gate != nil {
@@ -798,11 +809,25 @@ func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, mode string, 
 }
 
 func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- string) (int, error) {
-	c, down := s.begin("StopUnit", name, nil)
+	c, err := s.begin(ctx, "StopUnit", name, nil)
 	f := s.f
-	if down {
-		s.end(c, errDBusDown)
-		return 0, errDBusDown
+	if err != nil {
+		s.end(c, err)
+		return 0, err
+	}
+	f.mu.Lock()
+	stopGate := f.plans[name].stopGate
+	f.mu.Unlock()
+	if stopGate != nil {
+		select {
+		case <-stopGate:
+		case <-ctx.Done():
+			s.end(c, ctx.Err())
+			return 0, ctx.Err()
+		case <-f.dead:
+			s.end(c, errDBusDown)
+			return 0, errDBusDown
+		}
 	}
 	f.mu.Lock()
 	if f.failStop {
@@ -841,11 +866,11 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- 
 }
 
 func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, runtime bool, props ...daemon.UnitProperty) error {
-	c, down := s.begin("SetUnitProperties", name, props)
+	c, err := s.begin(ctx, "SetUnitProperties", name, props)
 	f := s.f
-	if down {
-		s.end(c, errDBusDown)
-		return errDBusDown
+	if err != nil {
+		s.end(c, err)
+		return err
 	}
 	if err := s.holdInspection(ctx, name); err != nil {
 		s.end(c, err)
@@ -853,7 +878,6 @@ func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, runtime
 	}
 	f.mu.Lock()
 	u, ok := f.units[name]
-	var err error
 	switch {
 	case f.failSet:
 		err = errors.New("org.freedesktop.DBus.Error.Timeout: fake SetUnitProperties failure")
@@ -871,11 +895,11 @@ func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, runtime
 // GetUnitProperties answers like systemd for a unit that is not loaded: LoadState "not-found", ActiveState
 // "inactive", no error.
 func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[string]any, error) {
-	c, down := s.begin("GetUnitProperties", name, nil)
+	c, err := s.begin(ctx, "GetUnitProperties", name, nil)
 	f := s.f
-	if down {
-		s.end(c, errDBusDown)
-		return nil, errDBusDown
+	if err != nil {
+		s.end(c, err)
+		return nil, err
 	}
 	if err := s.holdInspection(ctx, name); err != nil {
 		s.end(c, err)
@@ -897,11 +921,11 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 }
 
 func (s fakeSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error) {
-	c, down := s.begin("ListUnits", "", nil)
+	c, err := s.begin(ctx, "ListUnits", "", nil)
 	f := s.f
-	if down {
-		s.end(c, errDBusDown)
-		return nil, errDBusDown
+	if err != nil {
+		s.end(c, err)
+		return nil, err
 	}
 	f.mu.Lock()
 	names := make([]string, 0, len(f.units))

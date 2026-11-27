@@ -55,7 +55,7 @@ func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
 `hostres exec` confirms `HOSTRES_LEASE` through the Go client (`client.Confirm`) at `HOSTRES_ENDPOINT`, then calls `o.Exec(argv, Env)` with argv = everything after `--` and the env unchanged. When the seam returns nil (only a fake does), `Exec` returns 0. Exit codes (`docs/client-integration.md` §0): **2** argv without `--` and a cmd, or `HOSTRES_LEASE` missing or not a UUID, with no daemon call; **77** a 4xx confirm (tombstone, `invalid_transition`, `not_placed`, `unknown_lease`); **69** `client.ErrUnavailable` (unreachable, or 503 for 30 s). `cmd/hostres` is the one binary; `hostres exec -- cmd` runs `cli.Exec` with `os.Args[2:]` and `os.Environ()`.
 
 ## What the fakes model (`host_test.go`)
-- **Systemd.** `StartTransientUnit` creates the unit with the `CPUWeight`/`MemoryHigh`/`MemoryMax` given and, for a slice, its cgroup directory; the job result (`done`, `failed`) goes to `ch`. A loaded unit answers `ErrUnitExists`. Per-unit plans: refused call, no unit (`failed`), default properties, a lost reply (the call returns only when its ctx ends, no `JobRemoved`), a held or never-sent `JobRemoved`, gates. `GetUnitProperties` of an unloaded unit answers `LoadState "not-found"`, `ActiveState "inactive"`, no error; a loaded one adds `CPUWeight`, `MemoryHigh`, `MemoryMax` (uint64, `math.MaxUint64` = not set) and `ControlGroup`. "Down" fails every call. `StopUnit` of a populated slice **fails the test** (never kill).
+- **Systemd.** `StartTransientUnit` creates the unit with the `CPUWeight`/`MemoryHigh`/`MemoryMax` given and, for a slice, its cgroup directory; the job result (`done`, `failed`) goes to `ch`. A loaded unit answers `ErrUnitExists`. Per-unit plans: refused call, no unit (`failed`), default properties, a lost reply (the call returns only when its ctx ends, no `JobRemoved`), a held or never-sent `JobRemoved`, gates. `GetUnitProperties` of an unloaded unit answers `LoadState "not-found"`, `ActiveState "inactive"`, no error; a loaded one adds `CPUWeight`, `MemoryHigh`, `MemoryMax` (uint64, `math.MaxUint64` = not set) and `ControlGroup`. "Down" fails every call. **Every call honours its ctx** (R6-11): it fails at once when the ctx has already ended, and every blocking point (gates, a lost reply, a held inspection or stop) returns when the ctx ends, as the real go-systemd adapter does. `StopUnit` of a populated slice **fails the test** (never kill).
 - **Implicit slice creation.** A client unit started with `Slice=` (faro, `systemd-run`) re-creates a missing slice with defaults: `CPUWeight 100`, no memory limits.
 - **CgroupFS.** Slices nest by dash (`res-work-L<hex>.slice` is `res.slice/res-work.slice/res-work-L<hex>.slice`). Each has `cgroup.events` (`populated 0|1`), `cpu.stat`, `memory.peak`, `memory.current`, `memory.events`, `cpu.pressure`, `memory.pressure`. `init.scope/cgroup.procs` holds the user manager's pid; `cgroup.controllers` and `cgroup.subtree_control` at the root list `cpu memory pids` (delegation).
 - **ProcFS.** `sys/kernel/random/boot_id`, `meminfo`, `pressure/{cpu,memory}`, `<pid>/stat` (start ticks = field 22) and `<pid>/cgroup` (`0::<path>`) for the manager and the test process. A GPU holder adds `<pid>/comm`, `<pid>/fd/<n>` symlinks (`fs.ReadLinkFS`) to `/dev/dri/renderD128` and `/dev/null`, and amdgpu `<pid>/fdinfo/<n>`. Another uid's process answers EACCES under `fd` and `fdinfo`. A manager restart changes the pid or start ticks in `init.scope/cgroup.procs` and `<pid>/stat`, and every unit and slice is gone.
@@ -73,7 +73,16 @@ Every fake port method fails the test when it runs **inside a store write transa
 6. **Order at a lease end.** The receipt files are read from CgroupFS before the terminal commit; the slice is stopped only after it.
 7. **Placement.** The confirm reads `<peer pid>/cgroup` from ProcFS (pid from `SO_PEERCRED`). The caller is under the lease slice iff its path starts with `CgroupRoot + "/" + <slice dir> + "/"`.
 8. **Slice right** = loaded and active, `CPUWeight = clamp(cpu_tokens × 100, 1, 10000)` (100 when `cpu_tokens = 0`), `MemoryHigh = mem_mib` MiB and `MemoryMax = ⌈mem_mib × mem_max_pct / 100⌉` MiB in bytes, both not set when `mem_mib = 0`. `leases.verified_epoch` (DDL) records the start whose inspection verified it; tests read it.
-9. **The 10 s bound runs on `Options.Clock`**; at the bound the daemon cancels the ctx of the pending call.
+9. **One 10 s preparation deadline, on `Options.Clock`** (review 0010 R6-11).
+   - It runs from the preparation's start and covers the start, the job wait and the inspection.
+   - The start and the job wait get the budget minus a **2 s inspection reserve**: at **8 s** the daemon cancels their ctx. A lost reply or a missing `JobRemoved` then ends, and the inspection runs in the 2 s that remain.
+   - Inspection and correction must finish by 10 s. A ctx that has ended fails every port call at once; the real adapter and the fake both do this.
+   - If the inspection cannot finish, the preparation **fails closed**:
+     - no grant, and nothing is recorded verified;
+     - `enforcement_unavailable` and one `enforcement_error`;
+     - a cleanup `StopUnit` of the empty slice.
+   - The submit reply does not wait for that cleanup.
+   - Until the cleanup `StopUnit` succeeds, the preparation's capacity stays charged and no other preparation starts.
 10. **Manager identity** = the pid in CgroupFS `init.scope/cgroup.procs` and its start ticks from ProcFS `<pid>/stat`.
 11. **Receipt** = `cpu.stat usage_usec`, `memory.peak`, `memory.events high/max/oom_kill`, `cpu.pressure`/`memory.pressure` `some total`. An unreadable file gives a reset receipt (`measured=false`).
 12. **The GPU scan is due work** (every 30 s of boot clock). A scan due at the clock reading has completed, with its event, before the next call is answered. Its reads are ProcFS only.
@@ -93,10 +102,12 @@ Every fake port method fails the test when it runs **inside a store write transa
 14. **Watches.** The daemon watches each charged lease slice's `cgroup.events` and `memory.events` (ADR-0001 §8). `lease_mem_throttled` fires once per lease on growth of `high` or `max`. Its payload carries the counters, `mem_high_mib` and `memory.current`.
 15. **Orphans.** The phase-B rule and the 10-min live rule report a populated lease slice with no charged lease once as `orphan_slice` (warning), list it in `status.unleased_slices` while it exists, and stop it once it is empty.
 16. **Overdue alerts.** `lease_zombie` and `hold_overdue` carry `since` = the start of the drain or hold, or that start plus the threshold (both accepted), and `overdue_s ≥ 0`. Neither changes the lease view (`rev` included).
+17. **A failed try-once preparation** (review 0010 R6-13) ends the lease `timed_out` with `end_reason` `wait_timeout` and last wait reason `enforcement_unavailable`. That is the contract as written; there is no new `end_reason`. The lease is never prepared again: its retry mark is consumed.
 
 ## Deterministic time
 The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go` is carried over unchanged).
 - Tests move it only with explicit `Advance` while the daemon waits on its own timers (preparation bound, held `JobRemoved`, retries), or through the step-3 driver, which advances `hostres exec`'s 503 retries only at quiescent points.
+- A lost-reply preparation is advanced by exactly 8 s, so the inspection runs at 8 s with its 2 s reserve. One jump past 10 s would end both budgets at once, and the inspection would have nothing left (rule 9).
 - Waiting uses the lease long-poll on `rev` (boot clock, does not move), the SSE stream, and the fake's call ledger (a change channel).
 - S-15 step 4: once D-Bus returns, the driver lets phase B commit before `hostres exec`'s next retry. If that retry is due after the 5 s phase-B retry, the clock first moves only to that point.
 - `eventually` polls only monotone database facts with the clock standing still: `verified_epoch` after a live re-verification, and the lookup by request.
@@ -107,7 +118,7 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 |---|---|---|
 | `TestS1NoNestedAcquisitionCanWait` (S-1, S-1b) | fence_test.go | **S-1** (step 3 via `Inherited().Covers`), **S-1b**; §2 (X-4, G-11), §5.4, §6; FR-19, FR-32, FR-47 |
 | `TestS2PostPlacementFencing` (2a, 2b, 2c ×3 orders, 2d) | fence_test.go | **S-2a–d**; §3, §7.2 (X-5), §13; client-integration §0 (77); FR-17, FR-20, FR-21, FR-25 |
-| `TestS3LostDBusReply` (S-3, 3b, 3c, 3d, 3e) | prep_test.go | **S-3, S-3b–e**; §7.1 (X-6), §15; FR-48, FR-49 |
+| `TestS3LostDBusReply` (S-3, 3b, 3c, 3d, 3e, 3f fail-closed, 3g failed try-once) | prep_test.go | **S-3, S-3b–e**; §7.1 (X-6), §15; review 0010 R6-11, R6-13; FR-48, FR-49 |
 | `TestS4FailedGrantCommit` (S-4, variant ×2) | prep_test.go | **S-4** + variant; §7.1 step 5, §9, §14; FR-67, FR-91 |
 | `TestS8TryOnceBehindAPreparation` (S-8, 8b–8e) | prep_test.go | **S-8** at daemon level; §5.4 (G-4, V-1), §7.1; FR-14, FR-33, FR-35 |
 | `TestS9RestartWhileDBusIsDown` | reclaim_test.go | **S-9**; §8 (G-6, V-13), §9; client-integration §0 (69); FR-21, FR-63, FR-77 |

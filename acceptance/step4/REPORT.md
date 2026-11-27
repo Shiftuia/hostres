@@ -81,3 +81,43 @@ The implementer's report holds. In `s2Setup`, M (work, 11 tokens) does not fit b
 - No other test acquires a lease behind a queued request that reserves its kind. The full step-4 suite passes against the implementation.
 
 **Verification.** `go clean -testcache && make check`, three times in a row, all green. In each run golangci-lint reported 0 issues, acceptance/step1–4 and daemon were ok, and the contract check passed (21 schemas, 108 examples).
+
+## Amendment 4a-4: one preparation deadline (review 0010 R6-11, R6-13)
+Only `acceptance/step4/` changed.
+
+**Fake systemd honours ctx** (`host_test.go`).
+- Every call fails at once with the ctx's error when its ctx has already ended, as the real go-systemd adapter does.
+- Every blocking point returns when the ctx ends: gates, a lost reply, a held inspection, and a held `StopUnit` (new `stopGate`).
+- Gates from a queued plan stay bound to the unit, so the cleanup and later inspections of that slice meet them.
+
+**S-3 amended to the binding design** (README pinned rule 9, rewritten).
+- There is one 10 s deadline. The start and job wait get 8 s (10 s minus a 2 s inspection reserve), and the inspection and correction run in the 2 s left.
+- S-3 checks that nothing is inspected at 7 s, that the inspections happen in [8 s, 10 s), and that the grant comes inside the bound.
+- 3b–3e now advance exactly 8 s, and 3c's retry is at +13 s.
+- 8c's "every preparation hangs" now also hangs the inspection, so A fails closed at its 10 s bound (`enforcement_unavailable`), and B is timed out before any pick.
+
+**New subtests.**
+- **3f (fail-closed).** The reply is lost and the inspection never answers inside the bound. Expected outcome:
+  - no grant and no `verified_epoch`;
+  - `enforcement_unavailable` and one `enforcement_error`;
+  - the submit answers before the cleanup;
+  - a cleanup `StopUnit`, held by the fake;
+  - while that stop is held, L's 4 tokens stay charged: N (4 tokens, beside W's 8) answers queued and is not prepared;
+  - after the stop succeeds, N is granted without the clock moving.
+- **3g (R6-13, pinned rule 17).** A try-once preparation that fails answers `timed_out(wait_timeout)` with last reason `enforcement_unavailable`, emits one `enforcement_error` and one `lease_timed_out`, and is not prepared again after 6 s. 8d also checks `end_reason wait_timeout` now.
+
+**`go clean -testcache && make check`, three runs in a row.** All three gave the same result: lint 0 issues; acceptance/step1–3, daemon, cli, client, adapters, policy and store ok. `acceptance/step4` fails only in these subtests, which fail until the implementation follows R6-11. The daemon passes the 10 s ctx to the start and job wait, so after a lost reply the inspection gets an expired ctx:
+- `TestS3LostDBusReply/S-3_inspection_decides`
+- `TestS3LostDBusReply/3b_wrong_properties_are_corrected`
+- `TestS3LostDBusReply/3c_no_slice:_enforcement_unavailable,_retry_after_5_s`
+- `TestS3LostDBusReply/3d_release_during_the_wait`
+- `TestS3LostDBusReply/3e_a_leftover_slice_is_adopted;_the_live_rule_skips_a_slice_in_preparation`
+- `TestS3LostDBusReply/3f_inspection_cannot_finish_in_the_bound:_fail_closed`
+
+Each of them waits for the 60 s liveness bound. `make check` stops at `go test`, so the contract check did not run.
+
+**Not caused by this amendment: `TestS4FailedGrantCommit` is timing-dependent at HEAD (b4b3e04).**
+- It failed in a plain `go test` run, on the amended tests and on an unmodified export of HEAD. In all three `make check` runs (`-race`) it passed.
+- The failure: health is already `ok` when the test reads it after the failed grant commit.
+- Likely cause: the post-failure live reconcile (`daemon/writer_cgroup.go`, `handleApplyLiveReconcile`) commits a `Write` even when it changes nothing, and then calls `setDBWritable(true)`. That is a no-op commit, against step-3 pinned rule 2 ("a call that changes nothing commits nothing"; no spontaneous writes). It races with the test's health read.
+- See the questions.

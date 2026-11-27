@@ -63,7 +63,15 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatalf("grant_preparing eta_at %v after now, want within the 10 s bound", d)
 		}
 
-		h.clk.Advance(10 * time.Second) // step 4: the bound; the inspection finds the slice right
+		// Step 4 (review 0010 R6-11, README pinned rule 9): ONE 10 s preparation deadline. The start and job
+		// wait get 8 s (10 s minus a 2 s inspection reserve), then the inspection runs in the 2 s left. Before
+		// 8 s nothing is inspected; at 8 s the lost call's ctx ends and the inspection finds the slice right.
+		h.clk.Advance(7 * time.Second)
+		if n := len(h.host.callsSince(start.seq, "GetUnitProperties", start.unit)); n != 0 {
+			t.Fatalf("%d inspections of L's slice inside the 8 s start and job-wait budget, want none", n)
+		}
+		wantState(t, h.getLease(v, L), "queued", "")
+		h.clk.Advance(time.Second)
 		r := recv(t, sub, "submit L")
 		if r.status != http.StatusCreated || r.obj["state"] != "granted" {
 			t.Fatalf("submit reply after its preparation: %v, want 201 granted (README pinned rule 3)", r)
@@ -73,8 +81,8 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatalf("cpu_weight %v, want 400", get(lv, "grant", "cpu_weight"))
 		}
 		insp := h.host.callsSince(start.seq, "GetUnitProperties", start.unit)
-		if len(insp) == 0 || insp[0].at < start.at+10*time.Second {
-			t.Fatalf("inspections of %s: %v; want one at the 10 s bound", start.unit, insp)
+		if len(insp) == 0 || insp[0].at < start.at+8*time.Second || insp[len(insp)-1].at >= start.at+10*time.Second {
+			t.Fatalf("inspections of %s: %v; want them from 8 s, all inside the one 10 s bound", start.unit, insp)
 		}
 		evs := h.eventsSince(before)
 		one(t, eventsOf(evs, "lease_granted", L), "lease_granted")
@@ -90,7 +98,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		mark := h.host.mark()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 4096, "none"))
 		L, start := h.startedPrep(mark, v, "L", "work")
-		h.clk.Advance(10 * time.Second)
+		h.clk.Advance(8 * time.Second) // the start budget ends; inspect, correct and re-inspect in the 2 s left
 		recv(t, sub, "submit L")
 		h.awaitState(v, L, "granted")
 		calls := h.host.callsSince(start.seq-1, "", start.unit)
@@ -111,7 +119,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		mark, before := h.host.mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 		L, first := h.startedPrep(mark, v, "L", "work")
-		h.clk.Advance(10 * time.Second)
+		h.clk.Advance(8 * time.Second) // the start budget ends; the inspection finds no slice
 		r := recv(t, sub, "submit L")
 		if r.status != http.StatusCreated || r.obj["state"] != "queued" {
 			t.Fatalf("submit reply after a failed preparation: %v, want 201 queued", r)
@@ -127,8 +135,8 @@ func TestS3LostDBusReply(t *testing.T) {
 		}
 		h.clk.Advance(5 * time.Second) // the fake now succeeds
 		second := h.host.awaitCall(t, first.seq, "StartTransientUnit", first.unit, true)
-		if second.at < first.at+15*time.Second {
-			t.Fatalf("second attempt at +%v, want 5 s after the failure at +10 s", second.at-first.at)
+		if second.at < first.at+13*time.Second {
+			t.Fatalf("second attempt at +%v, want 5 s after the failure at +8 s", second.at-first.at)
 		}
 		h.awaitState(v, L, "granted")
 		if n := len(eventsOf(h.eventsSince(before), "enforcement_error", "")); n != 1 {
@@ -148,7 +156,7 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatalf("release during the preparation: %v, want cancelled(client_cancel) at once", rel)
 		}
 		wantState(t, h.getLease(v, L), "cancelled", "client_cancel")
-		h.clk.Advance(10 * time.Second) // the recheck fails: the empty slice is stopped
+		h.clk.Advance(8 * time.Second) // the start budget ends; the recheck fails: the empty slice is stopped
 		h.host.awaitStopped(t, start.seq, start.unit)
 		recv(t, sub, "submit L")
 		if n := len(eventsOf(h.eventsSince(before), "lease_granted", L)); n != 0 {
@@ -183,13 +191,83 @@ func TestS3LostDBusReply(t *testing.T) {
 		sub := h.submitAsync(v, leaseReq("K", "work", 2, 0, "none"))
 		K, kStart := h.startedPrep(mark, v, "K", "work")
 		h.host.removeSlice(slice)
-		h.clk.Advance(10 * time.Second) // K's bound: its inspection must still find its slice
+		h.clk.Advance(8 * time.Second) // K's start budget ends: its inspection must still find its slice
 		recv(t, sub, "submit K")
 		h.awaitState(v, K, "granted")
 		h.awaitVerified(L) // the live rule re-created and re-verified L's slice
 		kc := h.host.callsSince(mark, "", kStart.unit)
 		if n := len(h.host.callsSince(mark, "StartTransientUnit", kStart.unit)); n != 1 || slices.Contains(opsOn(kc), "StopUnit") {
 			t.Fatalf("calls on K's slice %v: the live rule must not touch the slice being prepared", opsOn(kc))
+		}
+	})
+
+	// 3f (review 0010 R6-11, README pinned rule 9): the reply is lost and the inspection cannot finish inside
+	// the one 10 s bound. The outcome is fail-closed: no grant, nothing verified, enforcement_unavailable, and a
+	// cleanup StopUnit of the empty slice. The preparation's capacity stays charged, and no other preparation
+	// starts, until that StopUnit succeeds. The submit reply does not wait for the cleanup.
+	t.Run("3f inspection cannot finish in the bound: fail closed", func(t *testing.T) {
+		h := newHarness(t)
+		g := h.open("video-studio", 600)
+		h.acquire(g, leaseReq("W", "work", 8, 0, "none"))
+		v := h.open("variants", 600)
+		inspectGate, stopGate := make(chan struct{}), make(chan struct{})
+		h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate, stopGate: stopGate})
+		mark, before := h.host.mark(), h.maxEventSeq()
+		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
+		L, start := h.startedPrep(mark, v, "L", "work")
+		h.clk.Advance(8 * time.Second) // the start budget ends; the inspection starts and hangs
+		h.host.awaitCall(t, start.seq, "GetUnitProperties", start.unit, false)
+		h.clk.Advance(2 * time.Second) // the one bound ends: the inspection's ctx is cancelled
+		r := recv(t, sub, "submit L")
+		if r.status != http.StatusCreated || r.obj["state"] != "queued" {
+			t.Fatalf("submit reply after a preparation that could not inspect: %v, want 201 queued", r)
+		}
+		h.awaitReason(v, L, "enforcement_unavailable")
+		if h.dbInt("SELECT count(*) FROM leases WHERE id = ? AND verified_epoch IS NOT NULL", L) != 0 {
+			t.Fatal("a slice that was never inspected is recorded verified")
+		}
+		one(t, eventsOf(h.eventsSince(before), "enforcement_error", ""), "enforcement_error")
+		if n := len(eventsOf(h.eventsSince(before), "lease_granted", L)); n != 0 {
+			t.Fatal("lease_granted without a completed inspection")
+		}
+		close(inspectGate)
+		h.host.awaitCall(t, start.seq, "StopUnit", start.unit, false) // the cleanup, held by the fake
+
+		mark = h.host.mark() // while the cleanup is pending, L's 4 tokens stay charged: N does not fit
+		n := h.submitOK(g, leaseReq("N", "work", 4, 0, "none"))
+		N := str(t, n, "lease_id")
+		wantState(t, n, "queued", "")
+		if cs := h.host.callsSince(mark, "StartTransientUnit", leaseSlice("work", N)); len(cs) != 0 {
+			t.Fatal("a preparation started before the failed preparation's cleanup was confirmed")
+		}
+		close(stopGate)
+		h.host.awaitStopped(t, start.seq, start.unit)
+		h.awaitState(g, N, "granted") // capacity released once the cleanup confirmed; L waits out its 5 s retry
+	})
+
+	// 3g (review 0010 R6-13, README pinned rule 17): a try-once request whose own preparation fails ends
+	// timed_out(wait_timeout), with enforcement_unavailable as its last wait reason. It is never prepared again.
+	t.Run("3g a failed try-once preparation ends timed_out", func(t *testing.T) {
+		h := newHarness(t)
+		v := h.open("variants", 600)
+		h.host.queuePlan(jobPlan{noUnit: true})
+		mark, before := h.host.mark(), h.maxEventSeq()
+		r := h.submit(v, leaseReq("T", "work", 1, 0, "none", "wait_timeout_s", 0))
+		if r.status != http.StatusCreated {
+			t.Fatalf("submit: %v, want 201", r)
+		}
+		wantState(t, r.obj, "timed_out", "wait_timeout")
+		wantReason(t, primary(t, r.obj), "enforcement_unavailable", "", 0)
+		T := str(t, r.obj, "lease_id")
+		evs := h.eventsSince(before)
+		one(t, eventsOf(evs, "enforcement_error", ""), "enforcement_error")
+		if p := obj(t, one(t, eventsOf(evs, "lease_timed_out", T), "lease_timed_out"), "payload"); p["end_reason"] != "wait_timeout" {
+			t.Fatalf("lease_timed_out payload %s, want end_reason wait_timeout", dump(p))
+		}
+		h.clk.Advance(6 * time.Second) // past the 5 s retry mark: a terminal lease is not prepared again
+		wantState(t, h.getLease(v, T), "timed_out", "wait_timeout")
+		if n := len(h.host.callsSince(mark, "StartTransientUnit", leaseSlice("work", T))); n != 1 {
+			t.Fatalf("%d starts of T's slice, want the one failed preparation", n)
 		}
 	})
 }
@@ -334,17 +412,21 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 	})
 
 	t.Run("8c every preparation hangs", func(t *testing.T) {
-		h, f, s, A, subA := setup(t, jobPlan{hang: true}, jobPlan{hang: true})
+		// "Hangs" covers the whole preparation: JobRemoved never comes and the inspection never answers, so A
+		// holds the one preparation until its 10 s bound (R6-11) and then fails closed (README pinned rule 9).
+		hangs := func() jobPlan { return jobPlan{hang: true, inspectGate: make(chan struct{})} }
+		h, f, s, A, subA := setup(t, hangs(), hangs())
 		B := str(t, h.submitOK(s, tryOnce(4)), "lease_id")
 		mark := h.host.mark()
-		h.clk.Advance(10 * time.Second)
+		h.clk.Advance(8 * time.Second) // A's start budget ends; its inspection hangs
+		h.clk.Advance(2 * time.Second) // A's bound: B has 10 s of waited time
 		bv := h.awaitState(s, B, "timed_out")
 		wantReason(t, primary(t, bv), "grant_preparing", "", 0, A)
 		if num(t, bv, "waited_ms") != 10000 {
 			t.Fatalf("B waited %v, want 10000", bv["waited_ms"])
 		}
 		recv(t, subA, "submit A")
-		h.awaitState(f, A, "granted") // at its bound the inspection finds A's slice right
+		h.awaitReason(f, A, "enforcement_unavailable") // A's preparation failed closed at its bound
 		if n := len(h.host.callsSince(mark, "StartTransientUnit", leaseSlice("prod", B))); n != 0 {
 			t.Fatal("B was picked; it must be timed out before any pick")
 		}
@@ -360,6 +442,7 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 		h.startedPrep(mark, s, "B", "prod")
 		h.clk.Advance(8 * time.Second)
 		bv := h.awaitState(s, B, "timed_out")
+		wantState(t, bv, "timed_out", "wait_timeout") // R6-13: the contract's end, no new end_reason
 		wantReason(t, primary(t, bv), "enforcement_unavailable", "", 0)
 		w := waitMs(t, bv, "wait_ms_by_reason")
 		if w["grant_preparing"] != 16000 || num(t, bv, "waited_ms") != sumMs(w) {
