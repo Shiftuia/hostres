@@ -42,7 +42,7 @@ contracts:
 		$(SCHEMA_ROOT_TYPES) \
 		-o contractv1/types/types_gen.go \
 		$(CONTRACT_SCHEMAS)
-	go run ./internal/contractgen
+	go run ./internal/contractgen $(SCHEMA_ROOT_TYPES)
 
 queries:
 	go tool sqlc generate

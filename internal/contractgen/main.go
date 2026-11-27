@@ -8,6 +8,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -15,7 +16,10 @@ import (
 	"go/printer"
 	"go/token"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -55,14 +59,24 @@ type resolvedEnum struct {
 	values []string
 }
 
+type structFieldKey struct {
+	structName string
+	jsonName   string
+}
+
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "contractgen: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(args []string) error {
+	rootTypes, err := parseRootTypes(args)
+	if err != nil {
+		return err
+	}
+
 	raw, err := os.ReadFile("contracts/v1/common.schema.json")
 	if err != nil {
 		return err
@@ -122,12 +136,208 @@ func run() error {
 		return err
 	}
 
-	leafTypes, leafConsts, err := pruneGeneratedTypes("contractv1/types/types_gen.go", pruneSet)
+	nullableProps, err := collectNullableProps("contracts/v1", rootTypes)
+	if err != nil {
+		return err
+	}
+
+	leafTypes, leafConsts, err := pruneGeneratedTypes("contractv1/types/types_gen.go", pruneSet, nullableProps)
 	if err != nil {
 		return err
 	}
 
 	return writeTypesAliases("contractv1/types_aliases_gen.go", leafTypes, leafConsts)
+}
+
+func parseRootTypes(args []string) (map[string]string, error) {
+	out := make(map[string]string)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		var spec string
+		switch {
+		case arg == "--schema-root-type":
+			if i+1 >= len(args) {
+				return nil, errors.New("--schema-root-type requires a URI=Type argument")
+			}
+			i++
+			spec = args[i]
+		case strings.HasPrefix(arg, "--schema-root-type="):
+			spec = strings.TrimPrefix(arg, "--schema-root-type=")
+		default:
+			return nil, fmt.Errorf("unexpected argument %q", arg)
+		}
+		uri, goType, ok := strings.Cut(spec, "=")
+		if !ok || uri == "" || goType == "" {
+			return nil, fmt.Errorf("invalid --schema-root-type %q (want URI=Type)", spec)
+		}
+		out[uri] = goType
+	}
+	if len(out) == 0 {
+		return nil, errors.New("at least one --schema-root-type flag is required")
+	}
+	return out, nil
+}
+
+func collectNullableProps(schemaDir string, rootTypes map[string]string) (map[structFieldKey]bool, error) {
+	paths, err := filepath.Glob(filepath.Join(schemaDir, "*.schema.json"))
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(paths)
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("no *.schema.json files in %s", schemaDir)
+	}
+
+	docsByFile := make(map[string]map[string]any, len(paths))
+	fileNames := make([]string, 0, len(paths))
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", p, err)
+		}
+		base := filepath.Base(p)
+		docsByFile[base] = doc
+		fileNames = append(fileNames, base)
+	}
+
+	seenRootIDs := make(map[string]bool, len(rootTypes))
+	nullableProps := make(map[structFieldKey]bool)
+
+	var walkObject func(structName string, obj, doc map[string]any)
+	walkObject = func(structName string, obj, doc map[string]any) {
+		props, ok := obj["properties"].(map[string]any)
+		if !ok {
+			return
+		}
+		propNames := make([]string, 0, len(props))
+		for k := range props {
+			propNames = append(propNames, k)
+		}
+		slices.Sort(propNames)
+		for _, propName := range propNames {
+			prop, ok := props[propName].(map[string]any)
+			if !ok {
+				continue
+			}
+			if schemaAllowsNull(prop, doc, docsByFile, 0) {
+				nullableProps[structFieldKey{structName: structName, jsonName: propName}] = true
+			}
+			if _, hasRef := prop["$ref"]; hasRef {
+				continue
+			}
+			if _, hasProps := prop["properties"].(map[string]any); hasProps {
+				walkObject(structName+constName("", propName), prop, doc)
+			}
+			if items, ok := prop["items"].(map[string]any); ok {
+				if _, hasItemRef := items["$ref"]; !hasItemRef {
+					if _, hasItemProps := items["properties"].(map[string]any); hasItemProps {
+						walkObject(structName+constName("", propName)+"Elem", items, doc)
+					}
+				}
+			}
+		}
+	}
+
+	for _, name := range fileNames {
+		doc := docsByFile[name]
+		if id, ok := doc["$id"].(string); ok {
+			if goType, ok := rootTypes[id]; ok {
+				seenRootIDs[id] = true
+				walkObject(goType, doc, doc)
+			}
+		}
+		if defs, ok := doc["$defs"].(map[string]any); ok {
+			defNames := make([]string, 0, len(defs))
+			for k := range defs {
+				defNames = append(defNames, k)
+			}
+			slices.Sort(defNames)
+			for _, defName := range defNames {
+				defObj, ok := defs[defName].(map[string]any)
+				if !ok {
+					continue
+				}
+				walkObject(constName("", defName), defObj, doc)
+			}
+		}
+	}
+
+	for id := range rootTypes {
+		if !seenRootIDs[id] {
+			return nil, fmt.Errorf("--schema-root-type %s did not match any schema $id in %s", id, schemaDir)
+		}
+	}
+	return nullableProps, nil
+}
+
+func schemaAllowsNull(node, currentDoc map[string]any, docsByFile map[string]map[string]any, depth int) bool {
+	if node == nil || depth > 32 {
+		return false
+	}
+	switch t := node["type"].(type) {
+	case string:
+		if t == "null" {
+			return true
+		}
+	case []any:
+		for _, item := range t {
+			if s, ok := item.(string); ok && s == "null" {
+				return true
+			}
+		}
+	}
+	for _, comb := range []string{"oneOf", "anyOf"} {
+		branches, ok := node[comb].([]any)
+		if !ok {
+			continue
+		}
+		for _, b := range branches {
+			if bm, ok := b.(map[string]any); ok && schemaAllowsNull(bm, currentDoc, docsByFile, depth+1) {
+				return true
+			}
+		}
+	}
+	if ref, ok := node["$ref"].(string); ok {
+		target, targetDoc := resolveRef(ref, currentDoc, docsByFile)
+		if target != nil {
+			return schemaAllowsNull(target, targetDoc, docsByFile, depth+1)
+		}
+	}
+	return false
+}
+
+func resolveRef(ref string, currentDoc map[string]any, docsByFile map[string]map[string]any) (map[string]any, map[string]any) {
+	filePart, frag, hasFrag := strings.Cut(ref, "#")
+	doc := currentDoc
+	if filePart != "" {
+		var ok bool
+		doc, ok = docsByFile[filepath.Base(filePart)]
+		if !ok {
+			return nil, nil
+		}
+	}
+	if !hasFrag || frag == "" {
+		return doc, doc
+	}
+	if !strings.HasPrefix(frag, "/$defs/") {
+		return nil, nil
+	}
+	defName := strings.TrimPrefix(frag, "/$defs/")
+	defs, ok := doc["$defs"].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	target, ok := defs[defName].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	return target, doc
 }
 
 func writeEnumAliases(path, pkgName, pkgDoc string, resolved []resolvedEnum) error {
@@ -196,7 +406,7 @@ func constName(goType, value string) string {
 	return b.String()
 }
 
-func pruneGeneratedTypes(path string, pruneSet map[string]bool) ([]string, []string, error) {
+func pruneGeneratedTypes(path string, pruneSet map[string]bool, nullableProps map[structFieldKey]bool) ([]string, []string, error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -260,6 +470,10 @@ func pruneGeneratedTypes(path string, pruneSet map[string]bool) ([]string, []str
 	file.Decls = kept
 	file.Comments = cmap.Comments()
 
+	if err := stripOmitFromNullablePointerFields(file, nullableProps); err != nil {
+		return nil, nil, fmt.Errorf("strip nullable omit tags in %s: %w", path, err)
+	}
+
 	var buf bytes.Buffer
 	if err := printer.Fprint(&buf, fset, file); err != nil {
 		return nil, nil, fmt.Errorf("print %s: %w", path, err)
@@ -275,6 +489,148 @@ func pruneGeneratedTypes(path string, pruneSet map[string]bool) ([]string, []str
 	slices.Sort(typeNames)
 	slices.Sort(constNames)
 	return typeNames, constNames, nil
+}
+
+func stripOmitFromNullablePointerFields(file *ast.File, nullableProps map[structFieldKey]bool) error {
+	typeDefs := make(map[string]ast.Expr)
+	structSpecs := make(map[string]*ast.StructType)
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			typeDefs[ts.Name.Name] = ts.Type
+			if st, ok := ts.Type.(*ast.StructType); ok {
+				structSpecs[ts.Name.Name] = st
+			}
+		}
+	}
+
+	for key := range nullableProps {
+		if _, ok := structSpecs[key.structName]; !ok {
+			return fmt.Errorf("nullable schema property %s.%s refers to unknown generated struct %s", key.structName, key.jsonName, key.structName)
+		}
+	}
+
+	for structName, st := range structSpecs {
+		if st.Fields == nil {
+			continue
+		}
+		for _, field := range st.Fields.List {
+			if field.Tag == nil || !isPointerType(field.Type, typeDefs, 0) {
+				continue
+			}
+			rawTag, err := strconv.Unquote(field.Tag.Value)
+			if err != nil {
+				return fmt.Errorf("%s field tag %s: %w", structName, field.Tag.Value, err)
+			}
+			jsonTag, ok := reflect.StructTag(rawTag).Lookup("json")
+			if !ok {
+				continue
+			}
+			parts := strings.Split(jsonTag, ",")
+			jsonName := parts[0]
+			if jsonName == "" || jsonName == "-" || !nullableProps[structFieldKey{structName: structName, jsonName: jsonName}] {
+				continue
+			}
+			keptOpts := make([]string, 0, len(parts))
+			keptOpts = append(keptOpts, jsonName)
+			changed := false
+			for _, opt := range parts[1:] {
+				if opt == "omitzero" || opt == "omitempty" {
+					changed = true
+					continue
+				}
+				keptOpts = append(keptOpts, opt)
+			}
+			if !changed {
+				continue
+			}
+			updatedTag, err := replaceJSONTag(rawTag, strings.Join(keptOpts, ","))
+			if err != nil {
+				return fmt.Errorf("%s.%s tag: %w", structName, jsonName, err)
+			}
+			if strings.ContainsRune(updatedTag, '`') {
+				field.Tag.Value = strconv.Quote(updatedTag)
+			} else {
+				field.Tag.Value = "`" + updatedTag + "`"
+			}
+		}
+	}
+	return nil
+}
+
+func isPointerType(expr ast.Expr, typeDefs map[string]ast.Expr, depth int) bool {
+	if expr == nil || depth > 32 {
+		return false
+	}
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		return true
+	case *ast.Ident:
+		next, ok := typeDefs[t.Name]
+		if !ok {
+			return false
+		}
+		return isPointerType(next, typeDefs, depth+1)
+	default:
+		return false
+	}
+}
+
+func replaceJSONTag(tag, newVal string) (string, error) {
+	var out strings.Builder
+	i := 0
+	replaced := false
+	for i < len(tag) {
+		for i < len(tag) && tag[i] == ' ' {
+			out.WriteByte(tag[i])
+			i++
+		}
+		if i >= len(tag) {
+			break
+		}
+		keyStart := i
+		for i < len(tag) && tag[i] > ' ' && tag[i] != ':' && tag[i] != '"' && tag[i] != 0x7f {
+			i++
+		}
+		if i == keyStart || i+1 >= len(tag) || tag[i] != ':' || tag[i+1] != '"' {
+			return "", fmt.Errorf("malformed struct tag %q", tag)
+		}
+		key := tag[keyStart:i]
+		i += 2 // skip `:"`
+		valStart := i
+		for i < len(tag) && tag[i] != '"' {
+			if tag[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i >= len(tag) {
+			return "", fmt.Errorf("unterminated struct tag %q", tag)
+		}
+		valEnd := i
+		i++ // skip closing `"`
+		out.WriteString(key)
+		out.WriteByte(':')
+		if key == "json" {
+			out.WriteString(strconv.Quote(newVal))
+			replaced = true
+		} else {
+			out.WriteByte('"')
+			out.WriteString(tag[valStart:valEnd])
+			out.WriteByte('"')
+		}
+	}
+	if !replaced {
+		return "", fmt.Errorf("json tag not found in %q", tag)
+	}
+	return out.String(), nil
 }
 
 func shouldPruneDecl(decl ast.Decl, pruneSet map[string]bool) bool {

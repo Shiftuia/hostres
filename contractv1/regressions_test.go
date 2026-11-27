@@ -219,3 +219,99 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 		}
 	})
 }
+
+// TestNullablePointerMembersMarshalExplicitNull verifies Ф2 step 3k (faro review R1-3):
+// pointer fields whose schema type allows "null" marshal explicit null instead of omitting
+// the member, still pass the strict decoder, and non-nullable optional pointer fields
+// continue to be omitted when nil.
+func TestNullablePointerMembersMarshalExplicitNull(t *testing.T) {
+	t.Run("LeaseRequest with nil WaitTimeoutS marshals explicit null and decodes strictly", func(t *testing.T) {
+		req := contractv1.LeaseRequest{
+			RequestID:    "req-faro-null-wait",
+			Class:        contractv1.ClassWork,
+			CPUTokens:    2,
+			MemMiB:       512,
+			GPU:          contractv1.GPUNone,
+			WaitTimeoutS: nil,
+		}
+		out, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("json.Marshal(LeaseRequest): %v", err)
+		}
+		if !bytes.Contains(out, []byte(`"wait_timeout_s":null`)) {
+			t.Fatalf("expected %q in marshaled LeaseRequest, got %s", `"wait_timeout_s":null`, out)
+		}
+		if bytes.Contains(out, []byte(`"max_hold_s"`)) || bytes.Contains(out, []byte(`"holder_label"`)) {
+			t.Fatalf("non-nullable optional fields must stay omitted when nil, got %s", out)
+		}
+		decoded, err := contractv1.Decode("lease-request.schema.json", out)
+		if err != nil {
+			t.Fatalf("strict Decode rejected marshaled LeaseRequest: %v\nbody: %s", err, out)
+		}
+		got := decoded.(*contractv1.LeaseRequest)
+		if got.WaitTimeoutS != nil {
+			t.Fatalf("decoded WaitTimeoutS = %v, want nil", *got.WaitTimeoutS)
+		}
+	})
+
+	t.Run("LeaseRequest with zero WaitTimeoutS marshals explicit 0 and decodes strictly", func(t *testing.T) {
+		zero := 0
+		req := contractv1.LeaseRequest{
+			RequestID:    "req-try-once",
+			Class:        contractv1.ClassWork,
+			CPUTokens:    1,
+			MemMiB:       0,
+			GPU:          contractv1.GPUNone,
+			WaitTimeoutS: &zero,
+		}
+		out, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("json.Marshal(LeaseRequest): %v", err)
+		}
+		if !bytes.Contains(out, []byte(`"wait_timeout_s":0`)) {
+			t.Fatalf("expected %q in marshaled LeaseRequest, got %s", `"wait_timeout_s":0`, out)
+		}
+		decoded, err := contractv1.Decode("lease-request.schema.json", out)
+		if err != nil {
+			t.Fatalf("strict Decode rejected try-once LeaseRequest: %v\nbody: %s", err, out)
+		}
+		got := decoded.(*contractv1.LeaseRequest)
+		if got.WaitTimeoutS == nil || *got.WaitTimeoutS != 0 {
+			t.Fatalf("decoded WaitTimeoutS = %v, want 0", got.WaitTimeoutS)
+		}
+	})
+
+	t.Run("UnleasedGPUHolder with nil nullable metrics marshals explicit null and decodes strictly in status", func(t *testing.T) {
+		holder := contractv1.UnleasedGPUHolder{
+			Pid:       4242,
+			Comm:      "ffmpeg",
+			Cgroup:    "/user.slice/app.scope",
+			Active:    true,
+			FirstSeen: "2026-11-27T07:00:00.000Z",
+			EngineNs:  nil,
+			VramBytes: nil,
+		}
+		hOut, err := json.Marshal(holder)
+		if err != nil {
+			t.Fatalf("json.Marshal(UnleasedGPUHolder): %v", err)
+		}
+		if !bytes.Contains(hOut, []byte(`"engine_ns":null`)) || !bytes.Contains(hOut, []byte(`"vram_bytes":null`)) {
+			t.Fatalf("expected explicit null for engine_ns and vram_bytes, got %s", hOut)
+		}
+
+		statusRaw := loadFixture(t, "status/variants-waits-for-render.json")
+		v, err := contractv1.Decode("status.schema.json", statusRaw)
+		if err != nil {
+			t.Fatalf("decode status fixture: %v", err)
+		}
+		st := v.(*contractv1.Status)
+		st.Capacity.GPU.Scan.Unleased = []contractv1.UnleasedGPUHolder{holder}
+		stOut, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal status with unleased holder: %v", err)
+		}
+		if _, err := contractv1.Decode("status.schema.json", stOut); err != nil {
+			t.Fatalf("strict Decode rejected status with explicit null UnleasedGPUHolder fields: %v", err)
+		}
+	})
+}
