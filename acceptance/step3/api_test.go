@@ -191,6 +191,8 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 			f := h.open("faro", 600)
 			h.st.FailNextCommit(errInjected)
 			wantErr(t, h.submit(f, leaseReq("L", "work", 1, 0, "none")), "internal")
+			h.awaitFatal()
+			h.assertNotServing()
 		},
 	}
 	codes := schemaEnum(t, "common.schema.json", "$defs", "error_code", "enum")
@@ -286,9 +288,11 @@ func TestCallsBeforePhaseACommitAnswerRecovering(t *testing.T) {
 }
 
 // TestEveryMutationGoesThroughTheWriter (anti-cheat, behavioural): for each state-changing call, an injected
-// failure of the next store commit makes the call answer 500 internal, leaves every state table unchanged and
-// sets health failing; repeating the call succeeds and health is ok again. So no handler changes state outside
-// store.Write, and no reply reports a change that was not committed. Spec: ADR-0001 §1, §15; FR-65, FR-91; NFR-2.
+// failure of the next store commit makes the call answer 500 internal, stops the daemon crash-only (Run returns
+// a fatal error, nothing is served or granted afterwards) and leaves every state table unchanged; a fresh daemon
+// on the same database recovers the committed state, health is ok, and repeating the call succeeds and changes
+// the database. So no handler changes state outside store.Write, and no reply reports a change that was not
+// committed. Spec: D-093; ADR-0001 §1, §15; FR-65, FR-67, FR-91; NFR-2.
 func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 	h := newHarness(t)
 	g := h.open("video-studio", 600)
@@ -314,18 +318,31 @@ func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 	for _, s := range steps {
 		h.clk.Advance(time.Second) // distinct times; nothing is due on its own
 		snap := h.snapshotTables()
+		beforeFail := h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
 		r := s.call()
 		wantErr(t, r, "internal")
+		h.awaitFatal()
+		h.assertNotServing()
 		if h.snapshotTables() != snap {
 			t.Fatalf("%s: a failed commit left a change visible", s.name)
 		}
-		if hl := h.health(); hl["status"] != "failing" || healthCheck(t, hl, "db_writable") != "failed" {
-			t.Fatalf("%s: health after a failed commit: %s", s.name, dump(hl))
+		h.assertNoGrantsAfter(beforeFail)
+		h.restartAfterCrash(time.Second)
+		if hl := h.health(); hl["status"] != "ok" || healthCheck(t, hl, "db_writable") != "ok" {
+			t.Fatalf("%s: health on fresh daemon: %s, want ok", s.name, dump(hl))
 		}
+		if L != "" && s.name != "close session" {
+			wantState(t, h.getLease(f, L), "granted", "")
+		}
+		if Q != "" && s.name != "release" && s.name != "close session" {
+			wantState(t, h.getLease(f, Q), "queued", "")
+		}
+		h.clk.Advance(time.Second) // past phase A's fresh TTL timestamp so heartbeat changes the row
+		afterRestart := h.snapshotTables()
 		r = s.call()
-		ok2xx(t, r, s.name+" after the store recovered")
-		if h.snapshotTables() == snap {
+		ok2xx(t, r, s.name+" on fresh daemon")
+		if h.snapshotTables() == afterRestart {
 			t.Fatalf("%s: the successful call changed nothing in the database", s.name)
 		}
 		if h.health()["status"] != "ok" {
