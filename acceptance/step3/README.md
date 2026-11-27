@@ -77,10 +77,11 @@ Until phase A commits, every call on either socket answers `503 daemon_recoverin
 ### `github.com/Shiftuia/hostres/client` (docs/client-integration.md §5)
 This is §5 with the generated names: `contractv1.LeaseView` for `Lease` and `contractv1.EventRecord` for `Event`. The tests call:
 ```go
-type Options struct { Endpoint string; Clock clock.Clock; HTTP *http.Client; Retry RetryPolicy } // nil HTTP: unix socket
+type Options struct { Endpoint string; Clock clock.Clock; Timeout time.Duration; Retry RetryPolicy } // always the unix socket (R4-17)
 func New(Options) (*Client, error); func NewAdmin(Options) (*Admin, error)   // Admin: Endpoint = admin.sock
 (*Client) OpenSession(ctx, contractv1.SessionOpen) (*Session, error)
-(*Client) ResumeSession(ctx, uuid.UUID, secret string) (*Session, error)   // heartbeat; ErrSessionEnded
+(*Client) ResumeSession(ctx, uuid.UUID, secret string) (*Session, error)   // heartbeat; ErrSessionEnded; no TTL argument (R4-9)
+(*Session) Run(ctx) error                                                // heartbeat every ttl_s/3 until ctx ends (amendment 3e)
 (*Client) Status / Metrics / Health(ctx) (contractv1.Status / Metrics / Health, error)
 (*Client) Events(ctx, Cursor) (<-chan contractv1.EventRecord, <-chan error) // Cursor{Instance uuid.UUID; Seq int64}
 (*Client) Confirm(ctx, uuid.UUID) (contractv1.LeaseView, error)
@@ -91,9 +92,9 @@ func New(Options) (*Client, error); func NewAdmin(Options) (*Admin, error)   // 
 (*Lease) Release(ctx, contractv1.Outcome) (contractv1.ReleaseReceipt, error); FinalUsage(ctx) (contractv1.UsageSummary, error)
 func Inherited() (InheritedLease, bool); (InheritedLease) Covers(contractv1.LeaseRequest) bool
 type Error struct { Code contractv1.ErrorCode; LeaseID uuid.UUID; LeaseState contractv1.LeaseState; EndReason contractv1.EndReason }
-var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown, ErrUnknownLease error
+var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown, ErrUnknownLease, ErrOutcomeUnknown error
 ```
-`uuid` is `github.com/google/uuid`, already in go.sum. §5 also lists `Session.Run` and `Lease.Watch`; they are not exercised here.
+`uuid` is `github.com/google/uuid`, already in go.sum. §5 also lists `Lease.Watch`, which is not exercised here.
 
 **Errors.**
 - Every non-2xx reply is returned as an error for which `errors.As(err, **client.Error)` holds. `Code` is the reply's code, and the lease fields are copied from the reply.
@@ -179,6 +180,9 @@ These are rules the ADR leaves open; the tests fix them as follows.
 | `TestClientCursorUnknownAfterRestore` | client_test.go | cursor resume across a restore (new instance_id → resync); §9, §14 |
 | `TestClientInheritedCovers` | client_test.go | §2 (X-4, G-11); FR-19, FR-47 |
 | `TestClientAdmin` | client_test.go | client-integration §5 Admin; FR-73, FR-74 |
+| `TestHeartbeatResponseCarriesTheSessionTTL` | amend3e_test.go | review 0008 R4-9; heartbeat-response `ttl_s` (required); §2 (H-7); FR-6 |
+| `TestClientResumedSessionHeartbeatsAtItsTTL` (`ttl_s=10`, `ttl_s=300`) | amend3e_test.go | R4-9; client-integration §0 (`ttl_s/3`), §5 (ResumeSession, Run); FR-4, FR-6 |
+| `TestClientRetryAfterDelivery` (session open, release) | amend3e_test.go | R4-8; client-integration §0 "Retry safety"; FR-24, FR-25 |
 | `TestDaemonWritesOnlyThroughTheStoreWriter` | source_test.go | anti-cheat (source); §1, §15; NFR-2 |
 | `TestDaemonDrivesThePolicyCore` | source_test.go | §1, §5, §8; NFR-5 |
 | `TestClientIsAThinHTTPClient`, `TestNoRegexpInStepThreePackages` | source_test.go | FR-96; NFR-17 |
@@ -202,4 +206,11 @@ Slots mode never enters `draining`, so each step that depends on a populated sli
 - cgroup mode, `not_placed`, `draining`, phase B, slices, receipts measured from cgroupfs, and the GPU scan of `/proc/*/fd`: step 4.
 - `bind_peer` sessions and `peer_exited`: they need PidWatcher and PeerCred; `hostres run` is step 5.
 - `writer_stall`, `hold_overdue`, `lease_zombie`, `lease_mem_throttled` and the TOML loader.
-- The client's `Session.Run` heartbeat loop and `Lease.Watch`.
+- The client's `Lease.Watch`.
+
+## Amendment 3e (code review 0008)
+Brief: `plan/f2-03e-acceptance-amend.md`. Only `acceptance/step3/` changed.
+- **R4-26 (lint).** The unchecked `*client.Error` returns in `client_test.go` now go through `wantCode`, which has no return value. There were 6 sites; golangci-lint's default cap of 3 repeats showed the review only 3 of them. The De Morgan form at `api_test.go` (QF1001) is rewritten. `golangci-lint run` passes once the two step-3a exclusions are removed from `.golangci.yml`. Removing them is the implementer's change; this step does not touch `.golangci.yml`.
+- **R4-9 (heartbeat carries the TTL).** Pre-release, so there is no compatibility constraint: `heartbeat-response.schema.json` gets a **required** `ttl_s` (10..600), equal to the session's negotiated TTL, and the daemon returns it on every heartbeat, a resume after a restart included. `client.ResumeSession(ctx, id, secret)` takes no TTL. The client schedules from the wire `ttl_s`, and `Session.Run` heartbeats every `ttl_s/3`. The tests accept gaps of `ttl_s/4..ttl_s/2`, measured on the fake boot clock at a test proxy. `ResumeSessionWithTTL` may exist; the tests do not use it.
+- **R4-8 (retry classification).** A test-owned unix proxy (`faultProxy`) forwards to `hostres.sock`. It can read the daemon's reply in full, so the call has committed, and then close the connection without writing it. If this happens on `POST /v1/sessions`, `OpenSession` must return an error matching `client.ErrOutcomeUnknown`, after exactly one request. On `POST /v1/leases/{id}/release`, `Release` must retry once, get the `replay: true` receipt, and leave exactly one `lease_released` event.
+- **Expected to fail until the implementation follows:** `TestHeartbeatResponseCarriesTheSessionTTL` and `TestClientResumedSessionHeartbeatsAtItsTTL/ttl_s=300`, both because no reply has `ttl_s` yet. `ttl_s=10` passes already because of the client's 10 s fallback. The R4-8 tests pass against the step-3d client.

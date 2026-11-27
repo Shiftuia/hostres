@@ -85,3 +85,19 @@ The tests own the fakes: the clock (wall and boot, steppable, reboot), ProcFS (`
 5. **The `DevFS` seam** for GPU presence is not in the ADR §15 port list.
 6. **MemAvailable in slots mode** is still ambiguous (§9 "from the ledger only" against the §5.2 live floor). The tests do not tell the two readings apart.
 7. **`bind_peer=true`** is untested in step 3.
+
+## Amendment 3e (code review 0008: R4-26, R4-9, R4-8)
+Brief: `plan/f2-03e-acceptance-amend.md`. Date: 2026-11-27. Only `acceptance/step3/` changed; see README "Amendment 3e".
+- **R4-26.** There were 7 lint hits, not 4: 6 errcheck hits in `client_test.go` (lines 132, 138, 168, 172, 181, 627; the default `max-same-issues: 3` showed 3) and 1 QF1001 in `api_test.go:728`. All are fixed. The check removed the two step-3a exclusions from `.golangci.yml` locally and ran `golangci-lint run --max-same-issues=0 --max-issues-per-linter=0`, which reported 0 issues. The file was then restored and not committed.
+- **R4-9.** New tests:
+  - `TestHeartbeatResponseCarriesTheSessionTTL` covers TTLs of 10, 300 and 600, and the default 60. It checks the first heartbeat, a later one, the resume after a restart, and the client's resume heartbeat.
+  - `TestClientResumedSessionHeartbeatsAtItsTTL/ttl_s=10` and `/ttl_s=300` cover `ResumeSession(id, secret)` followed by `Run` over 4 TTLs on a pumped fake clock. Every gap must fall in `ttl_s/4..ttl_s/2`; at the end the session must be `active`, with no `session_expired` and the lease still `granted`.
+- **R4-8.** `TestClientRetryAfterDelivery/session open…` checks for `ErrOutcomeUnknown`, exactly 1 request and 1 committed session. `…/release…` checks for exactly 1 replay with `replay: true`, 1 `lease_released`, and outcome `success`.
+- **Failing now (expected):** `TestHeartbeatResponseCarriesTheSessionTTL` and `TestClientResumedSessionHeartbeatsAtItsTTL/ttl_s=300` (and so its parent). Every other test in the package passes, under `go test -race -count=2`.
+- **Verification against a local fix (not committed).** The fix added `ttl_s` to the schema as required, regenerated `contractv1`, and set `TTLS` in the daemon heartbeat. With it, the whole package passes under `-race`. Client mutations, each caught:
+  - `OpenSession` marked idempotent;
+  - `Release` marked non-idempotent;
+  - a resume hardcoded to 60 s that ignores the wire `ttl_s` (the original R4-9 bug): `ttl_s=10` expires and `ttl_s=300` gaps at 20 s.
+
+  One mutation is not caught: a `Run` that ignores `ttl_s` in its own heartbeat replies. A session's TTL never changes, and the resume heartbeat already carries it, so this is not a gap. All of these edits were reverted.
+- **`make check`.** It passes `make contracts`, `make queries`, `go vet` and golangci-lint. It fails at `go test` only on the expected tests above.

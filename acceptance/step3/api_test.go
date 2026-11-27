@@ -725,7 +725,7 @@ func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 		var kinds []string
 		readSSE(t, resp.Body, func(ev sseEvent) bool {
 			kinds = append(kinds, ev.obj["kind"].(string))
-			return !(ev.obj["kind"] == "lease_expired" && ev.obj["lease_id"] == L)
+			return ev.obj["kind"] != "lease_expired" || ev.obj["lease_id"] != L
 		})
 		got <- kinds
 	}()

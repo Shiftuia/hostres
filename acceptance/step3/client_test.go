@@ -62,6 +62,12 @@ func asError(t testing.TB, err error, code contractv1.ErrorCode) *client.Error {
 	return e
 }
 
+// wantCode is asError for call sites that need only the check, not the fields (R4-26: no unchecked returns).
+func wantCode(t testing.TB, err error, code contractv1.ErrorCode) {
+	t.Helper()
+	_ = asError(t, err, code)
+}
+
 func intp(v int) *int { return &v }
 
 // TestClientSessionAndLease: open, submit, env, release, final usage, close; status, metrics and health decode.
@@ -129,13 +135,13 @@ func TestClientTypedErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s.Submit(ctx, work("k", 2))
-	asError(t, err, contractv1.ErrorCodeIdempotencyConflict)
+	wantCode(t, err, contractv1.ErrorCodeIdempotencyConflict)
 
 	_, err = c.Reader(s.ID(), s.Secret()).ByRequest(ctx, "never")
 	if !errors.Is(err, client.ErrUnknownLease) {
 		t.Fatalf("ByRequest of an unknown key: %v, want ErrUnknownLease", err)
 	}
-	asError(t, err, contractv1.ErrorCodeUnknownLease)
+	wantCode(t, err, contractv1.ErrorCodeUnknownLease)
 
 	blocker, err := s.Submit(ctx, work("fill", 11))
 	if err != nil {
@@ -165,11 +171,11 @@ func TestClientTypedErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = c.Confirm(ctx, blocker.ID())
-	asError(t, err, contractv1.ErrorCodeLeaseReleased)
+	wantCode(t, err, contractv1.ErrorCodeLeaseReleased)
 
 	bad := contractv1.Secret(strings32('b'))
 	_, err = c.OpenSession(ctx, contractv1.SessionOpen{Tenant: contractv1.TenantFaro, Holder: "faro", TenantToken: &bad})
-	asError(t, err, contractv1.ErrorCodeUnauthorized)
+	wantCode(t, err, contractv1.ErrorCodeUnauthorized)
 
 	if err := s.Close(ctx, contractv1.OutcomeSuccess); err != nil {
 		t.Fatal(err)
@@ -178,7 +184,7 @@ func TestClientTypedErrors(t *testing.T) {
 	if !errors.Is(err, client.ErrSessionEnded) {
 		t.Fatalf("ResumeSession of a closed session: %v, want ErrSessionEnded", err)
 	}
-	asError(t, err, contractv1.ErrorCodeSessionEnded)
+	wantCode(t, err, contractv1.ErrorCodeSessionEnded)
 }
 
 // TestClientReplayAndCancelByRequest: Submit of a stored request is idempotent (same lease id and seq); Cancel
@@ -624,5 +630,5 @@ func TestClientAdmin(t *testing.T) {
 		t.Fatalf("Revoke: %+v, %v", v, err)
 	}
 	_, err = a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest})
-	asError(t, err, contractv1.ErrorCodeLeaseRevoked)
+	wantCode(t, err, contractv1.ErrorCodeLeaseRevoked)
 }
