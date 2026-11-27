@@ -512,10 +512,14 @@ var impureImports = []string{
 // clockCalls are the functions of package time that read or wait on a clock.
 var clockCalls = []string{"Now", "Since", "Until", "Sleep", "After", "AfterFunc", "Tick", "NewTicker", "NewTimer"}
 
-// TestPolicyIsPure: no non-test file under policy/ imports an IO, OS, randomness, database or D-Bus package,
-// imports a module package other than contractv1 and policy/..., or calls a clock function of package time.
+// policyImports is everything the policy core may import (amendment 2c, review 0007 "leaf package"): the shared
+// enums come from the validator-free leaf contractv1/enum, which contractv1 aliases.
+var policyImports = []string{"cmp", "slices", modulePath + "/contractv1/enum"}
+
+// TestPolicyIsPure: every non-test file under policy/ imports only cmp, slices and contractv1/enum, so no IO, OS,
+// randomness, database, D-Bus or schema-validator package, and calls no clock function of package time.
 // Spec: NFR-15 (the pure core imports no IO package); NFR-5; ADR-0001 §1 (scheduler is a pure function);
-// brief f2-02a ("no IO, no clock reads").
+// brief f2-02a ("no IO, no clock reads"); brief f2-02c item 8.
 func TestPolicyIsPure(t *testing.T) {
 	files := 0
 	for _, gf := range moduleGoFiles(t) {
@@ -529,8 +533,8 @@ func TestPolicyIsPure(t *testing.T) {
 					t.Errorf("%s imports %s (NFR-15: the policy core does no IO)", gf.rel, p)
 				}
 			}
-			if hasPathPrefix(p, modulePath) && p != modulePath+"/contractv1" && !hasPathPrefix(p, modulePath+"/policy") {
-				t.Errorf("%s imports %s; the policy core may import only contractv1 from this module", gf.rel, p)
+			if !slices.Contains(policyImports, p) {
+				t.Errorf("%s imports %s; the policy core may import only %v", gf.rel, p, policyImports)
 			}
 		}
 		timeName := importName(gf.file, "time")
@@ -550,6 +554,42 @@ func TestPolicyIsPure(t *testing.T) {
 	}
 	if files == 0 {
 		t.Error("no non-test Go file under policy/")
+	}
+}
+
+// TestPolicyDepsArePure: `go list -deps ./policy` (the whole transitive closure, standard library included)
+// contains no os, io, net or regexp package, nor any package below them, and no package whose path names
+// jsonschema. Source checks see only direct imports; this one sees what contractv1 used to pull in (review 0007:
+// jsonschema/v6, os, io, net/url, regexp). Spec: NFR-15; NFR-17; brief f2-02c item 8.
+func TestPolicyDepsArePure(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skipf("go not on PATH: %v", err)
+	}
+	root, err := filepath.Abs(repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "list", "-deps", "./policy")
+	cmd.Dir = root
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -deps ./policy: %v\n%s", err, stderr.String())
+	}
+	deps := strings.Fields(string(out))
+	if !slices.Contains(deps, modulePath+"/policy") {
+		t.Fatalf("go list -deps ./policy did not list the policy package itself:\n%s", out)
+	}
+	for _, p := range deps {
+		for _, bad := range []string{"os", "io", "net", "regexp"} {
+			if hasPathPrefix(p, bad) {
+				t.Errorf("policy depends on %s (no os, io, net or regexp in its closure)", p)
+			}
+		}
+		if strings.Contains(p, "jsonschema") {
+			t.Errorf("policy depends on %s (no schema validator in its closure)", p)
+		}
 	}
 }
 
