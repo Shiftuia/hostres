@@ -329,6 +329,9 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 	req.resp = make(chan writerResp, 1)
 	select {
 	case d.cmdCh <- req:
+		if d.onCmdQueued != nil {
+			d.onCmdQueued()
+		}
 	case <-d.stopCh:
 		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
 	case <-ctx.Done():

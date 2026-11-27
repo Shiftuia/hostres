@@ -90,6 +90,8 @@ type Daemon struct {
 	// Optional test hooks (zero values use production defaults).
 	randRead              func([]byte) (int, error)
 	txWrap                func(store.Tx) store.Tx
+	onSSEWriteErr         func(error)
+	onCmdQueued           func()
 	httpReadHeaderTimeout time.Duration
 	httpReadTimeout       time.Duration
 	httpIdleTimeout       time.Duration

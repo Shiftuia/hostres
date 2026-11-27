@@ -1042,9 +1042,15 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
 				if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Seq, raw); err != nil {
+					if d.onSSEWriteErr != nil {
+						d.onSSEWriteErr(err)
+					}
 					return
 				}
 				if err := rc.Flush(); err != nil {
+					if d.onSSEWriteErr != nil {
+						d.onSSEWriteErr(err)
+					}
 					return
 				}
 				cursor = int64(ev.Seq)

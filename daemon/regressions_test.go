@@ -512,28 +512,17 @@ func TestR4_4_StopJoinsBlockedStartupBeforeUnlocking(t *testing.T) {
 		startErrCh <- d.Start(context.Background())
 	}()
 
-	select {
-	case <-gate.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start never reached boot_id read")
-	}
+	<-gate.entered
 
 	// Call Stop while boot_id read is blocked: Stop must interrupt Start, join it, and release flock.
-	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := d.Stop(stopCtx); err != nil {
+	if err := d.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
 	// Release the blocked boot_id read AFTER Stop returned: Start must have already aborted and never commit.
 	close(gate.release)
-	select {
-	case err := <-startErrCh:
-		if err == nil {
-			t.Fatal("Start returned nil despite Stop canceling it before phase A")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start goroutine did not exit")
+	if err := <-startErrCh; err == nil {
+		t.Fatal("Start returned nil despite Stop canceling it before phase A")
 	}
 
 	var starts int
@@ -610,25 +599,15 @@ func TestR4_5_FailedTimerCommitRetriesWithBackoffAndPreservesMemInfo(t *testing.
 		h.st.FailNextCommit(errors.New("transient sqlite error"))
 		h.clk.Advance(31 * time.Second)
 
-		// Wait briefly for the timer goroutine to hit the injected failure and mark health failing.
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if h.d.buildHealth().Status == contractv1.HealthStatusFailing {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		// Wait deterministically for the writer loop to hit the failure and arm the 1 s retry timer.
+		h.clk.WaitTimerDeadline(h.clk.Boot() + time.Second)
 		if hl := h.d.buildHealth(); hl.Status != contractv1.HealthStatusFailing {
 			t.Fatalf("health after failed timer commit = %q, want failing", hl.Status)
 		}
 
 		// Advance by the 1 s retry backoff on the injected clock with NO API call: timer must retry and commit!
 		h.clk.Advance(1 * time.Second)
-		select {
-		case <-gotExpired:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timer did not retry after transient failure; no lease_expired received on SSE")
-		}
+		<-gotExpired
 		if hl := h.d.buildHealth(); hl.Status != contractv1.HealthStatusOk {
 			t.Fatalf("health after successful timer retry = %q, want ok", hl.Status)
 		}
@@ -662,14 +641,13 @@ func TestR4_5_FailedTimerCommitRetriesWithBackoffAndPreservesMemInfo(t *testing.
 		qv, _ := contractv1.Decode("lease.schema.json", rawQ)
 		qid := string(qv.(*contractv1.LeaseView).LeaseID)
 
-		// Break meminfo during the timer-driven expiry of sec1.
+		// Break meminfo during the timer-driven expiry of sec1 and wait on the daemon's broadcast channel.
 		fms.failMem.Store(true)
+		ch := h.d.subscribe()
 		h.clk.Advance(31 * time.Second)
 
-		// Wait for autonomous timer tick to grant Q using the preserved lastValidMem.
-		deadline := time.Now().Add(3 * time.Second)
 		granted := false
-		for time.Now().Before(deadline) {
+		for !granted {
 			if snap := h.d.snap.Load(); snap != nil {
 				for _, l := range snap.activeLeases {
 					if l.ID == qid && l.State == string(contractv1.LeaseStateGranted) {
@@ -678,15 +656,12 @@ func TestR4_5_FailedTimerCommitRetriesWithBackoffAndPreservesMemInfo(t *testing.
 					}
 				}
 			}
-			if granted {
-				break
+			if !granted {
+				<-ch
+				ch = h.d.subscribe()
 			}
-			time.Sleep(5 * time.Millisecond)
 		}
 		fms.failMem.Store(false)
-		if !granted {
-			t.Fatal("Q was not granted on timer expiry while meminfo failed; lastValidMem was not preserved")
-		}
 	})
 }
 
@@ -942,8 +917,16 @@ func TestR4_13_SSEPagedCatchUpAndSlowSubscriberDrop(t *testing.T) {
 	}
 
 	// Slow subscriber (real Unix socket): seed enough large-payload events (~1.6 MiB) to overflow
-	// Linux's Unix socket send+recv buffers, never read while the write deadline fires, then drain
-	// and assert the server closed the connection with io.EOF (never a read timeout) mid-stream.
+	// Linux's Unix socket send+recv buffers, wait deterministically via onSSEWriteErr until the
+	// server actually hits its write deadline, then drain and assert io.EOF (never a read timeout)
+	// and fewer than total events delivered.
+	sseDropErrCh := make(chan error, 1)
+	h.d.onSSEWriteErr = func(err error) {
+		select {
+		case sseDropErrCh <- err:
+		default:
+		}
+	}
 	padNote := strings.Repeat("x", 500)
 	const floodEvents = 2500
 	if err := h.st.Write(context.Background(), func(tx store.Tx) error {
@@ -976,10 +959,14 @@ func TestR4_13_SSEPagedCatchUpAndSlowSubscriberDrop(t *testing.T) {
 	if _, err := io.WriteString(rawConn, "GET /v1/events?since=0 HTTP/1.1\r\nHost: hostres\r\nHostres-Contract: 1.0\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
-	// Stall the reader for > sseWriteTimeout (120 ms) while the server fills the socket buffer and hits its write deadline.
-	time.Sleep(350 * time.Millisecond)
+	// Do NOT read until the server signals it actually stalled and hit its write deadline.
+	dropErr := <-sseDropErrCh
+	var dropNetErr net.Error
+	if !errors.Is(dropErr, os.ErrDeadlineExceeded) && (!errors.As(dropErr, &dropNetErr) || !dropNetErr.Timeout()) {
+		t.Fatalf("expected server SSE write deadline error, got %v", dropErr)
+	}
 
-	_ = rawConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = rawConn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var drained bytes.Buffer
 	buf := make([]byte, 16*1024)
 	var readErr error
@@ -1005,22 +992,14 @@ func TestR4_13_SSEPagedCatchUpAndSlowSubscriberDrop(t *testing.T) {
 		t.Fatalf("server delivered all %d/%d events without stalling/dropping slow subscriber", delivered, totalEvents)
 	}
 
-	// Deterministic stalling ResponseWriter subtest: verify SetWriteDeadline is armed and Flush/Write
-	// deadline expiry drops the stream immediately after the stalled write without delivering remaining events.
+	// Deterministic stalling ResponseWriter subtest: verify SetWriteDeadline is armed and Write
+	// deadline expiry drops the stream immediately without delivering remaining events.
+	h.d.onSSEWriteErr = nil
 	staller := newStallingSSEResponseWriter()
 	reqStall := httptest.NewRequest(http.MethodGet, "http://hostres/v1/events?since=0", nil)
 	reqStall.Header.Set(contractHdr, contractVal)
 	reqStall = reqStall.WithContext(context.WithValue(reqStall.Context(), peerCredKey, peerCred{uid: os.Getuid(), pid: os.Getpid()}))
-	doneStall := make(chan struct{})
-	go func() {
-		defer close(doneStall)
-		h.d.serveHTTP(staller, reqStall, false)
-	}()
-	select {
-	case <-doneStall:
-	case <-time.After(3 * time.Second):
-		t.Fatal("httpEvents did not drop stalling ResponseWriter after write deadline")
-	}
+	h.d.serveHTTP(staller, reqStall, false)
 	if !staller.hitDeadline.Load() {
 		t.Fatal("stalling ResponseWriter never hit its write deadline")
 	}
@@ -1059,10 +1038,8 @@ func (w *stallingSSEResponseWriter) Write(p []byte) (int, error) {
 			w.mu.Lock()
 			dl := w.writeDeadline
 			w.mu.Unlock()
-			if !dl.IsZero() {
-				if wait := time.Until(dl); wait > 0 {
-					time.Sleep(wait)
-				}
+			if dl.IsZero() {
+				return 0, errors.New("missing SetWriteDeadline before SSE write")
 			}
 			w.hitDeadline.Store(true)
 			return 0, os.ErrDeadlineExceeded
@@ -1213,20 +1190,17 @@ func TestR4_19_BodylessRoutesAndServerTimeouts(t *testing.T) {
 	}
 
 	// 4. Long-poll outlives httpReadTimeout (150ms) and completes cleanly on its boot-clock deadline.
+	tPoll := h.clk.Boot()
 	pollDone := make(chan int, 1)
 	go func() {
 		status, _ := h.doRaw(false, http.MethodGet, "/v1/leases/"+lid+"?wait_s=5&since_rev="+url.QueryEscape("99"), sec, nil, "")
 		pollDone <- status
 	}()
+	h.clk.WaitTimerDeadline(tPoll + 5*time.Second)
 	time.Sleep(220 * time.Millisecond) // > httpReadTimeout (150ms)
 	h.clk.Advance(5 * time.Second)
-	select {
-	case status := <-pollDone:
-		if status != http.StatusOK {
-			t.Fatalf("long-poll status = %d, want 200", status)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("long-poll did not complete after boot-clock deadline")
+	if status := <-pollDone; status != http.StatusOK {
+		t.Fatalf("long-poll status = %d, want 200", status)
 	}
 }
 
@@ -1756,24 +1730,14 @@ func TestR5_No503AfterEnqueue(t *testing.T) {
 			resCh <- respResult{status: resp.StatusCode, raw: raw, err: rerr}
 		}()
 
-		select {
-		case <-inInsert:
-		case <-time.After(5 * time.Second):
-			t.Fatal("OpenSession never reached INSERT INTO sessions")
-		}
+		<-inInsert
 
 		stopDone := make(chan error, 1)
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			stopDone <- h.d.Stop(ctx)
+			stopDone <- h.d.Stop(context.Background())
 		}()
 		// Wait until Stop has closed stopCh before releasing the write transaction.
-		select {
-		case <-h.d.stopCh:
-		case <-time.After(5 * time.Second):
-			t.Fatal("Stop did not close stopCh")
-		}
+		<-h.d.stopCh
 		close(releaseInsert)
 
 		res := <-resCh
@@ -1801,10 +1765,17 @@ func TestR5_No503AfterEnqueue(t *testing.T) {
 	t.Run("queued unstarted command drained on stop returns internal, never daemon_recovering", func(t *testing.T) {
 		inFirst := make(chan struct{})
 		releaseFirst := make(chan struct{})
+		cmdQueued := make(chan struct{}, 4)
 		var hooked atomic.Bool
 
 		h := newRegHarness(t, func(rh *regHarness) {
 			rh.mutateD = func(d *Daemon) {
+				d.onCmdQueued = func() {
+					select {
+					case cmdQueued <- struct{}{}:
+					default:
+					}
+				}
 				d.txWrap = func(tx store.Tx) store.Tx {
 					return &countingTx{
 						inner: tx,
@@ -1829,6 +1800,7 @@ func TestR5_No503AfterEnqueue(t *testing.T) {
 				peerPID:     os.Getpid(),
 			})
 		}()
+		<-cmdQueued
 		<-inFirst
 
 		// Enqueue a second command behind the blocked first command.
@@ -1841,20 +1813,12 @@ func TestR5_No503AfterEnqueue(t *testing.T) {
 				peerPID:     os.Getpid(),
 			})
 		}()
-		deadline := time.Now().Add(3 * time.Second)
-		for len(h.d.cmdCh) == 0 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-		if len(h.d.cmdCh) == 0 {
-			t.Fatal("second command was not queued in cmdCh")
-		}
+		<-cmdQueued
 
 		// Stop while the second command is sitting in cmdCh, then release the first.
 		stopDone := make(chan error, 1)
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			stopDone <- h.d.Stop(ctx)
+			stopDone <- h.d.Stop(context.Background())
 		}()
 		<-h.d.stopCh
 		close(releaseFirst)
@@ -1902,13 +1866,8 @@ func TestR5_ReadsRespectTimerRetryBackoff(t *testing.T) {
 	h.st.FailNextCommit(errors.New("failing disk"))
 	h.clk.Advance(11 * time.Second)
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if h.d.retryAtBootMs.Load() > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	// Wait deterministically for the writer loop to arm its 1 s retry timer on the fake clock.
+	h.clk.WaitTimerDeadline(h.clk.Boot() + time.Second)
 	if h.d.retryAtBootMs.Load() == 0 {
 		t.Fatal("writer did not arm retry backoff after failed due-work commit")
 	}
@@ -2081,6 +2040,7 @@ func TestR5_StopNeverReturnsEmpty200ForInFlightLongPoll(t *testing.T) {
 	qid := string(qv.(*contractv1.LeaseView).LeaseID)
 	qrev := qv.(*contractv1.LeaseView).Rev
 
+	t0 := h.clk.Boot()
 	type pollResult struct {
 		status int
 		raw    []byte
@@ -2102,46 +2062,31 @@ func TestR5_StopNeverReturnsEmpty200ForInFlightLongPoll(t *testing.T) {
 		resCh <- pollResult{status: resp.StatusCode, raw: raw, err: rerr}
 	}()
 
-	// Wait until the long-poll has registered its 60 s boot-clock timer.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		h.clk.mu.Lock()
-		nTimers := len(h.clk.timers)
-		h.clk.mu.Unlock()
-		if nTimers >= 2 { // writer timer + long-poll timer
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	// Wait deterministically until the long-poll has registered its 60 s boot-clock timer.
+	h.clk.WaitTimerDeadline(t0 + 60*time.Second)
 
-	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := h.d.Stop(stopCtx); err != nil {
+	if err := h.d.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 	h.d = nil
 
-	select {
-	case res := <-resCh:
-		if res.err != nil {
-			// A closed connection is an acceptable alternative to 503.
-			return
-		}
-		if res.status == http.StatusOK && len(bytes.TrimSpace(res.raw)) == 0 {
-			t.Fatal("in-flight long-poll received empty 200 OK during Stop")
-		}
-		if res.status != http.StatusServiceUnavailable {
-			t.Fatalf("in-flight long-poll during Stop got HTTP %d %q, want 503", res.status, res.raw)
-		}
-		ev, err := contractv1.Decode("error.schema.json", res.raw)
-		if err != nil {
-			t.Fatalf("decode 503 error: %v\n%s", err, res.raw)
-		}
-		er := ev.(*contractv1.ErrorReply)
-		if er.Code != contractv1.ErrorCodeDaemonRecovering || er.RetryAfterS == nil || *er.RetryAfterS < 1 {
-			t.Fatalf("503 reply = %+v, want daemon_recovering with retry_after_s >= 1", er)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("in-flight long-poll did not complete during Stop")
+	res := <-resCh
+	if res.err != nil {
+		// A closed connection is an acceptable alternative to 503.
+		return
+	}
+	if res.status == http.StatusOK && len(bytes.TrimSpace(res.raw)) == 0 {
+		t.Fatal("in-flight long-poll received empty 200 OK during Stop")
+	}
+	if res.status != http.StatusServiceUnavailable {
+		t.Fatalf("in-flight long-poll during Stop got HTTP %d %q, want 503", res.status, res.raw)
+	}
+	ev, err := contractv1.Decode("error.schema.json", res.raw)
+	if err != nil {
+		t.Fatalf("decode 503 error: %v\n%s", err, res.raw)
+	}
+	er := ev.(*contractv1.ErrorReply)
+	if er.Code != contractv1.ErrorCodeDaemonRecovering || er.RetryAfterS == nil || *er.RetryAfterS < 1 {
+		t.Fatalf("503 reply = %+v, want daemon_recovering with retry_after_s >= 1", er)
 	}
 }

@@ -27,10 +27,11 @@ import (
 
 // fakeClock is a deterministic Clock for client regression tests (no time.Sleep/time.After decisions).
 type fakeClock struct {
-	mu     sync.Mutex
-	wall   time.Time
-	boot   time.Duration
-	timers []*fakeTimer
+	mu       sync.Mutex
+	wall     time.Time
+	boot     time.Duration
+	timers   []*fakeTimer
+	timerSig chan struct{}
 }
 
 type fakeTimer struct {
@@ -43,8 +44,16 @@ type fakeTimer struct {
 
 func newFakeClock() *fakeClock {
 	return &fakeClock{
-		wall: time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC),
-		boot: 100 * time.Second,
+		wall:     time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC),
+		boot:     100 * time.Second,
+		timerSig: make(chan struct{}, 1),
+	}
+}
+
+func (c *fakeClock) notifyTimerLocked() {
+	select {
+	case c.timerSig <- struct{}{}:
+	default:
 	}
 }
 
@@ -69,6 +78,7 @@ func (c *fakeClock) TimerAt(deadline time.Duration) clock.Timer {
 		close(ft.ch)
 	} else {
 		c.timers = append(c.timers, ft)
+		c.notifyTimerLocked()
 	}
 	return ft
 }
@@ -95,32 +105,50 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func (c *fakeClock) WaitTimers(minCount int) {
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+// WaitTimerDeadline blocks until an active timer with the exact deadline want is registered on c.
+func (c *fakeClock) WaitTimerDeadline(want time.Duration) {
+	for {
 		c.mu.Lock()
-		n := 0
 		for _, ft := range c.timers {
-			if !ft.stopped && !ft.closed {
-				n++
+			if !ft.stopped && !ft.closed && ft.deadline == want {
+				c.mu.Unlock()
+				return
 			}
 		}
 		c.mu.Unlock()
-		if n >= minCount {
-			return
-		}
-		time.Sleep(time.Millisecond)
+		<-c.timerSig
 	}
 }
 
-func (c *fakeClock) pump(step time.Duration, stop <-chan struct{}) {
+// autoAdvance advances c to the earliest active timer whenever one is registered, until stop is closed.
+// Use only when every registered timer is a backoff timer (no concurrent attempt deadline timer).
+func (c *fakeClock) autoAdvance(stop <-chan struct{}) {
 	for {
+		c.mu.Lock()
+		var earliest time.Duration
+		found := false
+		for _, ft := range c.timers {
+			if ft.stopped || ft.closed {
+				continue
+			}
+			if !found || ft.deadline < earliest {
+				earliest = ft.deadline
+				found = true
+			}
+		}
+		var delta time.Duration
+		if found && earliest > c.boot {
+			delta = earliest - c.boot
+		}
+		c.mu.Unlock()
+		if found {
+			c.Advance(delta)
+			continue
+		}
 		select {
+		case <-c.timerSig:
 		case <-stop:
 			return
-		default:
-			c.Advance(step)
-			time.Sleep(time.Millisecond)
 		}
 	}
 }
@@ -354,7 +382,7 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 		}
 		stop := make(chan struct{})
 		defer close(stop)
-		go clk.pump(500*time.Millisecond, stop)
+		go clk.autoAdvance(stop)
 
 		_, err = c.OpenSession(context.Background(), contractv1.SessionOpen{
 			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
@@ -411,7 +439,7 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 		clk := newFakeClock()
 		stop := make(chan struct{})
 		defer close(stop)
-		go clk.pump(500*time.Millisecond, stop)
+		go clk.autoAdvance(stop)
 
 		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
 		if err != nil {
@@ -514,14 +542,10 @@ func TestR4_9_ResumeUsesWireTTLFromHeartbeat(t *testing.T) {
 
 				wantInterval := time.Duration(max(1, ttl/3)) * time.Second
 				const wantRunBeats = 6
-				for i := range wantRunBeats {
-					clk.WaitTimers(1)
+				for range wantRunBeats {
+					clk.WaitTimerDeadline(clk.Boot() + wantInterval)
 					clk.Advance(wantInterval)
-					select {
-					case <-hbArrived:
-					case <-time.After(5 * time.Second):
-						t.Fatalf("heartbeat %d did not arrive after advancing %v", i+1, wantInterval)
-					}
+					<-hbArrived
 				}
 				cancel()
 				if err := <-runDone; !errors.Is(err, context.Canceled) {
@@ -868,7 +892,7 @@ func TestR4_15_OutboundValidationAndForwardCompatibleInbound(t *testing.T) {
 		clk := newFakeClock()
 		stop := make(chan struct{})
 		defer close(stop)
-		go clk.pump(500*time.Millisecond, stop)
+		go clk.autoAdvance(stop)
 
 		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
 		if err != nil {
@@ -936,27 +960,46 @@ func TestR4_15_OutboundValidationAndForwardCompatibleInbound(t *testing.T) {
 // and subsequent attempts are cancelled promptly at the injected-clock recovery deadline.
 func TestR4_16_RecoveryExhaustionPreservesTypedErrorAndBoundsInFlightAttempt(t *testing.T) {
 	t.Run("exhaustion preserves both ErrUnavailable and daemon_recovering *client.Error", func(t *testing.T) {
+		served503 := make(chan struct{}, 32)
 		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"code":"daemon_recovering","message":"phase A pending","retry_after_s":2}`))
+			served503 <- struct{}{}
 		}))
 		clk := newFakeClock()
-		stop := make(chan struct{})
-		defer close(stop)
-		go clk.pump(500*time.Millisecond, stop)
-
 		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = c.Health(context.Background())
-		if !errors.Is(err, client.ErrUnavailable) {
-			t.Fatalf("err = %v, want errors.Is(ErrUnavailable)", err)
+		t0 := clk.Boot()
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Health(context.Background())
+			done <- err
+		}()
+
+		var finalErr error
+	loop:
+		for {
+			select {
+			case finalErr = <-done:
+				break loop
+			case <-served503:
+				now := clk.Boot()
+				next := min(now+2*time.Second, t0+30*time.Second)
+				if next > now {
+					clk.WaitTimerDeadline(next)
+					clk.Advance(next - now)
+				}
+			}
+		}
+		if !errors.Is(finalErr, client.ErrUnavailable) {
+			t.Fatalf("err = %v, want errors.Is(ErrUnavailable)", finalErr)
 		}
 		var ce *client.Error
-		if !errors.As(err, &ce) {
-			t.Fatalf("err = %v, want errors.As(*client.Error)", err)
+		if !errors.As(finalErr, &ce) {
+			t.Fatalf("err = %v, want errors.As(*client.Error)", finalErr)
 		}
 		if ce.Code != contractv1.ErrorCodeDaemonRecovering || ce.StatusCode != http.StatusServiceUnavailable || ce.RetryAfterS != 2 {
 			t.Fatalf("recovered *client.Error = %+v", ce)
@@ -990,36 +1033,29 @@ func TestR4_16_RecoveryExhaustionPreservesTypedErrorAndBoundsInFlightAttempt(t *
 			t.Fatal(err)
 		}
 
+		t0 := clk.Boot()
 		done := make(chan error, 1)
 		go func() {
 			_, err := c.Health(context.Background())
 			done <- err
 		}()
 
-		// Advance 10 s on fake clock so attempt 2 starts.
-		clk.WaitTimers(1)
+		// Wait specifically for the 10 s retry_after_s backoff timer after attempt 1's 503.
+		clk.WaitTimerDeadline(t0 + 10*time.Second)
 		clk.Advance(10 * time.Second)
-		select {
-		case <-secondEntered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("attempt 2 did not start")
-		}
+		<-secondEntered
 
-		// Advance to the 30 s recovery deadline while attempt 2 is hung on the server.
-		clk.WaitTimers(1)
+		// Wait for attempt 2's 30 s recovery deadline timer while attempt 2 is hung on the server.
+		clk.WaitTimerDeadline(t0 + 30*time.Second)
 		clk.Advance(20 * time.Second)
 
-		select {
-		case err := <-done:
-			if !errors.Is(err, client.ErrUnavailable) {
-				t.Fatalf("err = %v, want ErrUnavailable", err)
-			}
-			var ce *client.Error
-			if !errors.As(err, &ce) || ce.Code != contractv1.ErrorCodeDaemonRecovering {
-				t.Fatalf("err = %v, want *client.Error with code daemon_recovering", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("in-flight attempt was not cancelled at the injected-clock recovery deadline")
+		err = <-done
+		if !errors.Is(err, client.ErrUnavailable) {
+			t.Fatalf("err = %v, want ErrUnavailable", err)
+		}
+		var ce *client.Error
+		if !errors.As(err, &ce) || ce.Code != contractv1.ErrorCodeDaemonRecovering {
+			t.Fatalf("err = %v, want *client.Error with code daemon_recovering", err)
 		}
 	})
 
@@ -1051,6 +1087,7 @@ func TestR4_16_RecoveryExhaustionPreservesTypedErrorAndBoundsInFlightAttempt(t *
 			t.Fatal(err)
 		}
 
+		t0 := clk.Boot()
 		done := make(chan error, 1)
 		go func() {
 			_, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
@@ -1059,21 +1096,13 @@ func TestR4_16_RecoveryExhaustionPreservesTypedErrorAndBoundsInFlightAttempt(t *
 			done <- err
 		}()
 
-		select {
-		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("request did not reach server")
-		}
-		clk.WaitTimers(1)
+		<-entered
+		clk.WaitTimerDeadline(t0 + 5*time.Second)
 		clk.Advance(5 * time.Second)
 
-		select {
-		case err := <-done:
-			if !errors.Is(err, client.ErrOutcomeUnknown) {
-				t.Fatalf("timed-out post-dial OpenSession = %v, want ErrOutcomeUnknown", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("Options.Timeout did not abort hung attempt on injected clock")
+		err = <-done
+		if !errors.Is(err, client.ErrOutcomeUnknown) {
+			t.Fatalf("timed-out post-dial OpenSession = %v, want ErrOutcomeUnknown", err)
 		}
 	})
 }
@@ -1206,19 +1235,18 @@ func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		t0 := clk.Boot()
 		waitErr := make(chan error, 1)
 		go func() { waitErr <- l.Wait(context.Background()) }()
 
-		// Wait for the 1 s retry_after_s backoff timer after the 503, then advance 1 s.
-		clk.WaitTimers(1)
+		// Wait specifically for the 1 s retry_after_s backoff timer (distinct from attempt 1's 65 s deadline).
+		clk.WaitTimerDeadline(t0 + time.Second)
 		clk.Advance(time.Second)
 
 		select {
 		case <-secondEntered:
 		case err := <-waitErr:
 			t.Fatalf("Wait exited before second attempt: %v", err)
-		case <-time.After(5 * time.Second):
-			t.Fatal("second long-poll attempt never started")
 		}
 
 		// Advance 60 s (well past the 30 s recovery budget): the healthy long-poll MUST stay alive.
@@ -1237,13 +1265,8 @@ func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
 
 		// Daemon grants the lease after 60 s: Lease.Wait must succeed.
 		close(releaseGrant)
-		select {
-		case err := <-waitErr:
-			if err != nil {
-				t.Fatalf("Lease.Wait after recovery + 60s long-poll failed: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("Lease.Wait did not finish after grant")
+		if err := <-waitErr; err != nil {
+			t.Fatalf("Lease.Wait after recovery + 60s long-poll failed: %v", err)
 		}
 		if l.View().State != contractv1.LeaseStateGranted {
 			t.Fatalf("lease state = %s, want granted", l.View().State)
@@ -1254,6 +1277,7 @@ func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
 	})
 
 	t.Run("continuous 503 on long-poll still exhausts at 30s", func(t *testing.T) {
+		served503 := make(chan struct{}, 16)
 		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
@@ -1266,6 +1290,7 @@ func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
 			default:
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"code":"daemon_recovering","message":"still recovering","retry_after_s":5}`))
+				served503 <- struct{}{}
 			}
 		}))
 
@@ -1287,11 +1312,24 @@ func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		stop := make(chan struct{})
-		defer close(stop)
-		go clk.pump(time.Second, stop)
+		t0 := clk.Boot()
+		waitErr := make(chan error, 1)
+		go func() { waitErr <- l.Wait(context.Background()) }()
 
-		err = l.Wait(context.Background())
+	loop:
+		for {
+			select {
+			case err = <-waitErr:
+				break loop
+			case <-served503:
+				now := clk.Boot()
+				next := min(now+5*time.Second, t0+30*time.Second)
+				if next > now {
+					clk.WaitTimerDeadline(next)
+					clk.Advance(next - now)
+				}
+			}
+		}
 		if !errors.Is(err, client.ErrUnavailable) {
 			t.Fatalf("Wait under continuous 503 = %v, want ErrUnavailable", err)
 		}
@@ -1324,13 +1362,15 @@ func TestR5_UncappedRetryAfterCappedAt30s(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t0 := clk.Boot()
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Health(context.Background())
 		done <- err
 	}()
 
-	clk.WaitTimers(1)
+	// Wait for the exact capped 30 s timer (proves retry_after_s=3600 was capped to 30 s).
+	clk.WaitTimerDeadline(t0 + 30*time.Second)
 	// At 29 s, the capped 30 s wait must still be pending.
 	clk.Advance(29 * time.Second)
 	select {
@@ -1341,13 +1381,8 @@ func TestR5_UncappedRetryAfterCappedAt30s(t *testing.T) {
 
 	// At 30 s (not 3600 s!), the retry must fire and succeed.
 	clk.Advance(time.Second)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Health retry after capped 30s retry_after_s failed: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("retry_after_s=3600 was not capped at 30 s")
+	if err := <-done; err != nil {
+		t.Fatalf("Health retry after capped 30s retry_after_s failed: %v", err)
 	}
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("hits = %d, want 2", got)

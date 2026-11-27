@@ -37,11 +37,7 @@ func TestLinuxBootSchedulerSingleGoroutineAndOrder(t *testing.T) {
 		timers[i].Stop()
 	}
 	for i := 0; i < total; i += 2 {
-		select {
-		case <-timers[i].C():
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timer %d did not fire", i)
-		}
+		<-timers[i].C()
 	}
 	for i := 1; i < total; i += 2 {
 		select {
@@ -66,8 +62,8 @@ func TestLinuxBootSchedulerFallbackNeverPanics(t *testing.T) {
 	imm := s.timerAt(bootNow())
 	select {
 	case <-imm.C():
-	case <-time.After(time.Second):
-		t.Fatal("immediate fallback timer did not fire")
+	default:
+		t.Fatal("immediate fallback timer did not close synchronously")
 	}
 
 	// Future timers fire in order; stopped timer never fires.
@@ -77,16 +73,8 @@ func TestLinuxBootSchedulerFallbackNeverPanics(t *testing.T) {
 	tStopped := s.timerAt(base + 25*time.Millisecond)
 	tStopped.Stop()
 
-	select {
-	case <-tEarly.C():
-	case <-time.After(2 * time.Second):
-		t.Fatal("early fallback timer did not fire")
-	}
-	select {
-	case <-tLate.C():
-	case <-time.After(2 * time.Second):
-		t.Fatal("late fallback timer did not fire")
-	}
+	<-tEarly.C()
+	<-tLate.C()
 	select {
 	case <-tStopped.C():
 		t.Fatal("stopped fallback timer fired")

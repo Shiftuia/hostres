@@ -23,10 +23,11 @@ import (
 )
 
 type testClock struct {
-	mu     sync.Mutex
-	wall   time.Time
-	boot   time.Duration
-	timers map[*testTimer]struct{}
+	mu       sync.Mutex
+	wall     time.Time
+	boot     time.Duration
+	timers   map[*testTimer]struct{}
+	timerSig chan struct{}
 }
 
 type testTimer struct {
@@ -49,9 +50,32 @@ func (ft *testTimer) Stop() {
 
 func newTestClock() *testClock {
 	return &testClock{
-		wall:   time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC),
-		boot:   time.Hour,
-		timers: make(map[*testTimer]struct{}),
+		wall:     time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC),
+		boot:     time.Hour,
+		timers:   make(map[*testTimer]struct{}),
+		timerSig: make(chan struct{}, 1),
+	}
+}
+
+func (c *testClock) notifyTimerLocked() {
+	select {
+	case c.timerSig <- struct{}{}:
+	default:
+	}
+}
+
+// WaitTimerDeadline blocks until an active timer with the exact deadline want is armed on c.
+func (c *testClock) WaitTimerDeadline(want time.Duration) {
+	for {
+		c.mu.Lock()
+		for ft := range c.timers {
+			if !ft.done && ft.deadline == want {
+				c.mu.Unlock()
+				return
+			}
+		}
+		c.mu.Unlock()
+		<-c.timerSig
 	}
 }
 
@@ -108,6 +132,7 @@ func (c *testClock) TimerAt(deadline time.Duration) clock.Timer {
 		return ft
 	}
 	c.timers[ft] = struct{}{}
+	c.notifyTimerLocked()
 	return ft
 }
 
