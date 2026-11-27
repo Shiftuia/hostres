@@ -1,0 +1,205 @@
+# Acceptance tests: Ф2 step 3 (slots-mode daemon + Go client)
+
+These tests define "done" for ADR-0001 §16 row 3 and the S-16 row "3" of `docs/acceptance-scenarios.md`. That covers the slots-mode API, reclaim phase A, retention GC and the Go client package. Brief: `plan/f2-03a-acceptance.md`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+
+Until `clock/`, `daemon/` and `client/` exist, this package does not compile, so `make check` stops at `go vet ./...`. That is expected.
+
+## Run
+```
+go test ./acceptance/step3/                       # everything
+go test ./acceptance/step3/ -run 'TestS14' -v     # one scenario
+```
+- **Runtime.** Each test starts one or more daemons in-process on unix sockets in a fresh `os.MkdirTemp("", "hr3")` directory. The path must stay under 100 bytes, so a very long `$TMPDIR` fails the test with a message saying so.
+- **State.** State and databases live in `t.TempDir()`.
+- **Fakes.** The fake clock, ProcFS and DevFS are owned by the tests (`fakes_test.go`).
+- **No network, no regex.** Nothing is used beyond the unix sockets, and there is no regex.
+
+## What the implementation must provide
+Three packages. The tests use nothing else of them.
+
+### `github.com/Shiftuia/hostres/clock` (ADR-0001 §15 `Clock`)
+```go
+type Timer interface {
+	C() <-chan struct{} // closed once the boot clock reaches the deadline
+	Stop()              // after Stop the channel is never closed (unless it already was)
+}
+type Clock interface {
+	Wall() time.Time                      // wall clock: display and *_at_ms columns only
+	Boot() time.Duration                  // boot clock (CLOCK_BOOTTIME / CLOCK_MONOTONIC on macOS): decisions
+	TimerAt(deadline time.Duration) Timer // fires once Boot() >= deadline; at once if already reached
+}
+func Real() Clock
+```
+- **Who uses it.** The daemon and the client take every reading and every wait from their `Clock`: deadlines, long-poll `wait_s` and retry backoff. Neither calls `time.Now`, `time.Sleep` or `time.After` for decisions.
+- **The test fake** (`fakeClock`):
+  - `Advance(d)` moves both clocks and closes due timers;
+  - `StepWall(d)` moves only the wall clock;
+  - `Reboot(downtime)` restarts the boot clock at 7 s and drops the pending timers.
+
+### `github.com/Shiftuia/hostres/daemon`
+```go
+type Config struct { // contracts/README.md "Config"; TOML parsing is not tested in this step
+	Mode                    contractv1.Mode // required: "" fails New (FR-76)
+	HostID                  string
+	StateDir                string // hostres.lock (flock, FR-64) and tokens/<tenant> (0600, ADR-0001 §11)
+	SocketDir               string // created 0700 if missing; holds hostres.sock and admin.sock
+	MemReserveMiB, MemLiveFloorMiB int64
+	MemMaxPct, InteractiveMaxPerTenant, GPULockDelayS, DrainAlertS, WaitAlertS int
+}
+func DefaultConfig() Config // the contracts/README.md defaults; Mode ""; HostID = hostname
+type Options struct {
+	Store  *store.Store // opened by the caller; Start migrates it up; the daemon never closes it
+	Clock  clock.Clock
+	ProcFS fs.FS // /proc: "sys/kernel/random/boot_id", "meminfo" (MemTotal, MemAvailable in kB)
+	DevFS  fs.FS // /dev: the GPU is present iff "dri/renderD<N>" exists, 128 ≤ N ≤ 255 (render_minor = lowest N)
+}
+func New(Config, Options) (*Daemon, error) // validates the config (ranges of contracts/README.md); no IO
+func (*Daemon) Start(ctx context.Context) error
+func (*Daemon) Stop(ctx context.Context) error
+```
+More fields may be added for later steps (PeerCred, PidWatcher, Systemd, CgroupFS). Their zero values must keep slots mode working as specified here.
+
+**Lifecycle.** Start does these in order:
+1. Takes the flock. A second daemon on a locked state directory fails Start and writes nothing.
+2. Listens on `<SocketDir>/hostres.sock` and `<SocketDir>/admin.sock`.
+3. Runs reclaim phase A: it reads the boot id from ProcFS outside any transaction, then commits one `store.Write`.
+4. Returns, and from then on serves every call.
+
+Until phase A commits, every call on either socket answers `503 daemon_recovering` with `retry_after_s`. If Start returns an error, the daemon holds no lock and no socket. If the phase A commit fails, Start either returns the error or retries; in both cases exactly one phase A commits in the end (S-13 step 3). Stop closes the sockets and releases the lock. **Stop commits nothing**, so as far as state goes a test's Stop is a kill. A restart is Stop, a new `New` + `Start` on the same state directory, and the database file reopened.
+
+**Wire.** The routes and status codes are those of `contracts/README.md`:
+- A new lease answers 201 and a replay 200.
+- Tokens are read from `StateDir/tokens/<tenant>` (whitespace trimmed).
+- `grant.env.HOSTRES_ENDPOINT` is `unix://<SocketDir>/hostres.sock`.
+- Events are SSE (`text/event-stream`). Each message has `id: <seq>` and one `data:` line holding the event JSON; other fields and comments are allowed. The stream stays open and delivers new events as they commit.
+- Every reply carries `Hostres-Contract` with major 1. A request with another major answers 426 `unsupported_version`.
+
+### `github.com/Shiftuia/hostres/client` (docs/client-integration.md §5)
+This is §5 with the generated names: `contractv1.LeaseView` for `Lease` and `contractv1.EventRecord` for `Event`. The tests call:
+```go
+type Options struct { Endpoint string; Clock clock.Clock; HTTP *http.Client; Retry RetryPolicy } // nil HTTP: unix socket
+func New(Options) (*Client, error); func NewAdmin(Options) (*Admin, error)   // Admin: Endpoint = admin.sock
+(*Client) OpenSession(ctx, contractv1.SessionOpen) (*Session, error)
+(*Client) ResumeSession(ctx, uuid.UUID, secret string) (*Session, error)   // heartbeat; ErrSessionEnded
+(*Client) Status / Metrics / Health(ctx) (contractv1.Status / Metrics / Health, error)
+(*Client) Events(ctx, Cursor) (<-chan contractv1.EventRecord, <-chan error) // Cursor{Instance uuid.UUID; Seq int64}
+(*Client) Confirm(ctx, uuid.UUID) (contractv1.LeaseView, error)
+(*Client) Reader(sid uuid.UUID, secret string) *Reader; (*Reader) Lease(ctx, id); (*Reader) ByRequest(ctx, requestID)
+(*Admin) SetSwitch(ctx, contractv1.SwitchSet) (contractv1.SwitchRecord, error); (*Admin) Revoke(ctx, id, contractv1.RevokeRequest)
+(*Session) ID() uuid.UUID; Secret() string; Submit; Acquire; Cancel; Close(ctx, contractv1.Outcome) error
+(*Lease) ID() uuid.UUID; Seq() int64; View() contractv1.LeaseView; Env() []string; Wait(ctx) error
+(*Lease) Release(ctx, contractv1.Outcome) (contractv1.ReleaseReceipt, error); FinalUsage(ctx) (contractv1.UsageSummary, error)
+func Inherited() (InheritedLease, bool); (InheritedLease) Covers(contractv1.LeaseRequest) bool
+type Error struct { Code contractv1.ErrorCode; LeaseID uuid.UUID; LeaseState contractv1.LeaseState; EndReason contractv1.EndReason }
+var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown, ErrUnknownLease error
+```
+`uuid` is `github.com/google/uuid`, already in go.sum. §5 also lists `Session.Run` and `Lease.Watch`; they are not exercised here.
+
+**Errors.**
+- Every non-2xx reply is returned as an error for which `errors.As(err, **client.Error)` holds. `Code` is the reply's code, and the lease fields are copied from the reply.
+- The error also matches the sentinel for its code: `session_ended`, `unknown_lease` and `cursor_unknown`.
+- `Wait` and `Acquire` on a lease that ends `timed_out` return an error matching `ErrWaitTimeout`.
+- `Events` sends one error on its error channel and closes its event channel. On `cursor_unknown` that error matches `ErrCursorUnknown`.
+
+**Unreachable** (§0). After connect failures on 3 attempts in 5 s (backoff 1 s, 2 s, 2 s), the call returns `ErrUnavailable`. On `503`, the client retries after `retry_after_s` for at most 30 s, then returns `ErrUnavailable`. All of these waits run on `Options.Clock`.
+
+## Pinned semantics
+These are rules the ADR leaves open; the tests fix them as follows.
+1. **Work that falls due runs before every call** (S-16 "tick").
+   - Before the daemon answers any call, it commits all time-driven work due at its clock reading: session expiry, wait timeouts and the pass after them, lock-delay ends, alerts, the clock re-base and GC. So after `Advance(d)`, the next call sees every result.
+   - The same work also runs on its own through `Clock.TimerAt`, with no call (`TestTimeDrivenWorkRunsWithoutACall`).
+2. **No spontaneous writes.**
+   - The daemon commits only for a call or for work that fell due on its clock.
+   - A call that changes nothing commits nothing.
+   - So `FailNextCommit` armed right before a call hits that call's own transaction.
+3. **The submit reply is the state after the enqueue's pass.** A fitting request answers `granted`, and a try-once request that is not picked answers `timed_out` (NFR-7, FR-34).
+4. **Authentication.**
+   - **Lease routes** (`/v1/leases/{id}…`):
+     - a missing secret, or one that matches no session, gives 401 `unauthorized`;
+     - a secret of another session gives 403 `not_owner`;
+     - an unknown id with a valid secret gives 404 `unknown_lease`.
+   - **Session routes** (`/v1/sessions/{sid}/…`):
+     - an unknown or garbage-collected `sid` gives 404 `unknown_session`;
+     - a secret that is not `sid`'s gives 401 (S-12c).
+   - **Ended sessions.** An ended session's secret still authenticates reads and release replays (FR-25).
+   - **Tenant tokens.** A wrong tenant token gives 401. A missing one may give 400 (the schema requires it) or 401 (FR-2); see the questions.
+5. **Confirm in slots mode** checks only the lease state (ADR-0001 §7.2):
+   - `granted` gives 200; the first one sets `confirmed_at` and bumps `rev`, and later ones change nothing;
+   - `queued` gives 409 `invalid_transition`, and an ended lease gives its 410 tombstone;
+   - each denial emits one `lease_confirm_denied` with `{cause: not_granted, lease_state, peer_pid}`. `peer_pid` is the caller's pid from the socket peer credentials.
+6. **Session close**:
+   - queued leases end `cancelled(session_closed)`;
+   - granted leases end `released(session_closed)`, with the close outcome as the lease `outcome`;
+   - a repeated close answers 200 with the closed view and no secret.
+7. **Health.**
+   - After a failed commit, health is `failing` with `db_writable` failed until the next commit succeeds.
+   - On a fresh slots daemon with these fakes, no check is `failed` and the status is `ok`.
+   - After a wall/boot divergence over 2 s, `clock_monotonic` is `failed`, and one `clock_rebased` is committed at the latest by the next call.
+8. **Long-poll.** `wait_s` runs on the daemon's boot clock.
+9. **GC timing.** GC is due once 24 h of boot clock have passed since the last run, or since the start.
+10. **Slots lock delay** (FR-51). It starts only when a GPU lease ends `expired`. It lasts until that lease's `ended_at` + `gpu_lock_delay_s`, and `status.capacity.gpu.lock_delay_until` shows it. A clean release has no delay.
+11. **End times.** A lease ended by session expiry may end at the deadline or at the moment the daemon handles it. The tests allow up to 1 s between the two. Hold times that end through a call are exact boot-clock differences.
+12. **Kept wait status.** A `timed_out` view carries its last `wait` (FR-14), and the policy needs each queued lease's last published reasons (`policy.Queued.Published`). The DDL has no column for either. Rebuilding both from the lease's last `lease_wait_changed` payload is allowed: the reference oracle did that, and emitted one more `lease_wait_changed` in the timeout transaction when the digest differed.
+
+## Tests and the spec item each pins (AC-1)
+| test | file | spec |
+|---|---|---|
+| `TestS2eSlotsModeFence` (S-2a in slots, S-2b in slots, FR-51 lock delay, clean release) | scenarios_test.go | **S-2e**; ADR §3, §7.2, §9; FR-17, FR-20, FR-25, FR-51, FR-78 |
+| `TestS5CancelBySessionAndRequestID` (5a, 5b, 5c) | scenarios_test.go | **S-5**; §2 (X-2); FR-10, FR-15, FR-24 |
+| `TestS6VariantsReplayAfterLostReply` | scenarios_test.go | **S-6**; §2 (X-12); FR-10, FR-14 |
+| `TestS7RequestIDReusedInNewSession` | scenarios_test.go | **S-7**; §2; FR-3, FR-10, FR-25 |
+| `TestS10BackwardWallClockStep` (7 points) | scenarios_test.go | **S-10**; §2 Clock; FR-4, FR-7, FR-14, FR-38 |
+| `TestS11TerminalEventsCarryUsage` (4 holding paths, queued endings, invalid examples) | scenarios_test.go | **S-11** steps 1–3 without draining; §3, §13; FR-26, FR-65, FR-87, FR-91 |
+| `TestClientProjectionReadsTheViewOnATrigger` | client_test.go | **S-11 step 4**; §14; FR-26 |
+| `TestS12LookupByRequestAfterLostSubmit` (steps 1–4, 12b–12e) | scenarios_test.go | **S-12**; §2 (V-4), §14; FR-25, FR-27; NFR-14 |
+| `TestS13ResetReceipt` | scenarios_test.go | **S-13** steps 1–3; §8, §13; FR-61, FR-87 |
+| `TestS14RestartCloseToTheTimeout` (steps 1–3, 14b, 14c, 14d) | scenarios_test.go | **S-14**, with real in-process restarts; §5.4, §8; FR-7, FR-14, FR-39, FR-61 |
+| `TestEveryErrorCodeIsReachable` (19 codes) | api_test.go | contracts/README.md status table; error.schema.json; NFR-11 |
+| `TestCallsBeforePhaseACommitAnswerRecovering` | api_test.go | §8; FR-63 |
+| `TestEveryMutationGoesThroughTheWriter` | api_test.go | anti-cheat (behavioural); §1, §15; FR-65, FR-91; NFR-2 |
+| `TestStatusMetricsHealthInSlotsMode` | api_test.go | §5.1, §9, §14; FR-32, FR-34, FR-71, FR-78, FR-79, FR-85, FR-90, FR-91 |
+| `TestPauseSwitch`, `TestRevoke` | api_test.go | §3, §10; FR-70, FR-71, FR-73, FR-74 |
+| `TestSessionLifecycle` | api_test.go | §2, §3, §11; FR-1, FR-2, FR-3, FR-4 |
+| `TestLongPollOnRev` | api_test.go | FR-22 |
+| `TestRestartKeepsSessionsAndLeases` | api_test.go | §2, §8; FR-6, FR-9, FR-60 |
+| `TestSecondDaemonOnTheStateDirIsRefused` | api_test.go | §1; FR-64 |
+| `TestConfigRequiresMode` | api_test.go | §9; contracts/README.md config; FR-72, FR-76 |
+| `TestDueWorkRunsBeforeEveryCall` | api_test.go | pinned rule 1; §1; FR-4, FR-14, FR-34, FR-65 |
+| `TestTimeDrivenWorkRunsWithoutACall` | api_test.go | §1 (B18); FR-4, FR-34, FR-86 |
+| `TestEventStreamAndCursor` | api_test.go | §14 (G-13); FR-9, FR-86 |
+| `TestSlotsGrant` | api_test.go | §2 grant env, §9; FR-13, FR-44, FR-78, FR-79 |
+| `TestReplayIsCanonicalAfterDefaults`, `TestEnqueueRules` | api_test.go | §2 (H-11), §5.2; FR-10, FR-11, FR-12 |
+| `TestClientSessionAndLease` | client_test.go | FR-96, FR-44; client-integration §5 |
+| `TestClientTypedErrors` | client_test.go | client-integration §5 (Error, Err*) |
+| `TestClientReplayAndCancelByRequest` | client_test.go | replay idempotency; §2; FR-10, FR-24 |
+| `TestClientAcquireWaitsForTheGrant` | client_test.go | §5 Acquire/Wait; FR-22, FR-33 |
+| `TestClientResumeSessionAfterRestart` | client_test.go | §2 (H-7); FR-6, FR-60 |
+| `TestClientUnavailable` (no daemon, 503 > 30 s, 503 that clears) | client_test.go | client-integration §0; FR-63 |
+| `TestClientCursorResumesAcrossRestart` | client_test.go | cursor resume across a restart; §14; FR-86 |
+| `TestClientCursorUnknownAfterRestore` | client_test.go | cursor resume across a restore (new instance_id → resync); §9, §14 |
+| `TestClientInheritedCovers` | client_test.go | §2 (X-4, G-11); FR-19, FR-47 |
+| `TestClientAdmin` | client_test.go | client-integration §5 Admin; FR-73, FR-74 |
+| `TestDaemonWritesOnlyThroughTheStoreWriter` | source_test.go | anti-cheat (source); §1, §15; NFR-2 |
+| `TestDaemonDrivesThePolicyCore` | source_test.go | §1, §5, §8; NFR-5 |
+| `TestClientIsAThinHTTPClient`, `TestNoRegexpInStepThreePackages` | source_test.go | FR-96; NFR-17 |
+
+**Contract validation (NFR-3).** `harness.do` checks every request body against its schema before sending it. Every 2xx body is decoded with `contractv1.Decode` against the expected schema. Every other body is decoded as `error.schema.json`, with the HTTP status the contracts table gives its code. `readSSE` decodes every event as `event.schema.json` and checks `id` = `seq`.
+
+## Coverage of S-16 row 3 (AC-1)
+Slots mode never enters `draining`, so each step that depends on a populated slice checks the documented slots result instead:
+
+| scenario | how it is covered |
+|---|---|
+| S-2e | S-2a step 4 gives the same denial; S-2b ends `expired` at once, and M is granted. FR-51 and its clean-release counterpart are covered too. |
+| S-5 | 5c ends `released`, not `draining`. |
+| S-6, S-10, S-12 | as written. |
+| S-7 | L1 ends `expired`, not `draining`. |
+| S-11 | The holding paths are `granted→released` (client release and session close), `granted→expired` (session expiry and host reboot), plus the queued endings and steps 3–4. The `draining` paths and `draining→revoked` are step 4. |
+| S-13 | Steps 1–3, with L granted and confirmed; D (draining) is step 4. |
+| S-14 | Steps 1–3 and 14b–14d, with real restarts. |
+
+## Not covered here (later steps)
+- cgroup mode, `not_placed`, `draining`, phase B, slices, receipts measured from cgroupfs, and the GPU scan of `/proc/*/fd`: step 4.
+- `bind_peer` sessions and `peer_exited`: they need PidWatcher and PeerCred; `hostres run` is step 5.
+- `writer_stall`, `hold_overdue`, `lease_zombie`, `lease_mem_throttled` and the TOML loader.
+- The client's `Session.Run` heartbeat loop and `Lease.Watch`.
