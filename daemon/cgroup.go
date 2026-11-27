@@ -23,6 +23,7 @@ import (
 const (
 	systemdUnsetUint64          = uint64(math.MaxUint64)
 	prepBoundMs                 = int64(10_000)
+	prepInspectReserveMs        = int64(2_000)
 	prepRetryDelayMs            = int64(5_000)
 	phaseBRetryDelayMs          = int64(5_000)
 	gpuScanIntervalMs           = int64(30_000)

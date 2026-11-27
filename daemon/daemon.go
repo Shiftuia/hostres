@@ -141,9 +141,10 @@ type sliceTrackState struct {
 }
 
 type cleanupReq struct {
-	sliceName string
-	gen       uint64
-	checkGen  bool
+	sliceName   string
+	gen         uint64
+	checkGen    bool
+	prepCleanup bool
 }
 
 // New validates cfg and constructs a Daemon without performing any IO.
@@ -247,14 +248,16 @@ func (d *Daemon) sliceGen(sliceName string) (gen uint64, rescanGen uint64) {
 	return gen, rescanGen
 }
 
-func (d *Daemon) bumpSliceRemoval(sliceName, leaseID string) uint64 {
+func (d *Daemon) bumpSliceRemoval(sliceName, leaseID string, markInvalidation bool) uint64 {
 	d.sliceMu.Lock()
 	st := d.getSliceTrackLocked(sliceName)
 	st.gen++
 	gen := st.gen
 	if leaseID != "" {
 		d.unverifiedInMem[leaseID] = true
-		d.invalidationPending[leaseID] = true
+		if markInvalidation {
+			d.invalidationPending[leaseID] = true
+		}
 	}
 	d.sliceMu.Unlock()
 	return gen
@@ -268,6 +271,29 @@ func (d *Daemon) markLeaseUnverifiedInMem(leaseID string) {
 	d.unverifiedInMem[leaseID] = true
 	d.invalidationPending[leaseID] = true
 	d.sliceMu.Unlock()
+}
+
+// markLeaseUnverifiedOnlyInMem blocks Confirm in memory without scheduling a DB invalidation write.
+func (d *Daemon) markLeaseUnverifiedOnlyInMem(leaseID string) {
+	if leaseID == "" {
+		return
+	}
+	d.sliceMu.Lock()
+	d.unverifiedInMem[leaseID] = true
+	d.sliceMu.Unlock()
+}
+
+func (d *Daemon) canVerifySliceInMem(sliceName string, gen, rgen uint64, allowDuringRescan bool) bool {
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	st := d.getSliceTrackLocked(sliceName)
+	if st.gen != gen || d.rescanGen != rgen {
+		return false
+	}
+	if !allowDuringRescan && d.watcherRescanPending {
+		return false
+	}
+	return true
 }
 
 func (d *Daemon) bumpWatcherRescan(activeLeaseIDs []string) uint64 {

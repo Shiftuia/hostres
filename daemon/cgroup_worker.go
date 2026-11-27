@@ -15,6 +15,7 @@ import (
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/policy"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -78,7 +79,9 @@ type periodicReinspectResult struct {
 
 type prepTask struct {
 	leaseID       string
+	seq           int64
 	class         enum.Class
+	need          policy.Need
 	sliceName     string
 	cpuTokens     int
 	memMiB        int64
@@ -88,8 +91,11 @@ type prepTask struct {
 
 type prepFinishData struct {
 	leaseID         string
+	seq             int64
+	need            policy.Need
 	sliceName       string
 	sliceOK         bool
+	needCleanupHold bool
 	failOp          contractv1.EnforcementPayloadOperation
 	failErr         string
 	initialMemEv    sliceMemEvents
@@ -143,8 +149,9 @@ const (
 )
 
 type prepCommitReply struct {
-	outcome prepCommitOutcome
-	resp    writerResp
+	outcome         prepCommitOutcome
+	needCleanupHold bool
+	resp            writerResp
 }
 
 // withBootDeadlineCtx cancels a child context when clk.Boot() reaches deadlineMs (pinned rule 9).
@@ -152,6 +159,15 @@ type prepCommitReply struct {
 func withBootDeadlineCtx(parent context.Context, clk clock.Clock, deadlineMs int64) (context.Context, *atomic.Bool, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	var timedOut atomic.Bool
+	if parent.Err() != nil {
+		cancel()
+		return ctx, &timedOut, func() {}
+	}
+	if clk.Boot().Milliseconds() >= deadlineMs {
+		timedOut.Store(true)
+		cancel()
+		return ctx, &timedOut, func() {}
+	}
 	t := clk.TimerAt(time.Duration(deadlineMs) * time.Millisecond)
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -162,6 +178,7 @@ func withBootDeadlineCtx(parent context.Context, clk clock.Clock, deadlineMs int
 		case <-t.C():
 			select {
 			case <-stop:
+			case <-parent.Done():
 			default:
 				timedOut.Store(true)
 				cancel()
@@ -390,10 +407,10 @@ func (d *Daemon) eventWorkerLoop() {
 			}
 			switch st {
 			case contractv1.LeaseStateQueued:
-				d.bumpSliceRemoval(sliceName, leaseID)
+				d.bumpSliceRemoval(sliceName, leaseID, false)
 				return
 			case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-				gen := d.bumpSliceRemoval(sliceName, leaseID)
+				gen := d.bumpSliceRemoval(sliceName, leaseID, true)
 				_ = d.sendWriter(d.lifeCtx, writerReq{
 					kind: cmdSliceRemoved,
 					sliceRemovedEv: sliceRemovedPayload{
@@ -562,36 +579,49 @@ func (d *Daemon) inspectAndCorrectSlice(
 	sliceName string,
 	want expectedSliceProps,
 ) (ok bool, op contractv1.EnforcementPayloadOperation, errStr string) {
+	ok, _, op, errStr = d.inspectAndCorrectSliceWithAbsence(ctx, sliceName, want)
+	return ok, op, errStr
+}
+
+// inspectAndCorrectSliceWithAbsence additionally reports absent=true ONLY when systemd confirmed
+// the unit is not loaded/active AND CgroupFS confirmed popAbsent.
+func (d *Daemon) inspectAndCorrectSliceWithAbsence(
+	ctx context.Context,
+	sliceName string,
+	want expectedSliceProps,
+) (ok bool, absent bool, op contractv1.EnforcementPayloadOperation, errStr string) {
 	props, err := d.opts.Systemd.GetUnitProperties(ctx, sliceName)
 	if err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return false, contractv1.EnforcementPayloadOperationStartUnit, err.Error()
+		return false, false, contractv1.EnforcementPayloadOperationStartUnit, err.Error()
 	}
 	if !sliceLoadedAndActive(props) {
-		return false, contractv1.EnforcementPayloadOperationStartUnit, fmt.Sprintf("slice %s not active (%v/%v)", sliceName, props["LoadState"], props["ActiveState"])
+		pop, popErr := readSlicePopulation(d.opts.CgroupFS, sliceName)
+		confirmedAbsent := popErr == nil && pop == popAbsent
+		return false, confirmedAbsent, contractv1.EnforcementPayloadOperationStartUnit, fmt.Sprintf("slice %s not active (%v/%v)", sliceName, props["LoadState"], props["ActiveState"])
 	}
 	if sliceMatchesProps(props, want) {
-		return true, "", ""
+		return true, false, "", ""
 	}
 	if err := d.opts.Systemd.SetUnitProperties(ctx, sliceName, true, want.props...); err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
+		return false, false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 	}
 	props2, err := d.opts.Systemd.GetUnitProperties(ctx, sliceName)
 	if err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
+		return false, false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 	}
 	if !sliceMatchesProps(props2, want) {
-		return false, contractv1.EnforcementPayloadOperationSetProperty, "slice properties did not match after SetUnitProperties"
+		return false, false, contractv1.EnforcementPayloadOperationSetProperty, "slice properties did not match after SetUnitProperties"
 	}
-	return true, "", ""
+	return true, false, "", ""
 }
 
 func (d *Daemon) ensureClassSlices(ctx context.Context) error {
@@ -661,25 +691,45 @@ func (d *Daemon) ensureClassSlices(ctx context.Context) error {
 	return nil
 }
 
+type stopSliceOutcome int
+
+const (
+	stopOutcomeFailed stopSliceOutcome = iota
+	stopOutcomeStopped
+	stopOutcomeAlreadyAbsent
+)
+
 // stopSliceIfEmpty stops an unleased, confirmed-empty slice using mode "fail" (R6-5, R6-21).
 // Returns true ONLY when the slice is confirmed stopped (job "done" or verified absent).
 // Watches are disarmed ONLY after the slice is confirmed stopped.
 func (d *Daemon) stopSliceIfEmpty(ctx context.Context, req cleanupReq) bool {
+	return d.stopSliceIfEmptyOutcome(ctx, req) == stopOutcomeStopped
+}
+
+func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) stopSliceOutcome {
 	if !d.tryBeginSliceStop(req.sliceName, req.gen, req.checkGen) {
-		return false
+		return stopOutcomeFailed
 	}
 	defer d.endSliceStop(req.sliceName)
 
 	pop, err := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
-	if err != nil || pop != popEmpty {
-		if pop == popAbsent {
-			d.disarmSliceWatches(req.sliceName)
-		}
-		return false
+	if err != nil || pop == popPopulated || pop == popUnknown {
+		return stopOutcomeFailed
 	}
 
 	stopCtx, _, release := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 	defer release()
+
+	if pop == popAbsent {
+		absent, cerr := d.confirmSliceAbsent(stopCtx, req.sliceName)
+		if cerr != nil {
+			return stopOutcomeFailed
+		}
+		if absent {
+			d.disarmSliceWatches(req.sliceName)
+			return stopOutcomeAlreadyAbsent
+		}
+	}
 
 	// Check systemd unit state and ConsistsOf before stopping (R6-5).
 	props, perr := d.opts.Systemd.GetUnitProperties(stopCtx, req.sliceName)
@@ -687,20 +737,24 @@ func (d *Daemon) stopSliceIfEmpty(ctx context.Context, req cleanupReq) bool {
 		if errors.Is(perr, ErrManagerDisconnected) {
 			d.triggerFatal(perr)
 		}
-		return false
+		return stopOutcomeFailed
 	}
 	if !sliceLoadedAndActive(props) {
-		d.disarmSliceWatches(req.sliceName)
-		return false
+		popNow, _ := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
+		if popNow == popAbsent {
+			d.disarmSliceWatches(req.sliceName)
+			return stopOutcomeAlreadyAbsent
+		}
+		return stopOutcomeFailed
 	}
 	if hasNonEmptyConsistsOf(props) {
-		return false
+		return stopOutcomeFailed
 	}
 
 	// Re-check cgroup population immediately before StopUnit.
 	pop2, err2 := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
 	if err2 != nil || pop2 != popEmpty {
-		return false
+		return stopOutcomeFailed
 	}
 
 	ch := make(chan string, 1)
@@ -708,15 +762,15 @@ func (d *Daemon) stopSliceIfEmpty(ctx context.Context, req cleanupReq) bool {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return false
+		return stopOutcomeFailed
 	}
 	select {
 	case jobRes := <-ch:
 		if jobRes != "done" {
-			return false
+			return stopOutcomeFailed
 		}
 		d.disarmSliceWatches(req.sliceName)
-		return true
+		return stopOutcomeStopped
 	case <-stopCtx.Done():
 		// Verify whether the slice actually disappeared before counting it stopped (R6-21).
 		checkCtx, _, relCheck := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
@@ -726,15 +780,52 @@ func (d *Daemon) stopSliceIfEmpty(ctx context.Context, req cleanupReq) bool {
 			if errors.Is(cerr, ErrManagerDisconnected) {
 				d.triggerFatal(cerr)
 			}
-			return false
+			return stopOutcomeFailed
 		}
 		popAfter, _ := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
 		if !sliceLoadedAndActive(p) && popAfter == popAbsent {
 			d.disarmSliceWatches(req.sliceName)
-			return true
+			return stopOutcomeStopped
 		}
-		return false
+		return stopOutcomeFailed
 	}
+}
+
+func (d *Daemon) handleStopSliceReq(req cleanupReq) {
+	out := d.stopSliceIfEmptyOutcome(d.lifeCtx, req)
+	if !req.prepCleanup {
+		return
+	}
+	if out == stopOutcomeStopped || out == stopOutcomeAlreadyAbsent {
+		mem, err := readMemInfo(d.opts.ProcFS)
+		if err != nil {
+			mem = memSnapshot{}
+		}
+		_ = d.sendWriter(d.lifeCtx, writerReq{
+			kind: cmdFinishPrepCleanup,
+			mem:  mem,
+			prepCleanupDone: prepCleanupDonePayload{
+				sliceName: req.sliceName,
+				gen:       req.gen,
+			},
+		})
+		return
+	}
+	// Cleanup StopUnit failed (e.g. transient D-Bus error): keep capacity charged and retry after 5 s boot clock.
+	if d.lifeCtx.Err() != nil {
+		return
+	}
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		if !d.waitBootDuration(d.lifeCtx, prepRetryDelayMs) {
+			return
+		}
+		select {
+		case d.stopSliceCh <- req:
+		case <-d.lifeCtx.Done():
+		}
+	}()
 }
 
 func (d *Daemon) cgroupWorkerLoop() {
@@ -754,7 +845,7 @@ func (d *Daemon) cgroupWorkerLoop() {
 		case <-d.lifeCtx.Done():
 			return
 		case req := <-d.stopSliceCh:
-			d.stopSliceIfEmpty(d.lifeCtx, req)
+			d.handleStopSliceReq(req)
 		case <-d.periodicReinspectCh:
 			d.runPeriodicReinspectOnce()
 		case <-d.reconcileTriggerCh:
@@ -762,7 +853,7 @@ func (d *Daemon) cgroupWorkerLoop() {
 			for {
 				select {
 				case req := <-d.stopSliceCh:
-					d.stopSliceIfEmpty(d.lifeCtx, req)
+					d.handleStopSliceReq(req)
 				default:
 					goto doReconcile
 				}
@@ -1074,8 +1165,12 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 				d.triggerFatal(perr)
 				return
 			}
-			d.markLeaseUnverifiedInMem(l.ID)
-			res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
+			if l.VerifiedEpoch.Valid {
+				d.markLeaseUnverifiedInMem(l.ID)
+				res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
+			} else {
+				d.markLeaseUnverifiedOnlyInMem(l.ID)
+			}
 			needReconcile = true
 			continue
 		}
@@ -1090,8 +1185,12 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 
 		if cerr != nil || pop == popUnknown || !sliceMatchesProps(props, want) {
 			// Drift, missing slice, or unreadable cgroup.events -> invalidate verification and trigger reconcile.
-			d.markLeaseUnverifiedInMem(l.ID)
-			res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
+			if l.VerifiedEpoch.Valid {
+				d.markLeaseUnverifiedInMem(l.ID)
+				res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
+			} else {
+				d.markLeaseUnverifiedOnlyInMem(l.ID)
+			}
 			needReconcile = true
 			continue
 		}
@@ -1220,14 +1319,22 @@ func (d *Daemon) runLiveReconcileOnce() {
 		want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
 		genBefore, _ := d.sliceGen(sliceName)
 
+		invalidateLease := func(l store.Lease) {
+			if l.VerifiedEpoch.Valid {
+				res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
+				d.markLeaseUnverifiedInMem(l.ID)
+			} else {
+				d.markLeaseUnverifiedOnlyInMem(l.ID)
+			}
+		}
+
 		if !exists {
 			// R6-7: Confirm absence via GetUnitProperties + popAbsent.
 			confCtx, _, relConf := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 			absent, cerr := d.confirmSliceAbsent(confCtx, sliceName)
 			relConf()
 			if cerr != nil {
-				res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
-				d.markLeaseUnverifiedInMem(l.ID)
+				invalidateLease(l)
 				continue
 			}
 			exists = !absent
@@ -1241,8 +1348,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 			}
 			if !verified || fullRescan {
 				if err := d.armSliceWatches(sliceName); err != nil {
-					res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
-					d.markLeaseUnverifiedInMem(l.ID)
+					invalidateLease(l)
 					continue
 				}
 				inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
@@ -1265,8 +1371,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 						}
 					}
 				} else {
-					res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
-					d.markLeaseUnverifiedInMem(l.ID)
+					invalidateLease(l)
 				}
 			}
 		case contractv1.LeaseStateGranted:
@@ -1290,8 +1395,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 					recreated = true
 				}
 				if err := d.armSliceWatches(sliceName); err != nil {
-					res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
-					d.markLeaseUnverifiedInMem(l.ID)
+					invalidateLease(l)
 					continue
 				}
 				inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
@@ -1310,8 +1414,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 						res.memBaselines[l.ID] = ev
 					}
 				} else {
-					res.invalidatedIDs = append(res.invalidatedIDs, l.ID)
-					d.markLeaseUnverifiedInMem(l.ID)
+					invalidateLease(l)
 				}
 			}
 		default:
@@ -1393,8 +1496,13 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 
 	want := computeExpectedSliceProps(task.cpuTokens, task.memMiB, d.cfg.MemMaxPct)
 
-	// R6-11: ONE 10 s boot-clock deadline spans the entire preparation (start + job wait + inspect).
-	prepCtx, timedOut, releasePrep := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, task.startedBootMs+prepBoundMs)
+	// R6-11 / amendment 4a4 (pinned rule 9):
+	// ONE 10 s boot-clock deadline spans the entire preparation.
+	// StartTransientUnit + job wait get 8 s (10 s minus 2 s inspection reserve),
+	// and inspection & correction run in the remaining 2 s under prepCtx.
+	prepDeadlineMs := task.startedBootMs + prepBoundMs
+	startDeadlineMs := task.startedBootMs + prepBoundMs - prepInspectReserveMs
+	prepCtx, prepTimedOut, releasePrep := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, prepDeadlineMs)
 	defer releasePrep()
 
 	// R6-5: Serialize with any in-flight cleanup StopUnit on the same slice.
@@ -1412,6 +1520,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	var failOp contractv1.EnforcementPayloadOperation
 	var failErr string
 	var sliceOK bool
+	var sliceAbsent bool
 	var initMemEv sliceMemEvents
 	var hasInitMemEv bool
 	var cgID cgroupIdentity
@@ -1421,9 +1530,10 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		failOp = contractv1.EnforcementPayloadOperationStartUnit
 		failErr = "preparation timed out waiting for slice cleanup"
 	} else {
-		// Step 2 (ADR-0001 §7.1): StartTransientUnit + wait JobRemoved within prepCtx.
+		// Step 2 (ADR-0001 §7.1, pinned rule 9): StartTransientUnit + job wait within the 8 s start budget.
+		startCtx, startTimedOut, releaseStart := withBootDeadlineCtx(prepCtx, d.opts.Clock, startDeadlineMs)
 		jobCh := make(chan string, 1)
-		_, startErr := d.opts.Systemd.StartTransientUnit(prepCtx, task.sliceName, "replace", want.props, jobCh)
+		_, startErr := d.opts.Systemd.StartTransientUnit(startCtx, task.sliceName, "replace", want.props, jobCh)
 
 		if startErr == nil {
 			select {
@@ -1432,36 +1542,38 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 					failOp = contractv1.EnforcementPayloadOperationJobWait
 					failErr = "job " + jobRes
 				}
-			case <-prepCtx.Done():
+			case <-startCtx.Done():
 				failOp = contractv1.EnforcementPayloadOperationJobWait
 				failErr = "job wait timed out"
 			}
 		} else if errors.Is(startErr, ErrManagerDisconnected) {
+			releaseStart()
 			d.triggerFatal(startErr)
 			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager disconnected"}})
 			return
 		} else if errors.Is(startErr, ErrUnitExists) {
 			// Adopt an existing slice left by an earlier attempt (ADR-0001 §7.1 step 2, S-3e).
-		} else if timedOut.Load() {
+		} else if startTimedOut.Load() || prepTimedOut.Load() {
 			failOp = contractv1.EnforcementPayloadOperationJobWait
 			failErr = startErr.Error()
 		} else {
 			failOp = contractv1.EnforcementPayloadOperationStartUnit
 			failErr = startErr.Error()
 		}
+		releaseStart()
 
 		if d.lifeCtx.Err() != nil {
 			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}})
 			return
 		}
 
-		// Step 3 (ADR-0001 §7.1, R6-1, R6-2, R6-3, R6-11):
-		// Arm watches BEFORE inspection, inspect properties within the SAME prepCtx,
+		// Step 3 (ADR-0001 §7.1, R6-1, R6-2, R6-3, R6-11, pinned rule 9):
+		// Arm watches BEFORE inspection, inspect properties in the 2 s reserve under prepCtx,
 		// AND verify cgroup.events == popEmpty in the same pass.
 		watchErr := d.armSliceWatches(task.sliceName)
 		var inspOp contractv1.EnforcementPayloadOperation
 		var inspErr string
-		sliceOK, inspOp, inspErr = d.inspectAndCorrectSlice(prepCtx, task.sliceName, want)
+		sliceOK, sliceAbsent, inspOp, inspErr = d.inspectAndCorrectSliceWithAbsence(prepCtx, task.sliceName, want)
 
 		if d.lifeCtx.Err() != nil {
 			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}})
@@ -1519,6 +1631,10 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 
 	releasePrep()
 
+	// Pinned rule 9: fail closed whenever inspection did not verify the slice and did not prove
+	// it absent (and it is not a populated orphan, which must never be stopped).
+	needCleanupHold := !sliceOK && !sliceAbsent && orphanPopulated == ""
+
 	mem, err := readMemInfo(d.opts.ProcFS)
 	if err != nil {
 		mem = memSnapshot{}
@@ -1529,8 +1645,11 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		mem:  mem,
 		prepFinish: prepFinishData{
 			leaseID:         task.leaseID,
+			seq:             task.seq,
+			need:            task.need,
 			sliceName:       task.sliceName,
 			sliceOK:         sliceOK,
+			needCleanupHold: needCleanupHold,
 			failOp:          failOp,
 			failErr:         failErr,
 			initialMemEv:    initMemEv,
@@ -1546,12 +1665,29 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	// Release prep lock BEFORE enqueueing detached cleanup so stopSliceIfEmpty is not skipped.
 	releasePrepLock()
 
-	enqueueCleanup := func() {
+	enqueueCleanup := func(hold bool) {
 		if orphanPopulated != "" {
 			// Never stop a populated orphan slice.
 			return
 		}
-		// R6-11 & R6-20: Detach cleanup to cgroupWorkerLoop on every non-granted outcome.
+		if sliceAbsent {
+			d.disarmSliceWatches(task.sliceName)
+			return
+		}
+		// R6-11, R6-20, pinned rule 9: Detach cleanup to cgroupWorkerLoop on every non-granted outcome.
+		if hold {
+			req := cleanupReq{
+				sliceName:   task.sliceName,
+				gen:         genBefore,
+				checkGen:    false,
+				prepCleanup: true,
+			}
+			select {
+			case d.stopSliceCh <- req:
+			case <-d.lifeCtx.Done():
+			}
+			return
+		}
 		d.enqueueStopSlice(cleanupReq{
 			sliceName: task.sliceName,
 			gen:       genBefore,
@@ -1560,7 +1696,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	}
 
 	if wRes.apiErr != nil {
-		enqueueCleanup()
+		enqueueCleanup(needCleanupHold)
 		deliver(wRes)
 		return
 	}
@@ -1571,11 +1707,12 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		return
 	}
 	switch reply.outcome {
-	case prepOutcomeFailed, prepOutcomeCommitFailed:
-		enqueueCleanup()
-		d.triggerReconcile()
+	case prepOutcomeFailed:
+		enqueueCleanup(reply.needCleanupHold)
+	case prepOutcomeCommitFailed:
+		enqueueCleanup(reply.needCleanupHold)
 	case prepOutcomeAborted:
-		enqueueCleanup()
+		enqueueCleanup(false)
 	case prepOutcomeGranted:
 	}
 	deliver(reply.resp)

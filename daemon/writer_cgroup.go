@@ -21,6 +21,52 @@ type drainingAlertInfo struct {
 	drainStartWallMs  int64
 }
 
+// prepCleanupHold holds the failed preparation's capacity and blocks any other preparation
+// until the detached cleanup StopUnit succeeds (step-4 pinned rule 9).
+type prepCleanupHold struct {
+	leaseID   string
+	sliceName string
+	need      policy.Need
+	seq       int64
+	gen       uint64
+}
+
+type prepCleanupDonePayload struct {
+	sliceName string
+	gen       uint64
+}
+
+// pendingDBInvalidations returns only those leases in invalidationPending that currently
+// have a non-NULL verified_epoch on a charged (granted/draining) row in the committed snapshot.
+// Stale entries (e.g. queued, terminal, or already verified_epoch=NULL) are pruned without
+// triggering a no-op SQLite write (step-3 pinned rule 2).
+func (d *Daemon) pendingDBInvalidations() []string {
+	raw := d.listInvalidationPending()
+	if len(raw) == 0 {
+		return nil
+	}
+	snap := d.snap.Load()
+	if snap == nil {
+		return raw
+	}
+	verifiedCharged := make(map[string]bool, len(snap.activeLeases))
+	for _, l := range snap.activeLeases {
+		st := contractv1.LeaseState(l.State)
+		if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.VerifiedEpoch.Valid {
+			verifiedCharged[l.ID] = true
+		}
+	}
+	var out []string
+	for _, lid := range raw {
+		if verifiedCharged[lid] {
+			out = append(out, lid)
+		} else {
+			d.clearInvalidationPending(lid)
+		}
+	}
+	return out
+}
+
 func (ws *writerState) cgroupInput() policyCgroupInput {
 	return ws.cgroupInputWithFailed("")
 }
@@ -31,10 +77,16 @@ func (ws *writerState) cgroupInputWithFailed(prepFailedLeaseID string) policyCgr
 		cp := *ws.preparing
 		prep = &cp
 	}
+	var cleanup *prepCleanupHold
+	if ws.prepCleanup != nil {
+		cp := *ws.prepCleanup
+		cleanup = &cp
+	}
 	return policyCgroupInput{
 		recovering:        ws.recovering,
-		enforcementDown:   !ws.modePrereqsOK,
+		enforcementDown:   !ws.modePrereqsOK || ws.prepCleanup != nil,
 		preparing:         prep,
+		prepCleanup:       cleanup,
 		retryAt:           ws.leaseRetryAt,
 		prepFailedLeaseID: prepFailedLeaseID,
 	}
@@ -42,6 +94,9 @@ func (ws *writerState) cgroupInputWithFailed(prepFailedLeaseID string) policyCgr
 
 func (d *Daemon) launchPrepIfPending() {
 	if d.cfg.Mode != contractv1.ModeCgroup {
+		return
+	}
+	if d.ws.prepCleanup != nil {
 		return
 	}
 	if d.ws.preparing == nil || d.ws.preparing.LeaseID == d.ws.prepLaunchedID {
@@ -70,7 +125,9 @@ func (d *Daemon) launchPrepIfPending() {
 	d.ws.prepLaunchedID = leaseID
 	task := prepTask{
 		leaseID:       target.ID,
+		seq:           target.Seq,
 		class:         enum.Class(target.Class),
+		need:          needFromLease(*target),
 		sliceName:     leaseSliceName(enum.Class(target.Class), target.ID),
 		cpuTokens:     int(target.CpuTokens),
 		memMiB:        target.MemMib,
@@ -103,6 +160,12 @@ func (d *Daemon) publishSnapshotNoTx() {
 		cp.preparing = &p
 	} else {
 		cp.preparing = nil
+	}
+	if d.ws.prepCleanup != nil {
+		pc := *d.ws.prepCleanup
+		cp.prepCleanup = &pc
+	} else {
+		cp.prepCleanup = nil
 	}
 	cp.retryAt = make(map[string]int64, len(d.ws.leaseRetryAt))
 	for k, v := range d.ws.leaseRetryAt {
@@ -321,7 +384,11 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 	next := d.ws.clone()
 	res := req.phaseBResult
 	var toStop []cleanupReq
-	var verifiedCommitted []string
+	type verifiedEntry struct {
+		id    string
+		slice string
+	}
+	var verifiedCommitted []verifiedEntry
 	var committedSnap *readSnapshot
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
@@ -340,7 +407,7 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 				return lerr
 			}
 			sn := leaseSliceName(enum.Class(l.Class), l.ID)
-			if !d.markSliceVerifiedInMem(lid, sn, res.verifiedGens[lid], res.rescanGen, true) {
+			if !d.canVerifySliceInMem(sn, res.verifiedGens[lid], res.rescanGen, true) {
 				continue
 			}
 			if _, err := tx.ExecContext(req.ctx, `
@@ -348,7 +415,7 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 				WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, lid); err != nil {
 				return err
 			}
-			verifiedCommitted = append(verifiedCommitted, lid)
+			verifiedCommitted = append(verifiedCommitted, verifiedEntry{id: lid, slice: sn})
 			if cgID, ok := res.verifiedCgroup[lid]; ok && cgID.valid {
 				if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 					next.leaseCountersLost[lid] = true
@@ -454,13 +521,13 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		for _, lid := range verifiedCommitted {
-			d.markLeaseUnverifiedInMem(lid)
-		}
 		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit phase B"}}
 	}
 
+	for _, v := range verifiedCommitted {
+		_ = d.markSliceVerifiedInMem(v.id, v.slice, res.verifiedGens[v.id], res.rescanGen, true)
+	}
 	d.finishWatcherRescan(res.rescanGen)
 	d.ws = next
 	d.snap.Store(committedSnap)
@@ -503,7 +570,6 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	var finalView contractv1.LeaseView
 	var committedSnap *readSnapshot
 	var prepFailedLeaseID string
-	var markedVerified bool
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
@@ -532,18 +598,20 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		}
 
 		sliceOK := pf.sliceOK
+		needCleanupHold := pf.needCleanupHold
 		if sliceOK {
 			// R6-3: Confirm no removal or watcher rescan invalidated this slice while prep was in flight.
-			if !d.markSliceVerifiedInMem(l.ID, pf.sliceName, pf.verifiedGen, pf.verifiedRGen, false) {
+			// Only check here; clear in-memory invalidation flags AFTER commit succeeds so a failed commit
+			// never inserts a bogus invalidationPending entry for a queued lease (S-4).
+			if !d.canVerifySliceInMem(pf.sliceName, pf.verifiedGen, pf.verifiedRGen, false) {
 				sliceOK = false
+				needCleanupHold = true
 				if pf.failOp == "" {
 					pf.failOp = contractv1.EnforcementPayloadOperationStartUnit
 				}
 				if pf.failErr == "" {
 					pf.failErr = "slice invalidated before grant commit"
 				}
-			} else {
-				markedVerified = true
 			}
 		}
 
@@ -647,6 +715,17 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			} else {
 				next.leaseRetryAt[l.ID] = nowBootMs + prepRetryDelayMs
 			}
+			// Pinned rule 9: when inspection could not verify or prove absence, keep capacity
+			// charged and block any other preparation until the detached cleanup StopUnit succeeds.
+			if needCleanupHold {
+				next.prepCleanup = &prepCleanupHold{
+					leaseID:   l.ID,
+					sliceName: pf.sliceName,
+					need:      needFromLease(l),
+					seq:       l.Seq,
+					gen:       pf.verifiedGen,
+				}
+			}
 			op := pf.failOp
 			if op == "" {
 				op = contractv1.EnforcementPayloadOperationStartUnit
@@ -683,22 +762,34 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		if markedVerified {
-			d.markLeaseUnverifiedInMem(pf.leaseID)
-		}
 		// ADR-0001 §7.1 step 5, S-4: failed grant commit leaves lease queued, health failing, retries after 5 s.
 		d.recordWriteErr(req.ctx, err)
 		d.ws.preparing = nil
 		d.ws.prepWaitCh = nil
 		d.ws.prepLaunchedID = ""
 		d.ws.leaseRetryAt[pf.leaseID] = nowBootMs + prepRetryDelayMs
+		if !pf.sliceOK && pf.needCleanupHold {
+			d.ws.prepCleanup = &prepCleanupHold{
+				leaseID:   pf.leaseID,
+				sliceName: pf.sliceName,
+				need:      pf.need,
+				seq:       pf.seq,
+				gen:       pf.verifiedGen,
+			}
+		}
 		d.publishSnapshotNoTx()
 		return writerResp{status: http.StatusOK, body: prepCommitReply{
-			outcome: prepOutcomeCommitFailed,
-			resp:    writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit grant"}},
+			outcome:         prepOutcomeCommitFailed,
+			needCleanupHold: !pf.sliceOK && pf.needCleanupHold,
+			resp:            writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit grant"}},
 		}}
 	}
 
+	if outcome == prepOutcomeGranted {
+		if !d.markSliceVerifiedInMem(pf.leaseID, pf.sliceName, pf.verifiedGen, pf.verifiedRGen, false) {
+			d.triggerReconcile()
+		}
+	}
 	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
@@ -709,9 +800,95 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	d.launchPrepIfPending()
 
 	return writerResp{status: http.StatusOK, body: prepCommitReply{
-		outcome: outcome,
-		resp:    writerResp{status: http.StatusCreated, body: finalView},
+		outcome:         outcome,
+		needCleanupHold: next.prepCleanup != nil && next.prepCleanup.sliceName == pf.sliceName,
+		resp:            writerResp{status: http.StatusCreated, body: finalView},
 	}}
+}
+
+func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
+	done := req.prepCleanupDone
+	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != done.sliceName || d.ws.prepCleanup.gen != done.gen {
+		return writerResp{status: http.StatusOK}
+	}
+
+	nowWall := d.opts.Clock.Wall()
+	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	mem := req.mem
+	if mem.totalMiB <= 0 {
+		mem = d.ws.lastValidMem
+	}
+
+	// Check whether releasing prepCleanup produces any DB state change (step-3 pinned rule 2).
+	needWrite := false
+	if snap := d.snap.Load(); snap != nil {
+		hasQueued := false
+		for _, l := range snap.activeLeases {
+			if contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
+				hasQueued = true
+				break
+			}
+		}
+		if hasQueued {
+			cgAfter := d.ws.cgroupInput()
+			cgAfter.prepCleanup = nil
+			cgAfter.enforcementDown = !d.ws.modePrereqsOK
+			pSnap := d.buildPolicySnapshotFromData(
+				snap.cpuCapacity, snap.paused, snap.activeLeases, snap.activeWaits,
+				mem, d.ws.hasGPU, d.ws.leaseGrantedBoot, d.ws.leasePublished,
+				d.ws.gpuLockDelayUntilBoot, cgAfter,
+			)
+			dec, passErr := safePass(pSnap, nowBootMs)
+			if passErr != nil || len(dec.TimedOut) > 0 || len(dec.Granted) > 0 || dec.Prepare != "" {
+				needWrite = true
+			} else {
+				for _, w := range dec.Waits {
+					if w.Changed {
+						needWrite = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if !needWrite {
+		d.ws.prepCleanup = nil
+		d.publishSnapshotNoTx()
+		return writerResp{status: http.StatusOK}
+	}
+
+	idSrc, err := d.newEventIDSource()
+	if err != nil {
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
+	}
+
+	next := d.ws.clone()
+	next.prepCleanup = nil
+	var committedSnap *readSnapshot
+
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
+			return err
+		}
+		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
+			return err
+		}
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		return err
+	})
+	if err != nil {
+		d.recordWriteErr(req.ctx, err)
+		d.ws.prepCleanup = nil
+		d.publishSnapshotNoTx()
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to finish prep cleanup"}}
+	}
+
+	d.ws = next
+	d.snap.Store(committedSnap)
+	d.setDBWritable(true)
+	d.broadcast()
+	d.launchPrepIfPending()
+	return writerResp{status: http.StatusOK}
 }
 
 func leaseFitsNow(s policy.Snapshot, l store.Lease) bool {
@@ -762,6 +939,77 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		mem = d.ws.lastValidMem
 	}
 
+	// Filter reconcile findings against the current committed snapshot so a no-op reconcile
+	// never opens a SQLite write transaction or resets db_writable (step-3 pinned rule 2).
+	snap := d.snap.Load()
+	activeByID := make(map[string]store.Lease)
+	hasQueued := false
+	if snap != nil {
+		for _, l := range snap.activeLeases {
+			activeByID[l.ID] = l
+			if contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
+				hasQueued = true
+			}
+		}
+	}
+
+	var filteredVerifiedDB []string
+	var verifiedInMemOnly []struct {
+		id    string
+		slice string
+	}
+	var preStaleMismatch bool
+	for _, lid := range res.verifiedIDs {
+		l, ok := activeByID[lid]
+		if !ok {
+			continue
+		}
+		st := contractv1.LeaseState(l.State)
+		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+			continue
+		}
+		sn := leaseSliceName(enum.Class(l.Class), l.ID)
+		if !d.canVerifySliceInMem(sn, res.verifiedGens[lid], res.rescanGen, res.fullRescan) {
+			preStaleMismatch = true
+			continue
+		}
+		if l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == d.ws.epoch {
+			verifiedInMemOnly = append(verifiedInMemOnly, struct {
+				id    string
+				slice string
+			}{id: lid, slice: sn})
+		} else {
+			filteredVerifiedDB = append(filteredVerifiedDB, lid)
+		}
+	}
+
+	var filteredInvalidated []string
+	for _, lid := range res.invalidatedIDs {
+		l, ok := activeByID[lid]
+		if ok {
+			st := contractv1.LeaseState(l.State)
+			if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.VerifiedEpoch.Valid {
+				filteredInvalidated = append(filteredInvalidated, lid)
+				continue
+			}
+		}
+		d.clearInvalidationPending(lid)
+	}
+
+	var filteredMissingDrain []string
+	for _, lid := range res.missingDrainIDs {
+		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+			filteredMissingDrain = append(filteredMissingDrain, lid)
+		}
+	}
+
+	filteredEmptyDrain := make(map[string]sliceUsage, len(res.emptyDrainUsage))
+	for lid, rawU := range res.emptyDrainUsage {
+		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+			filteredEmptyDrain[lid] = rawU
+		}
+	}
+
 	// Check if any new populated orphans appeared.
 	var newOrphans []string
 	for _, unitName := range res.orphanPopulated {
@@ -771,9 +1019,15 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 	}
 
 	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
-	needWrite := len(res.verifiedIDs) > 0 || len(res.invalidatedIDs) > 0 || len(res.missingDrainIDs) > 0 ||
-		len(res.emptyDrainUsage) > 0 || len(newOrphans) > 0 || (prereqsChanged && res.modePrereqsOK)
+	needWrite := len(filteredVerifiedDB) > 0 || len(filteredInvalidated) > 0 || len(filteredMissingDrain) > 0 ||
+		len(filteredEmptyDrain) > 0 || len(newOrphans) > 0 || (prereqsChanged && res.modePrereqsOK && hasQueued)
 	if !needWrite {
+		staleMismatch := preStaleMismatch
+		for _, v := range verifiedInMemOnly {
+			if !d.markSliceVerifiedInMem(v.id, v.slice, res.verifiedGens[v.id], res.rescanGen, res.fullRescan) {
+				staleMismatch = true
+			}
+		}
 		updated := make(map[string]contractv1.UnleasedSlice, len(res.orphanPopulated))
 		for _, unitName := range res.orphanPopulated {
 			if prev, ok := d.ws.unleasedSlices[unitName]; ok {
@@ -788,14 +1042,25 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		for _, lid := range res.countersLostIDs {
 			d.ws.leaseCountersLost[lid] = true
 		}
+		for lid, cgID := range res.verifiedCgroup {
+			if cgID.valid {
+				if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+					d.ws.leaseCountersLost[lid] = true
+				}
+				d.ws.leaseCgroupID[lid] = cgID
+			}
+		}
 		if res.dbusOK {
 			d.ws.dbusReachable = true
 			d.setCgroupHealth(true, d.ws.classSlicesPresent)
 		}
-		if res.fullRescan {
+		if res.fullRescan && len(filteredInvalidated) == 0 && !staleMismatch {
 			d.finishWatcherRescan(res.rescanGen)
 		}
 		d.publishSnapshotNoTx()
+		if staleMismatch {
+			d.triggerReconcile()
+		}
 		return writerResp{status: http.StatusOK}
 	}
 
@@ -806,8 +1071,12 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 
 	next := d.ws.clone()
 	var toStop []cleanupReq
-	var verifiedCommitted []string
-	var staleMismatch bool
+	type verifiedEntry struct {
+		id    string
+		slice string
+	}
+	var verifiedCommitted []verifiedEntry
+	staleMismatch := preStaleMismatch
 	var committedSnap *readSnapshot
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
@@ -815,14 +1084,14 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		for _, lid := range res.countersLostIDs {
 			next.leaseCountersLost[lid] = true
 		}
-		for _, lid := range res.invalidatedIDs {
+		for _, lid := range filteredInvalidated {
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET verified_epoch = NULL
 				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
 				return err
 			}
 		}
-		for _, lid := range res.verifiedIDs {
+		for _, lid := range filteredVerifiedDB {
 			l, lerr := q.GetLeaseByID(req.ctx, lid)
 			if lerr != nil {
 				if errors.Is(lerr, sql.ErrNoRows) {
@@ -831,7 +1100,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				return lerr
 			}
 			sn := leaseSliceName(enum.Class(l.Class), l.ID)
-			if !d.markSliceVerifiedInMem(lid, sn, res.verifiedGens[lid], res.rescanGen, res.fullRescan) {
+			if !d.canVerifySliceInMem(sn, res.verifiedGens[lid], res.rescanGen, res.fullRescan) {
 				staleMismatch = true
 				continue
 			}
@@ -840,7 +1109,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, lid); err != nil {
 				return err
 			}
-			verifiedCommitted = append(verifiedCommitted, lid)
+			verifiedCommitted = append(verifiedCommitted, verifiedEntry{id: lid, slice: sn})
 			if cgID, ok := res.verifiedCgroup[lid]; ok && cgID.valid {
 				if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 					next.leaseCountersLost[lid] = true
@@ -852,10 +1121,10 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			next.leaseMemBaseline[lid] = base
 		}
 
-		needPass := prereqsChanged && res.modePrereqsOK
+		needPass := prereqsChanged && res.modePrereqsOK && hasQueued
 		next.modePrereqsOK = res.modePrereqsOK
 
-		for _, lid := range res.missingDrainIDs {
+		for _, lid := range filteredMissingDrain {
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -874,7 +1143,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			needPass = true
 		}
 
-		for lid, rawU := range res.emptyDrainUsage {
+		for lid, rawU := range filteredEmptyDrain {
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -926,17 +1195,24 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		for _, lid := range verifiedCommitted {
-			d.markLeaseUnverifiedInMem(lid)
-		}
 		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply live reconcile"}}
 	}
 
-	for _, lid := range res.invalidatedIDs {
+	for _, v := range verifiedInMemOnly {
+		if !d.markSliceVerifiedInMem(v.id, v.slice, res.verifiedGens[v.id], res.rescanGen, res.fullRescan) {
+			staleMismatch = true
+		}
+	}
+	for _, v := range verifiedCommitted {
+		if !d.markSliceVerifiedInMem(v.id, v.slice, res.verifiedGens[v.id], res.rescanGen, res.fullRescan) {
+			staleMismatch = true
+		}
+	}
+	for _, lid := range filteredInvalidated {
 		d.clearInvalidationPending(lid)
 	}
-	if res.fullRescan && len(res.invalidatedIDs) == 0 && !staleMismatch {
+	if res.fullRescan && len(filteredInvalidated) == 0 && !staleMismatch {
 		d.finishWatcherRescan(res.rescanGen)
 	}
 	d.ws = next
@@ -967,9 +1243,55 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		mem = d.ws.lastValidMem
 	}
 
+	snap := d.snap.Load()
+	activeByID := make(map[string]store.Lease)
+	hasQueued := false
+	if snap != nil {
+		for _, l := range snap.activeLeases {
+			activeByID[l.ID] = l
+			if contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
+				hasQueued = true
+			}
+		}
+	}
+
+	var filteredInvalidated []string
+	for _, lid := range res.invalidatedIDs {
+		if l, ok := activeByID[lid]; ok {
+			st := contractv1.LeaseState(l.State)
+			if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.VerifiedEpoch.Valid {
+				filteredInvalidated = append(filteredInvalidated, lid)
+				continue
+			}
+		}
+		d.clearInvalidationPending(lid)
+	}
+
+	var filteredMissingDrain []string
+	for _, lid := range res.missingDrainIDs {
+		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+			filteredMissingDrain = append(filteredMissingDrain, lid)
+		}
+	}
+
+	filteredEmptyDrain := make(map[string]sliceUsage, len(res.emptyDrainUsage))
+	for lid, rawU := range res.emptyDrainUsage {
+		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+			filteredEmptyDrain[lid] = rawU
+		}
+	}
+
 	// Track cgroup identity changes (R6-15) and check whether any memory throttle event grew.
 	var throttlePayloads []memoryEventsPayload
 	for lid, mp := range res.memEvents {
+		l, ok := activeByID[lid]
+		if !ok || l.MemThrottleAlertedAtMs.Valid {
+			continue
+		}
+		st := contractv1.LeaseState(l.State)
+		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+			continue
+		}
 		prev := d.ws.leaseMemBaseline[lid]
 		if mp.ev.high > prev.high || mp.ev.max > prev.max {
 			throttlePayloads = append(throttlePayloads, mp)
@@ -977,8 +1299,8 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	}
 
 	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
-	needWrite := len(res.invalidatedIDs) > 0 || len(res.emptyDrainUsage) > 0 ||
-		len(res.missingDrainIDs) > 0 || len(throttlePayloads) > 0 || (prereqsChanged && res.modePrereqsOK)
+	needWrite := len(filteredInvalidated) > 0 || len(filteredEmptyDrain) > 0 ||
+		len(filteredMissingDrain) > 0 || len(throttlePayloads) > 0 || (prereqsChanged && res.modePrereqsOK && hasQueued)
 
 	if !needWrite {
 		changed := false
@@ -1024,7 +1346,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 
-		for _, lid := range res.invalidatedIDs {
+		for _, lid := range filteredInvalidated {
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET verified_epoch = NULL
 				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
@@ -1032,9 +1354,9 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			}
 		}
 
-		needPass := prereqsChanged && res.modePrereqsOK
+		needPass := prereqsChanged && res.modePrereqsOK && hasQueued
 
-		for _, lid := range res.missingDrainIDs {
+		for _, lid := range filteredMissingDrain {
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -1053,7 +1375,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			needPass = true
 		}
 
-		for lid, rawU := range res.emptyDrainUsage {
+		for lid, rawU := range filteredEmptyDrain {
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -1095,7 +1417,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	})
 	if err != nil {
 		d.recordWriteErr(req.ctx, err)
-		for lid, rawU := range res.emptyDrainUsage {
+		for lid, rawU := range filteredEmptyDrain {
 			if _, ok := d.ws.pendingTerminalReceipt[lid]; !ok {
 				d.ws.pendingTerminalReceipt[lid] = effectiveTerminalUsage(&d.ws, lid, rawU)
 			}
@@ -1108,7 +1430,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply periodic reinspect"}}
 	}
 
-	for _, lid := range res.invalidatedIDs {
+	for _, lid := range filteredInvalidated {
 		d.clearInvalidationPending(lid)
 	}
 	d.ws = next
@@ -1124,6 +1446,25 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 
 func (d *Daemon) handleSliceRemovedCmd(req writerReq) writerResp {
 	ev := req.sliceRemovedEv
+	needDB := false
+	if snap := d.snap.Load(); snap != nil {
+		for _, l := range snap.activeLeases {
+			if l.ID == ev.leaseID {
+				st := contractv1.LeaseState(l.State)
+				if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.VerifiedEpoch.Valid {
+					needDB = true
+				}
+				break
+			}
+		}
+	}
+	if !needDB {
+		d.clearInvalidationPending(ev.leaseID)
+		d.ws.sliceRemovalGen[ev.leaseID] = ev.gen
+		d.triggerReconcile()
+		return writerResp{status: http.StatusOK}
+	}
+
 	next := d.ws.clone()
 	next.sliceRemovalGen[ev.leaseID] = ev.gen
 	var committedSnap *readSnapshot
@@ -1155,7 +1496,7 @@ func (d *Daemon) handleSliceRemovedCmd(req writerReq) writerResp {
 }
 
 func (d *Daemon) handleWatcherRescanCmd(req writerReq) writerResp {
-	pending := d.listInvalidationPending()
+	pending := d.pendingDBInvalidations()
 	if len(pending) == 0 {
 		return writerResp{status: http.StatusOK}
 	}
@@ -1197,6 +1538,20 @@ func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 		d.triggerReconcile()
 		return writerResp{status: http.StatusOK}
 	case popEmpty:
+	}
+
+	// Avoid opening a no-op SQLite write if the lease is no longer draining (step-3 pinned rule 2).
+	if snap := d.snap.Load(); snap != nil {
+		isDraining := false
+		for _, l := range snap.activeLeases {
+			if l.ID == ev.leaseID && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+				isDraining = true
+				break
+			}
+		}
+		if !isDraining {
+			return writerResp{status: http.StatusOK}
+		}
 	}
 
 	mem := req.mem

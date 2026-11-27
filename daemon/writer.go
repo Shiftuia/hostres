@@ -99,6 +99,7 @@ type writerState struct {
 	phaseASessionsEnded         int
 	phaseALeasesEnded           int
 	preparing                   *policy.Preparation
+	prepCleanup                 *prepCleanupHold
 	prepWaitCh                  chan writerResp
 	prepLaunchedID              string
 	leaseRetryAt                map[string]int64
@@ -154,6 +155,10 @@ func (ws writerState) clone() writerState {
 	if ws.preparing != nil {
 		p := *ws.preparing
 		cp.preparing = &p
+	}
+	if ws.prepCleanup != nil {
+		pc := *ws.prepCleanup
+		cp.prepCleanup = &pc
 	}
 	cp.sessionDeadlines = make(map[string]int64, len(ws.sessionDeadlines))
 	for k, v := range ws.sessionDeadlines {
@@ -351,6 +356,11 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 		p := *ws.preparing
 		prep = &p
 	}
+	var prepCleanup *prepCleanupHold
+	if ws.prepCleanup != nil {
+		pc := *ws.prepCleanup
+		prepCleanup = &pc
+	}
 	retryAt := make(map[string]int64, len(ws.leaseRetryAt))
 	for k, v := range ws.leaseRetryAt {
 		retryAt[k] = v
@@ -385,6 +395,7 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 		lastRebaseBootMs:      ws.lastRebaseBootMs,
 		recovering:            ws.recovering,
 		preparing:             prep,
+		prepCleanup:           prepCleanup,
 		retryAt:               retryAt,
 		modePrereqsOK:         ws.modePrereqsOK,
 		classSlicesPresent:    ws.classSlicesPresent,
@@ -429,6 +440,7 @@ const (
 	cmdRevokeLease
 	cmdFinishPhaseB
 	cmdFinishPrep
+	cmdFinishPrepCleanup
 	cmdApplyLiveReconcile
 	cmdApplyPeriodicReinspect
 	cmdSliceRemoved
@@ -466,6 +478,7 @@ type writerReq struct {
 	expectedTokenHash []byte
 	phaseBResult      phaseBResult
 	prepFinish        prepFinishData
+	prepCleanupDone   prepCleanupDonePayload
 	reconcileResult   liveReconcileResult
 	periodicResult    periodicReinspectResult
 	sliceRemovedEv    sliceRemovedPayload
@@ -1167,11 +1180,11 @@ func (d *Daemon) writerLoop() {
 					if !ctxCanceled {
 						bumpBackoff()
 					}
-				} else if len(d.ws.pendingDrainRetry) == 0 && len(d.ws.pendingThrottleRetry) == 0 && len(d.listInvalidationPending()) == 0 {
+				} else if len(d.ws.pendingDrainRetry) == 0 && len(d.ws.pendingThrottleRetry) == 0 && len(d.pendingDBInvalidations()) == 0 {
 					setRetry(0, 0)
 				}
 			default:
-				if !isInternalErr && len(d.ws.pendingDrainRetry) == 0 && len(d.ws.pendingThrottleRetry) == 0 && len(d.listInvalidationPending()) == 0 {
+				if !isInternalErr && len(d.ws.pendingDrainRetry) == 0 && len(d.ws.pendingThrottleRetry) == 0 && len(d.pendingDBInvalidations()) == 0 {
 					setRetry(0, 0)
 				}
 			}
@@ -1233,7 +1246,7 @@ func (d *Daemon) nextTimerDeadlineMsFor(ws *writerState) (int64, bool) {
 }
 
 func (d *Daemon) hasDueWork(nowBootMs, nowWallMs int64) bool {
-	if len(d.ws.pendingDrainRetry) > 0 || len(d.ws.pendingThrottleRetry) > 0 || len(d.listInvalidationPending()) > 0 {
+	if len(d.ws.pendingDrainRetry) > 0 || len(d.ws.pendingThrottleRetry) > 0 || len(d.pendingDBInvalidations()) > 0 {
 		return true
 	}
 	expectedWall := d.ws.clockAnchorWallMs + (nowBootMs - d.ws.clockAnchorBootMs)
@@ -1470,7 +1483,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 		return nil, err
 	}
 
-	pendingInvals := d.listInvalidationPending()
+	pendingInvals := d.pendingDBInvalidations()
 	next := d.ws.clone()
 	epoch := next.epoch
 	var toStop []cleanupReq
@@ -1816,7 +1829,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 }
 
 func (d *Daemon) hasNonPeriodicDueWork(nowBootMs, nowWallMs int64) bool {
-	if len(d.ws.pendingDrainRetry) > 0 || len(d.ws.pendingThrottleRetry) > 0 || len(d.listInvalidationPending()) > 0 {
+	if len(d.ws.pendingDrainRetry) > 0 || len(d.ws.pendingThrottleRetry) > 0 || len(d.pendingDBInvalidations()) > 0 {
 		return true
 	}
 	expectedWall := d.ws.clockAnchorWallMs + (nowBootMs - d.ws.clockAnchorBootMs)
@@ -1915,6 +1928,8 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handleFinishPhaseB(req)
 	case cmdFinishPrep:
 		return d.handleFinishPrep(req)
+	case cmdFinishPrepCleanup:
+		return d.handleFinishPrepCleanup(req)
 	case cmdApplyLiveReconcile:
 		return d.handleApplyLiveReconcile(req)
 	case cmdApplyPeriodicReinspect:

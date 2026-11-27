@@ -1588,3 +1588,78 @@ func TestR6_23_ReclaimEnforcesCommittedLimits(t *testing.T) {
 		t.Fatalf("reclaimed MemoryMax = %d bytes, want %d (committed 1536 MiB, not new config 2048 MiB)", gotMemMax, wantMemMax)
 	}
 }
+
+// Step 4d (amendment 4a4): No-op live reconcile commits nothing and never resets db_writable
+// after a failed grant commit (step-3 pinned rule 2, S-4).
+func TestStep4d_NoOpReconcilePreservesFailingHealthAfterFailedCommit(t *testing.T) {
+	h := newR6CgroupHarness(t)
+	h.mustStartCgroup()
+	_, sec := h.openFaro(600)
+
+	gate := make(chan struct{})
+	startEntered := make(chan struct{}, 1)
+	h.host.mu.Lock()
+	h.host.startHook = func(_ context.Context, name string, props []UnitProperty, ch chan<- string) (bool, error) {
+		if _, _, isLease := parseLeaseSliceName(name); !isLease {
+			return false, nil
+		}
+		select {
+		case startEntered <- struct{}{}:
+		default:
+		}
+		<-gate
+		h.host.mu.Lock()
+		h.host.createSliceLocked(name, 400, systemdUnsetUint64, systemdUnsetUint64, false)
+		h.host.mu.Unlock()
+		if ch != nil {
+			ch <- "done"
+		}
+		return true, nil
+	}
+	h.host.mu.Unlock()
+
+	subDone := make(chan int, 1)
+	go func() {
+		code, _ := h.submitLeaseJSON(sec, map[string]any{
+			"request_id": "s4-noop-reconcile", "class": "work", "cpu_tokens": 4, "mem_mib": 0, "gpu": "none",
+		})
+		subDone <- code
+	}()
+
+	<-startEntered
+	h.st.FailNextCommit(errors.New("injected grant commit failure"))
+	close(gate)
+
+	if code := <-subDone; code != http.StatusInternalServerError {
+		t.Fatalf("submit status = %d, want 500", code)
+	}
+
+	// Run a live reconcile pass explicitly (no state changed). Health MUST remain failing (db_writable=failed).
+	h.d.runLiveReconcileOnce()
+	code, raw := h.doRaw(true, http.MethodGet, "/v1/health", "", nil, contractVal)
+	if code != http.StatusOK {
+		t.Fatalf("health HTTP status = %d %s, want 200", code, string(raw))
+	}
+	var hl struct {
+		Status string `json:"status"`
+		Checks []struct {
+			Check  string `json:"check"`
+			Result string `json:"result"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(raw, &hl); err != nil {
+		t.Fatal(err)
+	}
+	if hl.Status != "failing" {
+		t.Fatalf("health.status = %q, want failing", hl.Status)
+	}
+	dbRes := ""
+	for _, c := range hl.Checks {
+		if c.Check == "db_writable" {
+			dbRes = c.Result
+		}
+	}
+	if dbRes != "failed" {
+		t.Fatalf("db_writable check = %q, want failed", dbRes)
+	}
+}

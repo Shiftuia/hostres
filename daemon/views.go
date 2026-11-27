@@ -35,6 +35,7 @@ type policyCgroupInput struct {
 	recovering        bool
 	enforcementDown   bool
 	preparing         *policy.Preparation
+	prepCleanup       *prepCleanupHold
 	retryAt           map[string]int64
 	prepFailedLeaseID string
 }
@@ -54,6 +55,7 @@ type readSnapshot struct {
 
 	recovering         bool
 	preparing          *policy.Preparation
+	prepCleanup        *prepCleanupHold
 	retryAt            map[string]int64
 	modePrereqsOK      bool
 	classSlicesPresent bool
@@ -91,8 +93,9 @@ func (s *readSnapshot) cgroupInput() policyCgroupInput {
 	}
 	return policyCgroupInput{
 		recovering:      s.recovering,
-		enforcementDown: !s.modePrereqsOK,
+		enforcementDown: !s.modePrereqsOK || s.prepCleanup != nil,
 		preparing:       s.preparing,
+		prepCleanup:     s.prepCleanup,
 		retryAt:         s.retryAt,
 	}
 }
@@ -655,9 +658,17 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		InteractiveMaxPerTenant: d.cfg.InteractiveMaxPerTenant,
 		Paused:                  paused,
 		Recovering:              cg.recovering,
-		EnforcementDown:         d.cfg.Mode == contractv1.ModeCgroup && cg.enforcementDown,
+		EnforcementDown:         d.cfg.Mode == contractv1.ModeCgroup && (cg.enforcementDown || cg.prepCleanup != nil),
 		GPULockDelayUntilMs:     gpuLockDelayBoot,
 		Preparing:               cg.preparing,
+	}
+
+	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
+		snap.Charged = append(snap.Charged, policy.Charged{
+			ID:   cg.prepCleanup.leaseID,
+			Seq:  cg.prepCleanup.seq,
+			Need: cg.prepCleanup.need,
+		})
 	}
 
 	for _, l := range activeLeases {
@@ -1025,6 +1036,13 @@ func (d *Daemon) buildStatusFromData(
 	var chargedMem int64
 	var gpuHolder any
 	var chargedRows, queuedRows []store.Lease
+	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
+		chargedCPU += cg.prepCleanup.need.CPU
+		chargedMem += cg.prepCleanup.need.MemMiB
+		if cg.prepCleanup.need.GPU {
+			gpuHolder = cg.prepCleanup.leaseID
+		}
+	}
 	for _, l := range activeLeases {
 		switch contractv1.LeaseState(l.State) {
 		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
