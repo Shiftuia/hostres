@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,7 +28,26 @@ import (
 const (
 	contractHeader = "Hostres-Contract"
 	contractValue  = "1.0"
+
+	minSessionTTLS = 10
+	maxSessionTTLS = 600
+
+	// sseLineFramingOverhead allows for "data: " + "\r\n" framing around a 1 MiB JSON event payload.
+	sseLineFramingOverhead = 64
+	maxSSELineBytes        = contractv1.DefaultMaxMessageBytes + sseLineFramingOverhead
 )
+
+var (
+	errBodyTooLarge    = errors.New("client: response body exceeds 1 MiB limit")
+	errSSELineTooLong  = errors.New("client: SSE line exceeds limit")
+	errSSEEventTooLong = errors.New("client: SSE event exceeds 1 MiB limit")
+)
+
+type dialStateKey struct{}
+
+type attemptDialState struct {
+	connected atomic.Bool
+}
 
 // RetryPolicy configures connect-failure and 503 daemon_recovering retries (docs/client-integration.md §0).
 type RetryPolicy struct {
@@ -45,10 +66,11 @@ func (p RetryPolicy) withDefaults() RetryPolicy {
 }
 
 // Options configures a Client or Admin client.
+// The client always dials the configured Unix socket endpoint.
 type Options struct {
 	Endpoint string
 	Clock    clock.Clock
-	HTTP     *http.Client
+	Timeout  time.Duration
 	Retry    RetryPolicy
 }
 
@@ -63,6 +85,7 @@ type Client struct {
 	baseURL string
 	http    *http.Client
 	clk     clock.Clock
+	timeout time.Duration
 	retry   RetryPolicy
 }
 
@@ -93,6 +116,10 @@ func NewAdmin(opts Options) (*Admin, error) {
 }
 
 func newClient(opts Options, defaultSock string) (*Client, error) {
+	if opts.Timeout < 0 {
+		return nil, errors.New("client: negative timeout")
+	}
+
 	ep := strings.TrimSpace(opts.Endpoint)
 	if ep == "" {
 		if env := strings.TrimSpace(os.Getenv("HOSTRES_ENDPOINT")); env != "" && defaultSock == "hostres.sock" {
@@ -111,31 +138,40 @@ func newClient(opts Options, defaultSock string) (*Client, error) {
 		clk = clock.Real()
 	}
 
-	hc := opts.HTTP
-	baseURL := "http://hostres"
-	if sockPath, ok := strings.CutPrefix(ep, "unix://"); ok {
-		if sockPath == "" {
-			return nil, errors.New("client: empty unix socket path")
-		}
-		if hc == nil {
-			hc = &http.Client{
-				Transport: &http.Transport{
-					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-						var d net.Dialer
-						return d.DialContext(ctx, "unix", sockPath)
-					},
-					DisableKeepAlives: true,
-				},
-			}
-		}
-	} else {
+	sockPath, ok := strings.CutPrefix(ep, "unix://")
+	if !ok {
 		return nil, fmt.Errorf("client: unsupported endpoint scheme %q (expected unix://)", ep)
+	}
+	if sockPath == "" {
+		return nil, errors.New("client: empty unix socket path")
+	}
+
+	hc := &http.Client{
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				conn, err := d.DialContext(ctx, "unix", sockPath)
+				if err != nil {
+					return nil, err
+				}
+				if st, ok := ctx.Value(dialStateKey{}).(*attemptDialState); ok {
+					st.connected.Store(true)
+				}
+				return conn, nil
+			},
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 
 	return &Client{
-		baseURL: baseURL,
+		baseURL: "http://hostres",
 		http:    hc,
 		clk:     clk,
+		timeout: opts.Timeout,
 		retry:   opts.Retry.withDefaults(),
 	}, nil
 }
@@ -154,107 +190,395 @@ func (c *Client) waitBoot(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (c *Client) doRaw(ctx context.Context, method, path, secret string, body []byte, accept string) (*http.Response, error) {
-	connectAttempts := 0
-	var recoverStarted bool
-	var recoverStart time.Duration
-
-	for {
-		var rd io.Reader
-		if body != nil {
-			rd = bytes.NewReader(body)
+// withBootDeadline returns a child context cancelled when clk.Boot() reaches deadline.
+// disarm stops the deadline timer without cancelling the child context (used for SSE streams);
+// release stops the timer and cancels the child context, joining the watcher goroutine.
+func withBootDeadline(parent context.Context, clk clock.Clock, deadline time.Duration) (context.Context, *atomic.Bool, func(), func()) {
+	ctx, cancel := context.WithCancel(parent)
+	var fired atomic.Bool
+	t := clk.TimerAt(deadline)
+	disarmed := make(chan struct{})
+	done := make(chan struct{})
+	var disarmOnce sync.Once
+	disarm := func() {
+		disarmOnce.Do(func() {
+			t.Stop()
+			close(disarmed)
+			<-done
+		})
+	}
+	go func() {
+		defer close(done)
+		select {
+		case <-t.C():
+			select {
+			case <-disarmed:
+			default:
+				fired.Store(true)
+				cancel()
+			}
+		case <-disarmed:
+		case <-ctx.Done():
 		}
-		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rd)
+	}()
+	release := func() {
+		disarm()
+		cancel()
+	}
+	return ctx, &fired, disarm, release
+}
+
+func marshalAndValidate(schema string, v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := contractv1.Decode(schema, raw); err != nil {
+		return nil, fmt.Errorf("client: invalid outbound %s: %w", schema, err)
+	}
+	return raw, nil
+}
+
+// readBoundedBody reads at most limit bytes from r without buffering past limit.
+func readBoundedBody(r io.Reader, limit int) ([]byte, error) {
+	if r == nil {
+		return nil, nil
+	}
+	var out []byte
+	var chunk [4096]byte
+	for len(out) < limit {
+		want := min(len(chunk), limit-len(out))
+		n, err := r.Read(chunk[:want])
+		if n > 0 {
+			if len(out)+n > cap(out) {
+				newCap := min(max(cap(out)*2, 512, len(out)+n), limit)
+				grown := make([]byte, len(out), newCap)
+				copy(grown, out)
+				out = grown
+			}
+			out = append(out, chunk[:n]...)
+		}
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set(contractHeader, contractValue)
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
+	}
+	if n, err := io.CopyN(io.Discard, r, 1); n > 0 {
+		return nil, errBodyTooLarge
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return out, nil
+}
+
+type attemptBudget struct {
+	connectAttempts int
+	recoverStarted  bool
+	recoverStart    time.Duration
+	recoverDeadline time.Duration
+	lastRecoverErr  *Error
+}
+
+func (c *Client) startAttempt(ctx context.Context, b *attemptBudget) (context.Context, *attemptDialState, *atomic.Bool, bool, func(), func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, false, nil, nil, err
+	}
+	now := c.clk.Boot()
+	hasDeadline := false
+	var deadline time.Duration
+	deadlineIsRecover := false
+
+	if c.timeout > 0 {
+		deadline = now + c.timeout
+		hasDeadline = true
+	}
+	if b.recoverStarted {
+		if now >= b.recoverDeadline {
+			return nil, nil, nil, false, nil, nil, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
 		}
-		if accept != "" {
-			req.Header.Set("Accept", accept)
+		if !hasDeadline || b.recoverDeadline <= deadline {
+			deadline = b.recoverDeadline
+			hasDeadline = true
+			deadlineIsRecover = true
 		}
-		if secret != "" {
-			req.Header.Set("Authorization", "Bearer "+secret)
+	}
+
+	attemptCtx := ctx
+	var fired *atomic.Bool
+	disarm := func() {}
+	release := func() {}
+	if hasDeadline {
+		attemptCtx, fired, disarm, release = withBootDeadline(ctx, c.clk, deadline)
+	}
+	dialState := &attemptDialState{}
+	attemptCtx = context.WithValue(attemptCtx, dialStateKey{}, dialState)
+	return attemptCtx, dialState, fired, deadlineIsRecover, disarm, release, nil
+}
+
+func (c *Client) handleTransportErr(
+	ctx context.Context,
+	b *attemptBudget,
+	err error,
+	reachedServer bool,
+	idempotent bool,
+	fired *atomic.Bool,
+	deadlineIsRecover bool,
+) (retry bool, retErr error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if b.recoverStarted && ((deadlineIsRecover && fired != nil && fired.Load()) || c.clk.Boot() >= b.recoverDeadline) {
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+	}
+	if reachedServer && !idempotent {
+		return false, fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+	}
+	if b.connectAttempts >= len(c.retry.ConnectBackoff) {
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	backoff := c.retry.ConnectBackoff[b.connectAttempts]
+	b.connectAttempts++
+	if b.recoverStarted {
+		rem := b.recoverDeadline - c.clk.Boot()
+		if rem <= 0 {
+			return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+		}
+		if backoff > rem {
+			backoff = rem
+		}
+	}
+	if werr := c.waitBoot(ctx, backoff); werr != nil {
+		return false, werr
+	}
+	if b.recoverStarted && c.clk.Boot() >= b.recoverDeadline {
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+	}
+	if b.connectAttempts >= len(c.retry.ConnectBackoff) {
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return true, nil
+}
+
+func (c *Client) handleRecovering(ctx context.Context, b *attemptBudget, apiErr *Error) (retry bool, retErr error) {
+	now := c.clk.Boot()
+	if !b.recoverStarted {
+		b.recoverStarted = true
+		b.recoverStart = now
+		b.recoverDeadline = now + c.retry.RecoverMaxWait
+	}
+	b.lastRecoverErr = apiErr
+	elapsed := now - b.recoverStart
+	if elapsed >= c.retry.RecoverMaxWait {
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+	}
+	retryAfter := time.Duration(max(1, apiErr.RetryAfterS)) * time.Second
+	remaining := b.recoverDeadline - now
+	if retryAfter >= remaining {
+		if werr := c.waitBoot(ctx, remaining); werr != nil {
+			return false, werr
+		}
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+	}
+	if werr := c.waitBoot(ctx, retryAfter); werr != nil {
+		return false, werr
+	}
+	return true, nil
+}
+
+func (c *Client) handleUnknown5xx(ctx context.Context, b *attemptBudget, apiErr *Error, idempotent bool) (retry bool, retErr error) {
+	if !idempotent {
+		return false, apiErr
+	}
+	if b.connectAttempts >= len(c.retry.ConnectBackoff) {
+		return false, apiErr
+	}
+	backoff := c.retry.ConnectBackoff[b.connectAttempts]
+	if apiErr.RetryAfterS > 0 {
+		backoff = time.Duration(apiErr.RetryAfterS) * time.Second
+	}
+	b.connectAttempts++
+	if werr := c.waitBoot(ctx, backoff); werr != nil {
+		return false, werr
+	}
+	if b.connectAttempts >= len(c.retry.ConnectBackoff) {
+		return false, apiErr
+	}
+	return true, nil
+}
+
+func (c *Client) buildRequest(ctx context.Context, method, path, secret string, body []byte, accept string) (*http.Request, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(contractHeader, contractValue)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	return req, nil
+}
+
+func (c *Client) doJSONRaw(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool) (any, []byte, error) {
+	var b attemptBudget
+
+	for {
+		attemptCtx, dialState, fired, deadlineIsRecover, _, release, err := c.startAttempt(ctx, &b)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		req, err := c.buildRequest(attemptCtx, method, path, secret, body, "")
+		if err != nil {
+			release()
+			return nil, nil, err
 		}
 
 		resp, err := c.http.Do(req)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			release()
+			retry, retErr := c.handleTransportErr(ctx, &b, err, dialState.connected.Load(), idempotent, fired, deadlineIsRecover)
+			if !retry {
+				return nil, nil, retErr
 			}
-			if connectAttempts >= len(c.retry.ConnectBackoff) {
-				return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+			continue
+		}
+
+		raw, rerr := readBoundedBody(resp.Body, contractv1.DefaultMaxMessageBytes)
+		_ = resp.Body.Close()
+		release()
+		if rerr != nil {
+			if errors.Is(rerr, errBodyTooLarge) {
+				return nil, nil, rerr
 			}
-			backoff := c.retry.ConnectBackoff[connectAttempts]
-			connectAttempts++
-			if werr := c.waitBoot(ctx, backoff); werr != nil {
-				return nil, werr
-			}
-			if connectAttempts >= len(c.retry.ConnectBackoff) {
-				return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+			retry, retErr := c.handleTransportErr(ctx, &b, rerr, true, idempotent, fired, deadlineIsRecover)
+			if !retry {
+				return nil, nil, retErr
 			}
 			continue
 		}
 
 		if resp.StatusCode == http.StatusServiceUnavailable {
-			raw, _ := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
 			apiErr := decodeAPIError(resp.StatusCode, raw)
-			if apiErr.Code != contractv1.ErrorCodeDaemonRecovering {
-				return nil, apiErr
+			if apiErr.Code == contractv1.ErrorCodeDaemonRecovering {
+				retry, retErr := c.handleRecovering(ctx, &b, apiErr)
+				if !retry {
+					return nil, nil, retErr
+				}
+				continue
 			}
-			now := c.clk.Boot()
-			if !recoverStarted {
-				recoverStarted = true
-				recoverStart = now
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			apiErr := decodeAPIError(resp.StatusCode, raw)
+			if !isKnownErrorCode(apiErr.Code) && resp.StatusCode >= 500 && resp.StatusCode < 600 {
+				retry, retErr := c.handleUnknown5xx(ctx, &b, apiErr, idempotent)
+				if !retry {
+					return nil, nil, retErr
+				}
+				continue
 			}
-			elapsed := now - recoverStart
-			if elapsed >= c.retry.RecoverMaxWait {
-				return nil, fmt.Errorf("%w: %v", ErrUnavailable, apiErr)
-			}
-			retryAfter := time.Duration(max(1, apiErr.RetryAfterS)) * time.Second
-			remaining := c.retry.RecoverMaxWait - elapsed
-			if retryAfter > remaining {
-				retryAfter = remaining
-			}
-			if werr := c.waitBoot(ctx, retryAfter); werr != nil {
-				return nil, werr
+			return nil, nil, apiErr
+		}
+
+		if respSchema == "" {
+			return raw, raw, nil
+		}
+		v, err := contractv1.DecodeLenient(respSchema, raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		return v, raw, nil
+	}
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool) (any, error) {
+	v, _, err := c.doJSONRaw(ctx, method, path, secret, body, respSchema, idempotent)
+	return v, err
+}
+
+func (c *Client) doStream(ctx context.Context, method, path, secret, accept string) (*http.Response, func(), error) {
+	var b attemptBudget
+
+	for {
+		attemptCtx, dialState, fired, deadlineIsRecover, disarm, release, err := c.startAttempt(ctx, &b)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		req, err := c.buildRequest(attemptCtx, method, path, secret, nil, accept)
+		if err != nil {
+			release()
+			return nil, nil, err
+		}
+
+		resp, err := c.http.Do(req)
+		if err != nil {
+			release()
+			retry, retErr := c.handleTransportErr(ctx, &b, err, dialState.connected.Load(), true, fired, deadlineIsRecover)
+			if !retry {
+				return nil, nil, retErr
 			}
 			continue
 		}
 
-		return resp, nil
-	}
-}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			raw, rerr := readBoundedBody(resp.Body, contractv1.DefaultMaxMessageBytes)
+			_ = resp.Body.Close()
+			release()
+			if rerr != nil {
+				if errors.Is(rerr, errBodyTooLarge) {
+					return nil, nil, rerr
+				}
+				retry, retErr := c.handleTransportErr(ctx, &b, rerr, true, true, fired, deadlineIsRecover)
+				if !retry {
+					return nil, nil, retErr
+				}
+				continue
+			}
+			apiErr := decodeAPIError(resp.StatusCode, raw)
+			if resp.StatusCode == http.StatusServiceUnavailable && apiErr.Code == contractv1.ErrorCodeDaemonRecovering {
+				retry, retErr := c.handleRecovering(ctx, &b, apiErr)
+				if !retry {
+					return nil, nil, retErr
+				}
+				continue
+			}
+			if !isKnownErrorCode(apiErr.Code) && resp.StatusCode >= 500 && resp.StatusCode < 600 {
+				retry, retErr := c.handleUnknown5xx(ctx, &b, apiErr, true)
+				if !retry {
+					return nil, nil, retErr
+				}
+				continue
+			}
+			return nil, nil, apiErr
+		}
 
-func (c *Client) doJSON(ctx context.Context, method, path, secret string, body []byte, respSchema string) (any, error) {
-	resp, err := c.doRaw(ctx, method, path, secret, body, "")
-	if err != nil {
-		return nil, err
+		// 2xx stream established: disarm the connect/header deadline timer without cancelling the stream context.
+		disarm()
+		return resp, release, nil
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, decodeAPIError(resp.StatusCode, raw)
-	}
-	if respSchema == "" {
-		return raw, nil
-	}
-	return contractv1.Decode(respSchema, raw)
 }
 
 // OpenSession opens a new session with the daemon.
+// Session open has no idempotency key in v1, so post-dial transport errors return ErrOutcomeUnknown.
 func (c *Client) OpenSession(ctx context.Context, req contractv1.SessionOpen) (*Session, error) {
-	raw, err := json.Marshal(req)
+	raw, err := marshalAndValidate("session-open.schema.json", req)
 	if err != nil {
 		return nil, err
 	}
-	v, err := c.doJSON(ctx, http.MethodPost, "/v1/sessions", "", raw, "session.schema.json")
+	v, err := c.doJSON(ctx, http.MethodPost, "/v1/sessions", "", raw, "session.schema.json", false)
 	if err != nil {
 		return nil, err
 	}
@@ -267,31 +591,75 @@ func (c *Client) OpenSession(ctx context.Context, req contractv1.SessionOpen) (*
 	if sv.Secret != nil {
 		secret = string(*sv.Secret)
 	}
-	return &Session{
+	s := &Session{
 		c:      c,
 		id:     id,
 		secret: secret,
-		ttlS:   sv.TTLS,
-	}, nil
+	}
+	s.setTTL(sv.TTLS)
+	return s, nil
+}
+
+func extractOptionalTTLS(raw []byte) (int, bool) {
+	var probe struct {
+		TTLS *json.Number `json:"ttl_s"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&probe); err != nil || probe.TTLS == nil {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(string(*probe.TTLS), 10, 64)
+	if err != nil || v < minSessionTTLS || v > maxSessionTTLS {
+		return 0, false
+	}
+	return int(v), true
 }
 
 // ResumeSession resumes a stored session via heartbeat (ADR-0001 §2, H-7).
+// If the heartbeat response carries an additive ttl_s (from a newer minor version), it is used;
+// otherwise the session uses the minimum supported TTL (10 s) so short-TTL sessions never expire.
 func (c *Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) {
-	_, err := c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+id.String()+"/heartbeat", secret, []byte("{}"), "heartbeat-response.schema.json")
+	return c.resumeSession(ctx, id, secret, 0)
+}
+
+// ResumeSessionWithTTL resumes a stored session via heartbeat using a persisted negotiated TTL
+// (10..600 s) when the heartbeat response does not carry ttl_s.
+func (c *Client) ResumeSessionWithTTL(ctx context.Context, id uuid.UUID, secret string, ttlS int) (*Session, error) {
+	if ttlS < minSessionTTLS || ttlS > maxSessionTTLS {
+		return nil, fmt.Errorf("client: invalid session ttl_s %d (want %d..%d)", ttlS, minSessionTTLS, maxSessionTTLS)
+	}
+	return c.resumeSession(ctx, id, secret, ttlS)
+}
+
+func (c *Client) resumeSession(ctx context.Context, id uuid.UUID, secret string, hintTTL int) (*Session, error) {
+	reqBytes, err := marshalAndValidate("heartbeat-request.schema.json", contractv1.HeartbeatRequest{})
 	if err != nil {
 		return nil, err
 	}
-	return &Session{
+	_, raw, err := c.doJSONRaw(ctx, http.MethodPost, "/v1/sessions/"+id.String()+"/heartbeat", secret, reqBytes, "heartbeat-response.schema.json", true)
+	if err != nil {
+		return nil, err
+	}
+	ttl := minSessionTTLS
+	if hintTTL >= minSessionTTLS && hintTTL <= maxSessionTTLS {
+		ttl = hintTTL
+	}
+	if wireTTL, ok := extractOptionalTTLS(raw); ok {
+		ttl = wireTTL
+	}
+	s := &Session{
 		c:      c,
 		id:     id,
 		secret: secret,
-		ttlS:   60,
-	}, nil
+	}
+	s.setTTL(ttl)
+	return s, nil
 }
 
 // Status fetches GET /v1/status.
 func (c *Client) Status(ctx context.Context) (contractv1.Status, error) {
-	v, err := c.doJSON(ctx, http.MethodGet, "/v1/status", "", nil, "status.schema.json")
+	v, err := c.doJSON(ctx, http.MethodGet, "/v1/status", "", nil, "status.schema.json", true)
 	if err != nil {
 		return contractv1.Status{}, err
 	}
@@ -300,7 +668,7 @@ func (c *Client) Status(ctx context.Context) (contractv1.Status, error) {
 
 // Metrics fetches GET /v1/metrics.
 func (c *Client) Metrics(ctx context.Context) (contractv1.Metrics, error) {
-	v, err := c.doJSON(ctx, http.MethodGet, "/v1/metrics", "", nil, "metrics.schema.json")
+	v, err := c.doJSON(ctx, http.MethodGet, "/v1/metrics", "", nil, "metrics.schema.json", true)
 	if err != nil {
 		return contractv1.Metrics{}, err
 	}
@@ -309,7 +677,7 @@ func (c *Client) Metrics(ctx context.Context) (contractv1.Metrics, error) {
 
 // Health fetches GET /v1/health.
 func (c *Client) Health(ctx context.Context) (contractv1.Health, error) {
-	v, err := c.doJSON(ctx, http.MethodGet, "/v1/health", "", nil, "health.schema.json")
+	v, err := c.doJSON(ctx, http.MethodGet, "/v1/health", "", nil, "health.schema.json", true)
 	if err != nil {
 		return contractv1.Health{}, err
 	}
@@ -318,7 +686,7 @@ func (c *Client) Health(ctx context.Context) (contractv1.Health, error) {
 
 // Confirm calls POST /v1/leases/{id}/confirm (used by hostres exec, ADR-0001 §7.2).
 func (c *Client) Confirm(ctx context.Context, id uuid.UUID) (contractv1.LeaseView, error) {
-	v, err := c.doJSON(ctx, http.MethodPost, "/v1/leases/"+id.String()+"/confirm", "", nil, "lease.schema.json")
+	v, err := c.doJSON(ctx, http.MethodPost, "/v1/leases/"+id.String()+"/confirm", "", nil, "lease.schema.json", true)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}
@@ -332,7 +700,7 @@ func (c *Client) Reader(sid uuid.UUID, secret string) *Reader {
 
 // Lease reads GET /v1/leases/{id}.
 func (r *Reader) Lease(ctx context.Context, id uuid.UUID) (contractv1.LeaseView, error) {
-	v, err := r.c.doJSON(ctx, http.MethodGet, "/v1/leases/"+id.String(), r.secret, nil, "lease.schema.json")
+	v, err := r.c.doJSON(ctx, http.MethodGet, "/v1/leases/"+id.String(), r.secret, nil, "lease.schema.json", true)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}
@@ -342,11 +710,42 @@ func (r *Reader) Lease(ctx context.Context, id uuid.UUID) (contractv1.LeaseView,
 // ByRequest reads GET /v1/sessions/{sid}/lease?request_id=K (ADR-0001 §2, V-4).
 func (r *Reader) ByRequest(ctx context.Context, requestID string) (contractv1.LeaseView, error) {
 	path := "/v1/sessions/" + r.sid.String() + "/lease?request_id=" + url.QueryEscape(requestID)
-	v, err := r.c.doJSON(ctx, http.MethodGet, path, r.secret, nil, "lease.schema.json")
+	v, err := r.c.doJSON(ctx, http.MethodGet, path, r.secret, nil, "lease.schema.json", true)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}
 	return *v.(*contractv1.LeaseView), nil
+}
+
+// readBoundedLine reads one '\n'-terminated line from br without buffering more than maxBytes.
+// It returns (line without trailing '\n' or '\r\n', eof, err).
+func readBoundedLine(br *bufio.Reader, maxBytes int) (string, bool, error) {
+	var buf []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			if len(buf)+len(frag) > maxBytes {
+				return "", false, errSSELineTooLong
+			}
+			buf = append(buf, frag...)
+		}
+		if err == nil {
+			line := strings.TrimSuffix(string(buf), "\n")
+			line = strings.TrimSuffix(line, "\r")
+			return line, false, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(buf) > 0 {
+				line := strings.TrimSuffix(string(buf), "\r")
+				return line, true, nil
+			}
+			return "", true, nil
+		}
+		return "", false, err
+	}
 }
 
 // Events opens GET /v1/events as an SSE stream starting after from.
@@ -362,35 +761,46 @@ func (c *Client) Events(ctx context.Context, from Cursor) (<-chan contractv1.Eve
 		if from.Instance != uuid.Nil {
 			path += "&instance=" + from.Instance.String()
 		}
-		resp, err := c.doRaw(ctx, http.MethodGet, path, "", nil, "text/event-stream")
+		resp, release, err := c.doStream(ctx, http.MethodGet, path, "", "text/event-stream")
 		if err != nil {
 			if ctx.Err() == nil {
 				errs <- err
 			}
 			return
 		}
+		defer release()
 		defer func() { _ = resp.Body.Close() }()
 
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			raw, _ := io.ReadAll(resp.Body)
-			errs <- decodeAPIError(resp.StatusCode, raw)
-			return
-		}
+		br := bufio.NewReaderSize(resp.Body, 1<<16)
+		var eventBuf bytes.Buffer
+		hasData := false
 
-		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 1<<16), 1<<20)
-		var data []string
-		for sc.Scan() {
-			line := strings.TrimSuffix(sc.Text(), "\r")
+		for {
+			line, eof, err := readBoundedLine(br, maxSSELineBytes)
+			if err != nil {
+				if ctx.Err() == nil {
+					errs <- err
+				}
+				return
+			}
+			if eof {
+				if ctx.Err() == nil {
+					errs <- fmt.Errorf("client: SSE stream interrupted: %w", io.ErrUnexpectedEOF)
+				}
+				return
+			}
 			if line == "" {
-				if len(data) == 0 {
+				if !hasData {
 					continue
 				}
-				raw := []byte(strings.Join(data, "\n"))
-				data = nil
-				val, err := contractv1.Decode("event.schema.json", raw)
-				if err != nil {
-					errs <- err
+				raw := eventBuf.Bytes()
+				val, decErr := contractv1.DecodeLenient("event.schema.json", raw)
+				eventBuf.Reset()
+				hasData = false
+				if decErr != nil {
+					if ctx.Err() == nil {
+						errs <- decErr
+					}
 					return
 				}
 				ev := *val.(*contractv1.EventRecord)
@@ -407,11 +817,22 @@ func (c *Client) Events(ctx context.Context, from Cursor) (<-chan contractv1.Eve
 			field, val, _ := strings.Cut(line, ":")
 			val = strings.TrimPrefix(val, " ")
 			if field == "data" {
-				data = append(data, val)
+				add := len(val)
+				if hasData {
+					add++ // '\n' joining consecutive data: lines
+				}
+				if eventBuf.Len()+add > contractv1.DefaultMaxMessageBytes {
+					if ctx.Err() == nil {
+						errs <- errSSEEventTooLong
+					}
+					return
+				}
+				if hasData {
+					eventBuf.WriteByte('\n')
+				}
+				eventBuf.WriteString(val)
+				hasData = true
 			}
-		}
-		if err := sc.Err(); err != nil && ctx.Err() == nil {
-			errs <- err
 		}
 	}()
 
@@ -419,12 +840,13 @@ func (c *Client) Events(ctx context.Context, from Cursor) (<-chan contractv1.Eve
 }
 
 // SetSwitch calls POST /v1/admin/switches on admin.sock.
+// Switch changes have no idempotency key in v1, so post-dial transport errors return ErrOutcomeUnknown.
 func (a *Admin) SetSwitch(ctx context.Context, req contractv1.SwitchSet) (contractv1.SwitchRecord, error) {
-	raw, err := json.Marshal(req)
+	raw, err := marshalAndValidate("switch-set.schema.json", req)
 	if err != nil {
 		return contractv1.SwitchRecord{}, err
 	}
-	v, err := a.c.doJSON(ctx, http.MethodPost, "/v1/admin/switches", "", raw, "switch-record.schema.json")
+	v, err := a.c.doJSON(ctx, http.MethodPost, "/v1/admin/switches", "", raw, "switch-record.schema.json", false)
 	if err != nil {
 		return contractv1.SwitchRecord{}, err
 	}
@@ -432,12 +854,13 @@ func (a *Admin) SetSwitch(ctx context.Context, req contractv1.SwitchSet) (contra
 }
 
 // Revoke calls POST /v1/admin/leases/{id}/revoke on admin.sock.
+// Revoke has no replay receipt in v1, so post-dial transport errors return ErrOutcomeUnknown.
 func (a *Admin) Revoke(ctx context.Context, id uuid.UUID, req contractv1.RevokeRequest) (contractv1.LeaseView, error) {
-	raw, err := json.Marshal(req)
+	raw, err := marshalAndValidate("revoke-request.schema.json", req)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}
-	v, err := a.c.doJSON(ctx, http.MethodPost, "/v1/admin/leases/"+id.String()+"/revoke", "", raw, "lease.schema.json")
+	v, err := a.c.doJSON(ctx, http.MethodPost, "/v1/admin/leases/"+id.String()+"/revoke", "", raw, "lease.schema.json", false)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}

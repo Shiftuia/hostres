@@ -2,12 +2,12 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,7 +20,7 @@ type Session struct {
 	c      *Client
 	id     uuid.UUID
 	secret string
-	ttlS   int
+	ttlS   atomic.Int64
 }
 
 // ID returns the session UUID.
@@ -29,13 +29,26 @@ func (s *Session) ID() uuid.UUID { return s.id }
 // Secret returns the session bearer secret.
 func (s *Session) Secret() string { return s.secret }
 
-// Submit submits req (replaying the exact marshalled bytes on retry) and returns the resulting Lease.
+// TTL returns the session TTL in seconds used for heartbeat scheduling.
+func (s *Session) TTL() int { return int(s.ttlS.Load()) }
+
+func (s *Session) setTTL(ttl int) {
+	if ttl < minSessionTTLS {
+		ttl = minSessionTTLS
+	}
+	if ttl > maxSessionTTLS {
+		ttl = maxSessionTTLS
+	}
+	s.ttlS.Store(int64(ttl))
+}
+
+// Submit submits req (validating outbound bytes and replaying the exact bytes on retry) and returns the resulting Lease.
 func (s *Session) Submit(ctx context.Context, req contractv1.LeaseRequest) (*Lease, error) {
-	raw, err := json.Marshal(req)
+	raw, err := marshalAndValidate("lease-request.schema.json", req)
 	if err != nil {
 		return nil, err
 	}
-	v, err := s.c.doJSON(ctx, http.MethodPost, "/v1/leases", s.secret, raw, "lease.schema.json")
+	v, err := s.c.doJSON(ctx, http.MethodPost, "/v1/leases", s.secret, raw, "lease.schema.json", true)
 	if err != nil {
 		return nil, err
 	}
@@ -77,24 +90,32 @@ func (s *Session) Cancel(ctx context.Context, req contractv1.LeaseRequest) (cont
 
 // Run heartbeats the session every ttl_s/3 on the client's Clock until ctx ends or the session ends.
 func (s *Session) Run(ctx context.Context) error {
-	interval := time.Duration(max(1, s.ttlS/3)) * time.Second
+	reqBytes, err := marshalAndValidate("heartbeat-request.schema.json", contractv1.HeartbeatRequest{})
+	if err != nil {
+		return err
+	}
 	for {
+		interval := time.Duration(max(1, s.TTL()/3)) * time.Second
 		if err := s.c.waitBoot(ctx, interval); err != nil {
 			return err
 		}
-		if _, err := s.c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+s.id.String()+"/heartbeat", s.secret, []byte("{}"), "heartbeat-response.schema.json"); err != nil {
+		_, raw, err := s.c.doJSONRaw(ctx, http.MethodPost, "/v1/sessions/"+s.id.String()+"/heartbeat", s.secret, reqBytes, "heartbeat-response.schema.json", true)
+		if err != nil {
 			return err
+		}
+		if wireTTL, ok := extractOptionalTTLS(raw); ok {
+			s.setTTL(wireTTL)
 		}
 	}
 }
 
 // Close ends the session cleanly with the given outcome.
 func (s *Session) Close(ctx context.Context, outcome contractv1.Outcome) error {
-	raw, err := json.Marshal(contractv1.SessionClose{Outcome: outcome})
+	raw, err := marshalAndValidate("session-close.schema.json", contractv1.SessionClose{Outcome: outcome})
 	if err != nil {
 		return err
 	}
-	_, err = s.c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+s.id.String()+"/close", s.secret, raw, "session.schema.json")
+	_, err = s.c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+s.id.String()+"/close", s.secret, raw, "session.schema.json", true)
 	return err
 }
 
@@ -154,8 +175,14 @@ func (l *Lease) Env() []string {
 }
 
 func (l *Lease) longPoll(ctx context.Context, sinceRev int) (contractv1.LeaseView, error) {
-	path := fmt.Sprintf("/v1/leases/%s?wait_s=60&since_rev=%d", l.id.String(), sinceRev)
-	v, err := l.c.doJSON(ctx, http.MethodGet, path, l.secret, nil, "lease.schema.json")
+	waitS := 60
+	if l.c.timeout > 0 {
+		if ws := int(l.c.timeout / time.Second); ws <= waitS {
+			waitS = max(0, ws-1)
+		}
+	}
+	path := fmt.Sprintf("/v1/leases/%s?wait_s=%d&since_rev=%d", l.id.String(), waitS, sinceRev)
+	v, err := l.c.doJSON(ctx, http.MethodGet, path, l.secret, nil, "lease.schema.json", true)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}
@@ -223,11 +250,11 @@ func (l *Lease) Watch(ctx context.Context) <-chan contractv1.LeaseView {
 
 // Release releases a granted lease or cancels a queued lease.
 func (l *Lease) Release(ctx context.Context, outcome contractv1.Outcome) (contractv1.ReleaseReceipt, error) {
-	raw, err := json.Marshal(contractv1.ReleaseRequest{Outcome: outcome})
+	raw, err := marshalAndValidate("release-request.schema.json", contractv1.ReleaseRequest{Outcome: outcome})
 	if err != nil {
 		return contractv1.ReleaseReceipt{}, err
 	}
-	v, err := l.c.doJSON(ctx, http.MethodPost, "/v1/leases/"+l.id.String()+"/release", l.secret, raw, "release-receipt.schema.json")
+	v, err := l.c.doJSON(ctx, http.MethodPost, "/v1/leases/"+l.id.String()+"/release", l.secret, raw, "release-receipt.schema.json", true)
 	if err != nil {
 		return contractv1.ReleaseReceipt{}, err
 	}

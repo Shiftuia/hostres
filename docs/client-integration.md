@@ -4,7 +4,11 @@ How faro, video-studio and the variants engine obtain and hold hostres leases. F
 
 ## 0. Rules for every client
 - **Endpoint:** `$HOSTRES_ENDPOINT`, else `unix://$XDG_RUNTIME_DIR/hostres/hostres.sock` (form `unix:///abs/path`; Ф6 TCP form `http://host:port`).
-- **Unreachable** = connect failures on 3 attempts in 5 s (backoff 1 s, 2 s, 2 s). A `503 daemon_recovering` is not "unreachable": retry after `retry_after_s`, for at most 30 s, then treat it as unreachable. For most calls it lasts only until reclaim phase A commits (no D-Bus involved); after that heartbeats, releases and reads are served even while D-Bus is down. Grants wait, and so does a confirm whose lease slice has not been verified in this daemon start (after a restart, until phase B; V-13, ADR §7.2, §8).
+- **Unreachable** = connect failures on 3 attempts in 5 s (backoff 1 s, 2 s, 2 s). A `503 daemon_recovering` is not "unreachable": retry after `retry_after_s`, for at most 30 s, then treat it as unreachable (preserving the final `daemon_recovering` reply). For most calls it lasts only until reclaim phase A commits (no D-Bus involved); after that heartbeats, releases and reads are served even while D-Bus is down. Grants wait, and so does a confirm whose lease slice has not been verified in this daemon start (after a restart, until phase B; V-13, ADR §7.2, §8).
+- **Retry safety (idempotency):**
+  - Dial failures (the connection never completed, so the request provably never reached the daemon) and `503 daemon_recovering` (rejected before any state change) are safe to retry for every call.
+  - Transport errors **after** the connection succeeded (e.g. EOF or reset before response headers or mid-body) are safe to retry **only** for operations that are idempotent by contract: all `GET` reads (`status`, `metrics`, `health`, `events`, `leases/{id}`, `sessions/{sid}/lease`), `POST /v1/leases` (replay by `request_id` + stored request bytes), `POST /v1/leases/{id}/release`, `POST /v1/leases/{id}/confirm`, `POST /v1/sessions/{sid}/heartbeat`, and `POST /v1/sessions/{sid}/close`.
+  - Operations without a v1 idempotency key or replay receipt — `POST /v1/sessions` (open session), `POST /v1/admin/switches` (audited switch change), and `POST /v1/admin/leases/{id}/revoke` — are **not** safe to retry on post-dial transport errors; the Go client returns `ErrOutcomeUnknown`.
 - **Sessions.** A long-lived service (faro, variants engine, studio bridge) opens **one session per service identity**: tenant token from its 0600 file, `bind_peer=false`, `ttl_s` longer than its restart time (faro 300, engines 120), heartbeat every `ttl_s/3`. It writes `session_id` + secret to a 0600 state file. On start it first heartbeats with the stored pair: success → same session, same leases (ADR §2); `session_ended` → open a new session (the old leases end or drain on their own). Short-lived scripts use `hostres run` (peer-bound session of its own).
 - **`request_id`** is the idempotency key per session: stable for one logical attempt, so retries after a timeout or a client restart get the same lease. Because a resumed session is the same session, outbox/job ids work as keys directly. In a *new* session the same key is a new request (ADR §2).
 - **Store the request, replay the bytes (X-12).** A client builds its normalised lease request once, stores it with its job (outbox command, DBOS state) **before** the first submit, and every retry sends the stored request unchanged. Deadlines the caller cares about are enforced on the caller's side, by cancelling, never by recomputing `wait_timeout_s`.
@@ -152,10 +156,11 @@ Admin calls (switches, pause included, and revoke) are not in the client library
 ## 5. Go client package (API surface only)
 Package `client` in this repo; message types are generated from `contracts/v1` into package `contractv1`. The `hostres` CLI and faro use it.
 ```go
-type Options struct { Endpoint string; Clock clock.Clock; HTTP *http.Client; Retry RetryPolicy }
+type Options struct { Endpoint string; Clock clock.Clock; Timeout time.Duration; Retry RetryPolicy }
 func New(Options) (*Client, error)
 func (*Client) OpenSession(context.Context, contractv1.SessionOpen) (*Session, error)
-func (*Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) // heartbeat; ErrSessionEnded if ended
+func (*Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) // heartbeat; ErrSessionEnded if ended; safe min TTL (10 s) unless wire ttl_s present
+func (*Client) ResumeSessionWithTTL(ctx context.Context, id uuid.UUID, secret string, ttlS int) (*Session, error)
 func (*Client) Status(context.Context) (contractv1.Status, error)
 func (*Client) Metrics(context.Context) (contractv1.Metrics, error)
 func (*Client) Health(context.Context) (contractv1.Health, error)
@@ -167,7 +172,7 @@ func NewAdmin(Options) (*Admin, error)
 func (*Admin) SetSwitch(context.Context, contractv1.SwitchSet) (contractv1.SwitchRecord, error) // pause = pause_<class> 1
 func (*Admin) Revoke(ctx context.Context, id uuid.UUID, r contractv1.RevokeRequest) (contractv1.Lease, error)
 
-func (*Session) ID() uuid.UUID; func (*Session) Secret() string          // for the 0600 state file
+func (*Session) ID() uuid.UUID; func (*Session) Secret() string; func (*Session) TTL() int // for the 0600 state file
 func (*Session) Submit(context.Context, contractv1.LeaseRequest) (*Lease, error)
 func (*Session) Acquire(context.Context, contractv1.LeaseRequest) (*Lease, error) // Submit + Wait
 func (*Session) Cancel(context.Context, contractv1.LeaseRequest) (contractv1.ReleaseReceipt, error) // replay + release(abandoned)
@@ -189,8 +194,8 @@ func (*Reader) Lease(ctx context.Context, id uuid.UUID) (contractv1.Lease, error
 func (*Reader) ByRequest(ctx context.Context, requestID string) (contractv1.Lease, error) // GET /v1/sessions/{sid}/lease; ErrUnknownLease
 
 func Inherited() (InheritedLease, bool)                  // HOSTRES_* env; InheritedLease.Covers(LeaseRequest) bool
-type Error struct { Code contractv1.ErrorCode; LeaseID uuid.UUID; LeaseState contractv1.LeaseState; EndReason contractv1.EndReason }
-var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown, ErrUnknownLease error  // errors.Is
+type Error struct { StatusCode int; Code contractv1.ErrorCode; LeaseID uuid.UUID; LeaseState contractv1.LeaseState; EndReason contractv1.EndReason }
+var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown, ErrUnknownLease, ErrOutcomeUnknown error  // errors.Is
 ```
 
 ## 6. Order of moves

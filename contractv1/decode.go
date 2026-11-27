@@ -30,11 +30,15 @@ const (
 )
 
 var compiledSchemas map[string]*jsonschema.Schema
+var compiledLenientSchemas map[string]*jsonschema.Schema
 
 func init() {
 	var err error
 	if compiledSchemas, err = compileEmbeddedSchemas(nil); err != nil {
 		panic(fmt.Sprintf("contractv1: compile embedded schemas: %v", err))
+	}
+	if compiledLenientSchemas, err = compileLenientEmbeddedSchemas(); err != nil {
+		panic(fmt.Sprintf("contractv1: compile lenient embedded schemas: %v", err))
 	}
 }
 
@@ -112,19 +116,23 @@ func truncateValue(s string) string {
 	return truncateBytes(s, maxErrorValueBytes)
 }
 
+type boundedError struct {
+	msg   string
+	cause error
+}
+
+func (e *boundedError) Error() string { return e.msg }
+func (e *boundedError) Unwrap() error { return e.cause }
+
 func boundError(err error) error {
 	if err == nil {
 		return nil
-	}
-	var bve *boundedValidationError
-	if errors.As(err, &bve) {
-		return err
 	}
 	msg := err.Error()
 	if len(msg) <= maxErrorTotalBytes {
 		return err
 	}
-	return errors.New(truncateBytes(msg, maxErrorTotalBytes))
+	return &boundedError{msg: truncateBytes(msg, maxErrorTotalBytes), cause: err}
 }
 
 // readBounded reads from r up to limit bytes without ever buffering past limit bytes.
@@ -481,8 +489,12 @@ func parseExactInt64(n json.Number) (int64, error) {
 	return strconv.ParseInt(b.String(), 10, 64)
 }
 
+var waitReasonType = reflect.TypeFor[WaitReason]()
+
 // populateValue builds a typed Go value strictly from the validated token tree.
-func populateValue(dst reflect.Value, src any) error {
+// When lenient is true, unknown WaitReason values from a newer minor contract version
+// are normalized to "unknown" (contracts/README.md; wait-status.schema.json).
+func populateValue(dst reflect.Value, src any, lenient bool) error {
 	if src == nil {
 		dst.SetZero()
 		return nil
@@ -492,7 +504,7 @@ func populateValue(dst reflect.Value, src any) error {
 		dst.Set(reflect.ValueOf(src))
 	case reflect.Pointer:
 		elem := reflect.New(dst.Type().Elem())
-		if err := populateValue(elem.Elem(), src); err != nil {
+		if err := populateValue(elem.Elem(), src, lenient); err != nil {
 			return err
 		}
 		dst.Set(elem.Convert(dst.Type()))
@@ -504,7 +516,7 @@ func populateValue(dst reflect.Value, src any) error {
 		for i := range dst.Type().NumField() {
 			name, _, _ := strings.Cut(dst.Type().Field(i).Tag.Get("json"), ",")
 			if val, ok := m[name]; name != "" && name != "-" && ok {
-				if err := populateValue(dst.Field(i), val); err != nil {
+				if err := populateValue(dst.Field(i), val, lenient); err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
 			}
@@ -517,7 +529,7 @@ func populateValue(dst reflect.Value, src any) error {
 		out := reflect.MakeMapWithSize(dst.Type(), len(m))
 		for k, v := range m {
 			ev := reflect.New(dst.Type().Elem()).Elem()
-			if err := populateValue(ev, v); err != nil {
+			if err := populateValue(ev, v, lenient); err != nil {
 				return fmt.Errorf("%s: %w", truncateValue(k), err)
 			}
 			out.SetMapIndex(reflect.ValueOf(k), ev)
@@ -530,13 +542,16 @@ func populateValue(dst reflect.Value, src any) error {
 		}
 		out := reflect.MakeSlice(dst.Type(), len(arr), len(arr))
 		for i, v := range arr {
-			if err := populateValue(out.Index(i), v); err != nil {
+			if err := populateValue(out.Index(i), v, lenient); err != nil {
 				return fmt.Errorf("[%d]: %w", i, err)
 			}
 		}
 		dst.Set(out)
 	case reflect.String:
 		if s, ok := src.(string); ok {
+			if lenient && dst.Type() == waitReasonType && !isKnownWaitReason(WaitReason(s)) {
+				s = "unknown"
+			}
 			dst.SetString(s)
 		} else {
 			return fmt.Errorf("unexpected %T for %s", src, dst.Type())
@@ -622,6 +637,10 @@ func wrapValidationError(err error) error {
 }
 
 func decodeWithSchema[T any](sch *jsonschema.Schema, data []byte, maxBytes int) (*T, error) {
+	return decodeWithSchemaMode[T](sch, data, maxBytes, false)
+}
+
+func decodeWithSchemaMode[T any](sch *jsonschema.Schema, data []byte, maxBytes int, lenient bool) (*T, error) {
 	obj, err := parseStrictObject(data, maxBytes)
 	if err != nil {
 		return nil, boundError(err)
@@ -631,7 +650,7 @@ func decodeWithSchema[T any](sch *jsonschema.Schema, data []byte, maxBytes int) 
 	}
 	applySchemaDefaults(sch, obj)
 	var out T
-	if err := populateValue(reflect.ValueOf(&out).Elem(), obj); err != nil {
+	if err := populateValue(reflect.ValueOf(&out).Elem(), obj, lenient); err != nil {
 		return nil, boundError(err)
 	}
 	return &out, nil
