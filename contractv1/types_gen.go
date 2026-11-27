@@ -388,6 +388,9 @@ type HeartbeatResponse struct {
 
 	// State corresponds to the JSON schema field "state".
 	State interface{} `json:"state"`
+
+	// Session TTL in seconds, as negotiated at open; heartbeat every ttl_s/3.
+	TTLS int `json:"ttl_s"`
 }
 
 type HostID string

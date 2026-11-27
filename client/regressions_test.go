@@ -194,13 +194,14 @@ func healthJSON(extra string) []byte {
 	}`)
 }
 
-func heartbeatJSON(extra string) []byte {
-	return []byte(`{
-		"session_id": "` + testSessionID + `",
+func heartbeatJSON(ttlS int, extra string) []byte {
+	return []byte(fmt.Sprintf(`{
+		"session_id": "`+testSessionID+`",
 		"state": "active",
+		"ttl_s": %d,
 		"expires_at": "2026-11-27T10:05:00.000Z",
-		"leases": []` + extra + `
-	}`)
+		"leases": []%s
+	}`, ttlS, extra))
 }
 
 func sessionViewJSON(state string) []byte {
@@ -394,7 +395,7 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write(sessionViewJSON("active"))
 			case "/v1/sessions/" + testSessionID + "/heartbeat":
-				_, _ = w.Write(heartbeatJSON(""))
+				_, _ = w.Write(heartbeatJSON(60, ""))
 			case "/v1/leases":
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write(queuedLeaseJSON("cpu_capacity", ""))
@@ -455,11 +456,12 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 	})
 }
 
-// TestR4_9_ResumeShortTTLSessionNeverHardcodes60s verifies review 0008 R4-9:
-// ResumeSession must never hardcode 60 s; a resumed 10 s session keeps heartbeating
-// before expiry, and an additive ttl_s in heartbeat-response is adopted when present.
-func TestR4_9_ResumeShortTTLSessionNeverHardcodes60s(t *testing.T) {
-	t.Run("resumed 10s session survives on v1.0 heartbeat-response without ttl_s", func(t *testing.T) {
+// TestR4_9_ResumeUsesWireTTLFromHeartbeat verifies review 0008 R4-9 and step 3f:
+// ResumeSession takes the negotiated ttl_s from the first heartbeat response,
+// schedules Session.Run heartbeats at ttl_s/3 (so short-TTL and long-TTL sessions
+// both heartbeat at their own cadence), and rejects a heartbeat reply missing ttl_s.
+func TestR4_9_ResumeUsesWireTTLFromHeartbeat(t *testing.T) {
+	t.Run("resumed 10s session heartbeats at 10s/3 cadence and never expires", func(t *testing.T) {
 		clk := newFakeClock()
 		var mu sync.Mutex
 		lastHB := clk.Boot()
@@ -485,7 +487,7 @@ func TestR4_9_ResumeShortTTLSessionNeverHardcodes60s(t *testing.T) {
 				_, _ = w.Write([]byte(`{"code":"session_ended","message":"expired","session_end_reason":"ttl_elapsed"}`))
 				return
 			}
-			_, _ = w.Write(heartbeatJSON(""))
+			_, _ = w.Write(heartbeatJSON(10, ""))
 		}))
 
 		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
@@ -497,7 +499,7 @@ func TestR4_9_ResumeShortTTLSessionNeverHardcodes60s(t *testing.T) {
 			t.Fatalf("ResumeSession: %v", err)
 		}
 		if s.TTL() != 10 {
-			t.Fatalf("ResumeSession without wire ttl_s got TTL()=%d, want 10 (never 60)", s.TTL())
+			t.Fatalf("ResumeSession got TTL()=%d, want 10", s.TTL())
 		}
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -525,11 +527,11 @@ func TestR4_9_ResumeShortTTLSessionNeverHardcodes60s(t *testing.T) {
 		}
 	})
 
-	t.Run("additive ttl_s in heartbeat-response is adopted", func(t *testing.T) {
+	t.Run("resumed 300s session adopts wire ttl_s=300", func(t *testing.T) {
 		clk := newFakeClock()
 		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(heartbeatJSON(`, "ttl_s": 12`))
+			_, _ = w.Write(heartbeatJSON(300, ""))
 		}))
 		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
 		if err != nil {
@@ -537,29 +539,25 @@ func TestR4_9_ResumeShortTTLSessionNeverHardcodes60s(t *testing.T) {
 		}
 		s, err := c.ResumeSession(context.Background(), uuid.MustParse(testSessionID), testSecret)
 		if err != nil {
-			t.Fatalf("ResumeSession with additive ttl_s: %v", err)
+			t.Fatalf("ResumeSession with ttl_s=300: %v", err)
 		}
-		if s.TTL() != 12 {
-			t.Fatalf("TTL() = %d, want 12 from heartbeat-response", s.TTL())
+		if s.TTL() != 300 {
+			t.Fatalf("TTL() = %d, want 300 from heartbeat-response", s.TTL())
 		}
 	})
 
-	t.Run("ResumeSessionWithTTL uses persisted TTL when wire omits ttl_s", func(t *testing.T) {
+	t.Run("heartbeat response missing required ttl_s is rejected", func(t *testing.T) {
 		clk := newFakeClock()
 		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(heartbeatJSON(""))
+			_, _ = w.Write([]byte(`{"session_id":"` + testSessionID + `","state":"active","expires_at":"2026-11-27T10:05:00.000Z","leases":[]}`))
 		}))
 		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := c.ResumeSessionWithTTL(context.Background(), uuid.MustParse(testSessionID), testSecret, 15)
-		if err != nil {
-			t.Fatalf("ResumeSessionWithTTL: %v", err)
-		}
-		if s.TTL() != 15 {
-			t.Fatalf("TTL() = %d, want 15", s.TTL())
+		if _, err := c.ResumeSession(context.Background(), uuid.MustParse(testSessionID), testSecret); err == nil {
+			t.Fatal("ResumeSession accepted heartbeat-response missing required ttl_s")
 		}
 	})
 }

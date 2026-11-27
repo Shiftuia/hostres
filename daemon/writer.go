@@ -1113,6 +1113,7 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 		resp = contractv1.HeartbeatResponse{
 			SessionID: contractv1.UUID(sessRow.ID),
 			State:     string(contractv1.SessionStateActive),
+			TTLS:      int(sessRow.TtlS),
 			ExpiresAt: tsFromMs(expWallMs),
 			Leases:    briefs,
 		}

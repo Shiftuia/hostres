@@ -430,19 +430,19 @@ func (c *Client) buildRequest(ctx context.Context, method, path, secret string, 
 	return req, nil
 }
 
-func (c *Client) doJSONRaw(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool) (any, []byte, error) {
+func (c *Client) doJSON(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool) (any, error) {
 	var b attemptBudget
 
 	for {
 		attemptCtx, dialState, fired, deadlineIsRecover, _, release, err := c.startAttempt(ctx, &b)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 
 		req, err := c.buildRequest(attemptCtx, method, path, secret, body, "")
 		if err != nil {
 			release()
-			return nil, nil, err
+			return nil, err
 		}
 
 		resp, err := c.http.Do(req)
@@ -450,7 +450,7 @@ func (c *Client) doJSONRaw(ctx context.Context, method, path, secret string, bod
 			release()
 			retry, retErr := c.handleTransportErr(ctx, &b, err, dialState.connected.Load(), idempotent, fired, deadlineIsRecover)
 			if !retry {
-				return nil, nil, retErr
+				return nil, retErr
 			}
 			continue
 		}
@@ -460,11 +460,11 @@ func (c *Client) doJSONRaw(ctx context.Context, method, path, secret string, bod
 		release()
 		if rerr != nil {
 			if errors.Is(rerr, errBodyTooLarge) {
-				return nil, nil, rerr
+				return nil, rerr
 			}
 			retry, retErr := c.handleTransportErr(ctx, &b, rerr, true, idempotent, fired, deadlineIsRecover)
 			if !retry {
-				return nil, nil, retErr
+				return nil, retErr
 			}
 			continue
 		}
@@ -474,7 +474,7 @@ func (c *Client) doJSONRaw(ctx context.Context, method, path, secret string, bod
 			if apiErr.Code == contractv1.ErrorCodeDaemonRecovering {
 				retry, retErr := c.handleRecovering(ctx, &b, apiErr)
 				if !retry {
-					return nil, nil, retErr
+					return nil, retErr
 				}
 				continue
 			}
@@ -485,27 +485,22 @@ func (c *Client) doJSONRaw(ctx context.Context, method, path, secret string, bod
 			if !isKnownErrorCode(apiErr.Code) && resp.StatusCode >= 500 && resp.StatusCode < 600 {
 				retry, retErr := c.handleUnknown5xx(ctx, &b, apiErr, idempotent)
 				if !retry {
-					return nil, nil, retErr
+					return nil, retErr
 				}
 				continue
 			}
-			return nil, nil, apiErr
+			return nil, apiErr
 		}
 
 		if respSchema == "" {
-			return raw, raw, nil
+			return raw, nil
 		}
 		v, err := contractv1.DecodeLenient(respSchema, raw)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return v, raw, nil
+		return v, nil
 	}
-}
-
-func (c *Client) doJSON(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool) (any, error) {
-	v, _, err := c.doJSONRaw(ctx, method, path, secret, body, respSchema, idempotent)
-	return v, err
 }
 
 func (c *Client) doStream(ctx context.Context, method, path, secret, accept string) (*http.Response, func(), error) {
@@ -600,60 +595,24 @@ func (c *Client) OpenSession(ctx context.Context, req contractv1.SessionOpen) (*
 	return s, nil
 }
 
-func extractOptionalTTLS(raw []byte) (int, bool) {
-	var probe struct {
-		TTLS *json.Number `json:"ttl_s"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&probe); err != nil || probe.TTLS == nil {
-		return 0, false
-	}
-	v, err := strconv.ParseInt(string(*probe.TTLS), 10, 64)
-	if err != nil || v < minSessionTTLS || v > maxSessionTTLS {
-		return 0, false
-	}
-	return int(v), true
-}
-
 // ResumeSession resumes a stored session via heartbeat (ADR-0001 §2, H-7).
-// If the heartbeat response carries an additive ttl_s (from a newer minor version), it is used;
-// otherwise the session uses the minimum supported TTL (10 s) so short-TTL sessions never expire.
+// The session's negotiated TTL is taken from the heartbeat response and used to schedule heartbeats at ttl_s/3.
 func (c *Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) {
-	return c.resumeSession(ctx, id, secret, 0)
-}
-
-// ResumeSessionWithTTL resumes a stored session via heartbeat using a persisted negotiated TTL
-// (10..600 s) when the heartbeat response does not carry ttl_s.
-func (c *Client) ResumeSessionWithTTL(ctx context.Context, id uuid.UUID, secret string, ttlS int) (*Session, error) {
-	if ttlS < minSessionTTLS || ttlS > maxSessionTTLS {
-		return nil, fmt.Errorf("client: invalid session ttl_s %d (want %d..%d)", ttlS, minSessionTTLS, maxSessionTTLS)
-	}
-	return c.resumeSession(ctx, id, secret, ttlS)
-}
-
-func (c *Client) resumeSession(ctx context.Context, id uuid.UUID, secret string, hintTTL int) (*Session, error) {
 	reqBytes, err := marshalAndValidate("heartbeat-request.schema.json", contractv1.HeartbeatRequest{})
 	if err != nil {
 		return nil, err
 	}
-	_, raw, err := c.doJSONRaw(ctx, http.MethodPost, "/v1/sessions/"+id.String()+"/heartbeat", secret, reqBytes, "heartbeat-response.schema.json", true)
+	v, err := c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+id.String()+"/heartbeat", secret, reqBytes, "heartbeat-response.schema.json", true)
 	if err != nil {
 		return nil, err
 	}
-	ttl := minSessionTTLS
-	if hintTTL >= minSessionTTLS && hintTTL <= maxSessionTTLS {
-		ttl = hintTTL
-	}
-	if wireTTL, ok := extractOptionalTTLS(raw); ok {
-		ttl = wireTTL
-	}
+	hr := v.(*contractv1.HeartbeatResponse)
 	s := &Session{
 		c:      c,
 		id:     id,
 		secret: secret,
 	}
-	s.setTTL(ttl)
+	s.setTTL(hr.TTLS)
 	return s, nil
 }
 

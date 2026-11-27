@@ -100,12 +100,12 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 		}
 
 		hb := loadFixture(t, "heartbeat-response/faro-resumed-after-restart.json")
-		hbExtra := bytes.Replace(hb, []byte(`"state": "active",`), []byte(`"state": "active", "ttl_s": 15,`), 1)
+		hbExtra := bytes.Replace(hb, []byte(`"state": "active",`), []byte(`"state": "active", "x_future": 15,`), 1)
 		if _, err := contractv1.Decode("heartbeat-response.schema.json", hbExtra); err == nil {
-			t.Fatal("strict Decode accepted additive ttl_s on heartbeat-response")
+			t.Fatal("strict Decode accepted additive x_future on heartbeat-response")
 		}
 		if _, err := contractv1.DecodeReaderLenient("heartbeat-response.schema.json", bytes.NewReader(hbExtra)); err != nil {
-			t.Fatalf("DecodeReaderLenient rejected additive ttl_s: %v", err)
+			t.Fatalf("DecodeReaderLenient rejected additive x_future: %v", err)
 		}
 
 		metrics := loadFixture(t, "metrics/since-start.json")

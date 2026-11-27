@@ -159,8 +159,7 @@ Package `client` in this repo; message types are generated from `contracts/v1` i
 type Options struct { Endpoint string; Clock clock.Clock; Timeout time.Duration; Retry RetryPolicy }
 func New(Options) (*Client, error)
 func (*Client) OpenSession(context.Context, contractv1.SessionOpen) (*Session, error)
-func (*Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) // heartbeat; ErrSessionEnded if ended; safe min TTL (10 s) unless wire ttl_s present
-func (*Client) ResumeSessionWithTTL(ctx context.Context, id uuid.UUID, secret string, ttlS int) (*Session, error)
+func (*Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) // heartbeat; ErrSessionEnded if ended; TTL from heartbeat-response
 func (*Client) Status(context.Context) (contractv1.Status, error)
 func (*Client) Metrics(context.Context) (contractv1.Metrics, error)
 func (*Client) Health(context.Context) (contractv1.Health, error)

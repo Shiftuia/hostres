@@ -57,11 +57,3 @@ linters:
         linters:
           - staticcheck
         text: 'QF1001'
-      # Temporary narrow exclusions for step-3a acceptance tests (acceptance/ is read-only in step 3b).
-      - path: '^acceptance/step3/client_test\.go$'
-        linters:
-          - errcheck
-      - path: '^acceptance/step3/api_test\.go$'
-        linters:
-          - staticcheck
-        text: 'QF1001'

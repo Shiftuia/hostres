@@ -1,6 +1,7 @@
 {
   "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
   "state": "active",
+  "ttl_s": 300,
   "expires_at": "2026-11-26T09:12:00.000Z",
   "leases": [
     {

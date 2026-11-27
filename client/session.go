@@ -99,13 +99,11 @@ func (s *Session) Run(ctx context.Context) error {
 		if err := s.c.waitBoot(ctx, interval); err != nil {
 			return err
 		}
-		_, raw, err := s.c.doJSONRaw(ctx, http.MethodPost, "/v1/sessions/"+s.id.String()+"/heartbeat", s.secret, reqBytes, "heartbeat-response.schema.json", true)
+		v, err := s.c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+s.id.String()+"/heartbeat", s.secret, reqBytes, "heartbeat-response.schema.json", true)
 		if err != nil {
 			return err
 		}
-		if wireTTL, ok := extractOptionalTTLS(raw); ok {
-			s.setTTL(wireTTL)
-		}
+		s.setTTL(v.(*contractv1.HeartbeatResponse).TTLS)
 	}
 }
 

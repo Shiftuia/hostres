@@ -5,10 +5,11 @@
   "description": "Renews the session and so every lease of it. Lists the session's non-terminal leases. A heartbeat on an ended session answers the session_ended tombstone. The same call resumes a session after the client restarts.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["session_id", "state", "expires_at", "leases"],
+  "required": ["session_id", "state", "ttl_s", "expires_at", "leases"],
   "properties": {
     "session_id": { "$ref": "common.schema.json#/$defs/session_id" },
     "state": { "const": "active" },
+    "ttl_s": { "description": "Session TTL in seconds, as negotiated at open; heartbeat every ttl_s/3.", "type": "integer", "minimum": 10, "maximum": 600 },
     "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "leases": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/lease_brief" } }
   }
