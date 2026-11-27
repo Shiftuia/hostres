@@ -348,7 +348,12 @@ func TestS2PostPlacementFencing(t *testing.T) {
 	}
 
 	t.Run("S-2d not placed", func(t *testing.T) {
-		h, f, g, l, L, _, slice := s2Setup(t)
+		h, f, g, l, L, M, slice := s2Setup(t)
+		// M (11 tokens) does not fit and reserves cpu (ADR-0001 §5.4 safe first-fit), so N would wait
+		// reserved_for_earlier behind it: cancel M first. L is unaffected (S-2d checks L unchanged).
+		if r := h.release(g, M, "abandoned"); r.status != http.StatusOK || r.obj["state"] != "cancelled" {
+			t.Fatalf("cancel M: %v", r)
+		}
 		other := h.acquire(g, leaseReq("N", "work", 1, 0, "none")) // another granted lease, another slice
 		otherSlice := str(t, other, "grant", "slice")
 		h.host.placeUnit(otherSlice, "hs-render-1.scope")

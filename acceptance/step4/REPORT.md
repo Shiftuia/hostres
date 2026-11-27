@@ -68,3 +68,16 @@ Brief: `plan/f2-04a2-acceptance-coverage.md`. Only `acceptance/step4/` changed.
 - `go vet` and `golangci-lint` on the scratch tree with the stubs: 0 issues.
 - A scratch `-race` test of the new fake behaviour passes: symlinks, EACCES, the memory.events watch, the manager restart, and directory watches.
 - As before, no behavioural test has run against a cgroup-mode daemon, because none exists yet.
+
+## Amendment 4a-3: S-2d contradicted safe first-fit
+The implementer's report holds. In `s2Setup`, M (work, 11 tokens) does not fit beside L (free_cpu = 10), so under ADR-0001 §5.4 it reserves cpu. Step-2 invariant 7b ("a grant or pick never needs a kind that an earlier request reserves") encodes the same rule. N (work, 1 token) therefore waits `reserved_for_earlier` (blocked_by M), and `h.acquire` in S-2d never returned.
+
+**Fix** (`fence_test.go`, S-2d only):
+- M is cancelled (`release abandoned` → `cancelled`) before N is acquired.
+- Every S-2d assertion is unchanged.
+
+**Audit.**
+- Among the `s2Setup` users, only S-2d acquired a lease while M was queued. S-2a and S-2b need M queued, and grant it only after L ends; S-2c never acquires.
+- No other test acquires a lease behind a queued request that reserves its kind. The full step-4 suite passes against the implementation.
+
+**Verification.** `go clean -testcache && make check`, three times in a row, all green. In each run golangci-lint reported 0 issues, acceptance/step1–4 and daemon were ok, and the contract check passed (21 schemas, 108 examples).
