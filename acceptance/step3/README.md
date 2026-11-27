@@ -214,3 +214,29 @@ Brief: `plan/f2-03e-acceptance-amend.md`. Only `acceptance/step3/` changed.
 - **R4-9 (heartbeat carries the TTL).** Pre-release, so there is no compatibility constraint: `heartbeat-response.schema.json` gets a **required** `ttl_s` (10..600), equal to the session's negotiated TTL, and the daemon returns it on every heartbeat, a resume after a restart included. `client.ResumeSession(ctx, id, secret)` takes no TTL. The client schedules from the wire `ttl_s`, and `Session.Run` heartbeats every `ttl_s/3`. The tests accept gaps of `ttl_s/4..ttl_s/2`, measured on the fake boot clock at a test proxy. `ResumeSessionWithTTL` may exist; the tests do not use it.
 - **R4-8 (retry classification).** A test-owned unix proxy (`faultProxy`) forwards to `hostres.sock`. It can read the daemon's reply in full, so the call has committed, and then close the connection without writing it. If this happens on `POST /v1/sessions`, `OpenSession` must return an error matching `client.ErrOutcomeUnknown`, after exactly one request. On `POST /v1/leases/{id}/release`, `Release` must retry once, get the `replay: true` receipt, and leave exactly one `lease_released` event.
 - **Expected to fail until the implementation follows:** `TestHeartbeatResponseCarriesTheSessionTTL` and `TestClientResumedSessionHeartbeatsAtItsTTL/ttl_s=300`, both because no reply has `ttl_s` yet. `ttl_s=10` passes already because of the client's 10 s fallback. The R4-8 tests pass against the step-3d client.
+
+## Deterministic time (amendment 3h)
+Brief: `plan/f2-03h-deterministic-tests.md`. Only `acceptance/step3/` changed. The fake clock never moves on real time. Every advance is one of two kinds: an explicit `Advance` followed by a call (pinned rule 1), or a driver step taken only while the system under test is quiescent.
+- **Ledger.** `fakeClock` numbers every timer arm, proxied reply, mark and advance with one sequence. `faultProxy` counts a request as in flight from the moment it reads it until it writes or drops the reply. Waiters block on a change channel, not on a poll.
+- **Owner views.** The client under test gets `clk.as(clientOwner)`: the same clocks, with its timers tagged so they can be told apart from the daemon's. This uses only the `clock.Clock` port, so no implementation seam is needed.
+- **Driver** (`fakes_test.go`). It replaces the real-time `pump`. It advances only when all of these hold:
+  - no proxied request is in flight;
+  - with a proxy, a reply was written since the last advance;
+  - every pending client timer was armed after that reply, so the finished attempt's deadline has been stopped;
+  - a client timer was armed since the last advance.
+
+  It then advances exactly to the client's earliest pending deadline, and daemon timers due by then fire with it. So a heartbeat reaches the proxy at exactly the boot time the client chose for it. The `ttl_s/4..ttl_s/2` window is unchanged.
+- **Parked long-polls.** `awaitTimer` waits until the daemon has armed its `wait_s` timer at `Boot()+wait_s`. Only then does the test release or advance (`TestLongPollOnRev`).
+- **What real time is still used for.**
+  - **Liveness bounds:** `livenessLimit` (60 s), `callTimeout` and `ctxT`. They turn a hang into a failure. No outcome depends on them, because the clock does not move while they run.
+  - **Negative windows:** the 200 ms "has not returned yet" checks in `TestLongPollOnRev` and `TestClientAcquireWaitsForTheGrant`. They can only catch an early answer and cannot fail a correct implementation.
+  - **`eventually`:** kept only for waiting until the socket file appears in `holdPhaseA`.
+
+| Test | Was | Now |
+|---|---|---|
+| `TestClientResumedSessionHeartbeatsAtItsTTL` | pump TTL/200 every 5 ms | driver, stops at 4 TTLs |
+| `TestClientRetryAfterDelivery` (both subtests) | pump 100 ms every 5 ms | driver |
+| `TestClientUnavailable` (3 subtests) | pumps; `Sleep(300ms)` before phase A was released | driver; phase A released at a quiescent point after the first 503 |
+| `TestLongPollOnRev` | `Sleep(100ms)` to "park"; `Advance` racing the poll's arrival | `awaitTimer` before the release and before `Advance` |
+| `TestTimeDrivenWorkRunsWithoutACall` | 5 s deadline after `Advance` | `livenessLimit` |
+| `holdPhaseA` | `eventually` with 5 s | `eventually` with `livenessLimit` |

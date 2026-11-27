@@ -293,26 +293,25 @@ func TestClientResumeSessionAfterRestart(t *testing.T) {
 func TestClientUnavailable(t *testing.T) {
 	t.Run("no daemon at the endpoint", func(t *testing.T) {
 		clk := newFakeClock()
-		c, err := client.New(client.Options{Endpoint: "unix://" + filepath.Join(shortDir(t), "none.sock"), Clock: clk})
+		c, err := client.New(client.Options{Endpoint: "unix://" + filepath.Join(shortDir(t), "none.sock"), Clock: clk.as(clientOwner)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		stop := make(chan struct{})
-		defer close(stop)
-		go clk.pump(100*time.Millisecond, stop)
-		if _, err := c.Health(ctxT(t)); !errors.Is(err, client.ErrUnavailable) {
+		d := newDriver(t, clk, false) // no daemon, so no reply: each connect backoff is driven to its deadline
+		d.start(func() error { _, err := c.Health(ctxT(t)); return err })
+		d.until(nil)
+		if err := d.wait(); !errors.Is(err, client.ErrUnavailable) {
 			t.Fatalf("Health with no daemon: %v, want ErrUnavailable", err)
 		}
 	})
 	t.Run("503 for more than 30 s", func(t *testing.T) {
 		h := newStoppedHarness(t)
 		h.holdPhaseA()
-		c := newClient(t, h)
-		stop := make(chan struct{})
-		go h.clk.pump(100*time.Millisecond, stop)
-		_, err := c.Health(ctxT(t))
-		close(stop)
-		if !errors.Is(err, client.ErrUnavailable) {
+		c, _ := newDrivenClient(t, h)
+		d := newDriver(t, h.clk, true)
+		d.start(func() error { _, err := c.Health(ctxT(t)); return err })
+		d.until(nil)
+		if err := d.wait(); !errors.Is(err, client.ErrUnavailable) {
 			t.Fatalf("Health while phase A is held: %v, want ErrUnavailable", err)
 		}
 		h.releasePhaseA()
@@ -320,23 +319,31 @@ func TestClientUnavailable(t *testing.T) {
 	t.Run("503 that clears", func(t *testing.T) {
 		h := newStoppedHarness(t)
 		h.holdPhaseA()
-		c := newClient(t, h)
-		stop := make(chan struct{})
-		defer close(stop)
-		go h.clk.pump(10*time.Millisecond, stop)
-		done := make(chan error, 1)
-		go func() { _, err := c.Health(ctxT(t)); done <- err }()
-		time.Sleep(300 * time.Millisecond) // about 0.6 s on the fake clock
+		c, p := newDrivenClient(t, h)
+		d := newDriver(t, h.clk, true)
+		d.start(func() error { _, err := c.Health(ctxT(t)); return err })
+		// Phase A commits while the client waits out its first 503, well inside the 30 s.
+		if d.until(func() bool { return len(p.requests("GET", "/v1/health")) >= 1 }) {
+			t.Fatalf("Health returned while phase A was held: %v", d.result)
+		}
 		h.releasePhaseA()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("Health after phase A committed: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("Health did not return")
+		d.until(nil)
+		if err := d.wait(); err != nil {
+			t.Fatalf("Health after phase A committed: %v", err)
 		}
 	})
+}
+
+// newDrivenClient gives a client that reaches the daemon through faultProxy on the client view of the fake
+// clock, so a driver can tell when it is quiescent (README "Deterministic time").
+func newDrivenClient(t *testing.T, h *harness) (*client.Client, *faultProxy) {
+	t.Helper()
+	p := newProxy(t, h)
+	c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk.as(clientOwner)})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	return c, p
 }
 
 // collect reads the client's event channel until it has an event with seq ≥ until; it fails on an error.

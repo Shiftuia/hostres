@@ -101,3 +101,16 @@ Brief: `plan/f2-03e-acceptance-amend.md`. Date: 2026-11-27. Only `acceptance/ste
 
   One mutation is not caught: a `Run` that ignores `ttl_s` in its own heartbeat replies. A session's TTL never changes, and the resume heartbeat already carries it, so this is not a gap. All of these edits were reverted.
 - **`make check`.** It passes `make contracts`, `make queries`, `go vet` and golangci-lint. It fails at `go test` only on the expected tests above.
+
+## Amendment 3h (deterministic time)
+Brief: `plan/f2-03h-deterministic-tests.md`. Date: 2026-11-27. Only `acceptance/step3/` changed; see README "Deterministic time".
+- **Cause.** `TestClientResumedSessionHeartbeatsAtItsTTL` advanced the fake clock by TTL/200 every 5 ms of real time, while each heartbeat went through `faultProxy` and SQLite. Under the load of a full `make check`, the clock moved during a heartbeat's round trip, so gaps fell outside `ttl_s/4..ttl_s/2`.
+- **Fix.** The fake clock keeps an activity ledger: timer arms, proxied requests and replies. The client gets an owner-tagged view of the same clock. A driver advances the clock only when the client is quiescent, and then exactly to its next deadline. No implementation seam is needed: only the `clock.Clock` port and the test-owned proxy are used.
+- **Audit.** Every real-time pump, `time.Sleep` and outcome-deciding real-time deadline in `acceptance/step3/` was fixed (README table). Real time now appears only in liveness bounds, in 200 ms negative windows, and in `eventually` waiting for a socket file. None of these can fail a correct implementation.
+- **Assertions.** None was weakened. The cadence window, the heartbeat count, the session state and every R4-8 check are unchanged, and the "503 that clears" test still releases phase A well inside the 30 s.
+- **Verification.**
+  - Three consecutive full `make check` runs, each after `go clean -testcache`, are green. `acceptance/step3` took 21.4 s, 21.7 s and 21.9 s, run in parallel with every other package under `-race`.
+  - The heartbeat test now takes about 0.5 s; it took 8.35 s before.
+  - `go test -race -count=20` on the five changed tests passes.
+  - `golangci-lint` reports 0 issues and `gofmt` is clean.
+- **Not done.** A mutation run (a client heartbeat interval of `ttl_s/5`) was not repeated. Doing it needs edits under `client/` or a `go -overlay` in `$TMPDIR`, and this run had no permission for either. The assertion code it would exercise is unchanged.

@@ -241,7 +241,7 @@ func (h *harness) holdPhaseA() {
 		h.phaseA <- d.Start(ctx)
 	}()
 	h.pending = d
-	eventually(h.t, 5*time.Second, "the daemon listens before its phase A reads the boot id", func() bool {
+	eventually(h.t, livenessLimit, "the daemon listens before its phase A reads the boot id", func() bool {
 		if !h.gate.blocked() {
 			return false
 		}
@@ -575,8 +575,10 @@ func TestLongPollOnRev(t *testing.T) {
 	var wg sync.WaitGroup
 	var got reply
 	wg.Add(1)
+	mark := h.clk.mark()
 	go func() { defer wg.Done(); got = h.do(clientSocket, "GET", path, f.secret, "", nil, "lease.schema.json") }()
-	time.Sleep(100 * time.Millisecond) // the poll is parked in the daemon
+	// The poll is parked in the daemon once its wait_s timer is armed on the daemon clock (no real-time sleep).
+	h.clk.awaitTimer(t, mark, "", h.clk.Boot()+60*time.Second, "the wait_s=60 long-poll is parked")
 	ok2xx(t, h.release(g, W, "success"), "release W")
 	wg.Wait()
 	if got.status != 200 || num(t, got.obj, "rev") <= rev || got.obj["state"] != "granted" {
@@ -586,9 +588,12 @@ func TestLongPollOnRev(t *testing.T) {
 	rev = num(t, got.obj, "rev")
 	path = "/v1/leases/" + Q + "?wait_s=5&since_rev=" + strconv.FormatInt(rev, 10)
 	done := make(chan reply, 1)
+	mark = h.clk.mark()
 	go func() { done <- h.do(clientSocket, "GET", path, f.secret, "", nil, "lease.schema.json") }()
+	// Advance only once the poll has armed its wait_s timer: an Advance before that would not count towards it.
+	h.clk.awaitTimer(t, mark, "", h.clk.Boot()+5*time.Second, "the wait_s=5 long-poll is parked")
 	select {
-	case r := <-done:
+	case r := <-done: // a negative window: it can only catch a poll that answers early, never fail a correct one
 		t.Fatalf("long-poll returned before wait_s passed on the daemon clock: %v", r)
 	case <-time.After(200 * time.Millisecond):
 	}
@@ -598,7 +603,7 @@ func TestLongPollOnRev(t *testing.T) {
 		if r.status != 200 || num(t, r.obj, "rev") != rev {
 			t.Fatalf("long-poll timeout: %v", r)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(livenessLimit):
 		t.Fatal("long-poll did not return after wait_s on the fake clock")
 	}
 }
@@ -735,8 +740,8 @@ func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 		if !slices.Contains(kinds, "session_expired") {
 			t.Fatalf("stream kinds %v: no session_expired", kinds)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no lease_expired on the live stream within 5 s of the TTL passing, with no call made")
+	case <-time.After(livenessLimit): // liveness only: the clock has already passed the TTL
+		t.Fatal("no lease_expired on the live stream after the TTL passed, with no call made")
 	}
 }
 

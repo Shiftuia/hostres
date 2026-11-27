@@ -138,54 +138,63 @@ func (p *faultProxy) serve(conn net.Conn) {
 		p.mu.Unlock()
 	}()
 	br := bufio.NewReader(conn)
-	for {
-		req, err := http.ReadRequest(br)
-		if err != nil {
-			return
-		}
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			return
-		}
-		rec := proxied{method: req.Method, path: req.URL.Path, at: p.h.clk.Boot()}
-		out, err := http.NewRequestWithContext(p.ctx, req.Method, "http://hostres"+req.URL.RequestURI(), bytes.NewReader(body))
-		if err != nil {
-			return
-		}
-		for k, vs := range req.Header {
-			out.Header[k] = vs
-		}
-		resp, err := p.up.Do(out)
-		if err != nil {
-			return
-		}
-		rbody, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			return
-		}
-		rec.status, rec.body = resp.StatusCode, rbody
-		p.mu.Lock()
-		for i := range p.drops {
-			if p.drops[i].left > 0 && p.drops[i].match(req.Method, req.URL.Path) {
-				p.drops[i].left--
-				rec.dropped = true
-				break
-			}
-		}
-		p.log = append(p.log, rec)
-		p.mu.Unlock()
-		if rec.dropped {
-			return // the deferred Close: EOF before any byte of the reply
-		}
-		resp.Body = io.NopCloser(bytes.NewReader(rbody))
-		resp.ContentLength = int64(len(rbody))
-		resp.TransferEncoding = nil
-		resp.Header.Del("Content-Length")
-		if err := resp.Write(conn); err != nil || resp.Close || req.Close {
-			return
+	for p.forward(conn, br) {
+	}
+}
+
+// forward relays one request and reports whether the connection stays open. From the moment the request is read
+// until its reply is written (or dropped) it counts as in flight in the fake clock's ledger, which the driver
+// uses to advance the clock only while the client is quiescent (README "Deterministic time").
+func (p *faultProxy) forward(conn net.Conn, br *bufio.Reader) bool {
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return false
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return false
+	}
+	p.h.clk.requestBegin()
+	defer p.h.clk.requestEnd()
+	rec := proxied{method: req.Method, path: req.URL.Path, at: p.h.clk.Boot()}
+	out, err := http.NewRequestWithContext(p.ctx, req.Method, "http://hostres"+req.URL.RequestURI(), bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	for k, vs := range req.Header {
+		out.Header[k] = vs
+	}
+	resp, err := p.up.Do(out)
+	if err != nil {
+		return false
+	}
+	rbody, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return false
+	}
+	rec.status, rec.body = resp.StatusCode, rbody
+	p.mu.Lock()
+	for i := range p.drops {
+		if p.drops[i].left > 0 && p.drops[i].match(req.Method, req.URL.Path) {
+			p.drops[i].left--
+			rec.dropped = true
+			break
 		}
 	}
+	p.log = append(p.log, rec)
+	p.mu.Unlock()
+	if rec.dropped {
+		return false // serve's deferred Close: EOF before any byte of the reply
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(rbody))
+	resp.ContentLength = int64(len(rbody))
+	resp.TransferEncoding = nil
+	resp.Header.Del("Content-Length")
+	if err := resp.Write(conn); err != nil || resp.Close || req.Close {
+		return false
+	}
+	return true
 }
 
 // ttlOf reads the required ttl_s of a heartbeat reply (R4-9). It fails if the member is missing.
@@ -270,10 +279,11 @@ func TestClientResumedSessionHeartbeatsAtItsTTL(t *testing.T) {
 			f := h.open("faro", ttl)
 			L := str(t, h.submitOK(f, leaseReq("held", "work", 1, 0, "none")), "lease_id")
 			p := newProxy(t, h)
-			c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk})
+			c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk.as(clientOwner)})
 			if err != nil {
 				t.Fatal(err)
 			}
+			d := newDriver(t, h.clk, true) // before ResumeSession: its heartbeat is the reply Run starts after
 			s, err := c.ResumeSession(ctxT(t), uuid.MustParse(f.id), f.secret)
 			if err != nil || s.ID().String() != f.id {
 				t.Fatalf("ResumeSession: %v", err)
@@ -281,34 +291,17 @@ func TestClientResumedSessionHeartbeatsAtItsTTL(t *testing.T) {
 			TTL := time.Duration(ttl) * time.Second
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			runErr := make(chan error, 1)
-			go func() { runErr <- s.Run(ctx) }()
+			d.start(func() error { return s.Run(ctx) })
 
-			stop := make(chan struct{})
-			go h.clk.pump(TTL/200, stop) // 10x real time for ttl_s=10, 300x for ttl_s=300
+			// The clock moves only to the client's next timer and only while no heartbeat is in flight, so every
+			// heartbeat reaches the proxy at the boot time the client chose for it.
 			end := h.clk.Boot() + 4*TTL
-			deadline := time.Now().Add(30 * time.Second)
-			for h.clk.Boot() < end {
-				select {
-				case err := <-runErr:
-					close(stop)
-					t.Fatalf("Session.Run returned while the client runs: %v", err)
-				case <-time.After(10 * time.Millisecond):
-				}
-				if time.Now().After(deadline) {
-					close(stop)
-					t.Fatal("the pumped clock did not cover 4 TTLs in 30 s")
-				}
+			if d.until(func() bool { return h.clk.Boot() >= end }) {
+				t.Fatalf("Session.Run returned while the client runs: %v", d.result)
 			}
-			close(stop)
 			cancel()
-			select {
-			case err := <-runErr:
-				if err != nil && !errors.Is(err, context.Canceled) {
-					t.Fatalf("Session.Run after its context was cancelled: %v, want nil or context.Canceled", err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("Session.Run did not return after its context was cancelled")
+			if err := d.wait(); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatalf("Session.Run after its context was cancelled: %v, want nil or context.Canceled", err)
 			}
 
 			hbs := p.requests("POST", "/v1/sessions/"+f.id+"/heartbeat")
@@ -348,17 +341,20 @@ func TestClientRetryAfterDelivery(t *testing.T) {
 		h := newHarness(t)
 		p := newProxy(t, h)
 		p.dropReply(1, func(method, path string) bool { return method == "POST" && path == "/v1/sessions" })
-		c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk})
+		c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk.as(clientOwner)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		stop := make(chan struct{})
-		defer close(stop)
-		go h.clk.pump(100*time.Millisecond, stop) // a backoff wait, if any, must not hang the test
 		before := h.dbInt("SELECT count(*) FROM sessions")
 		tok := contractv1.Secret(tenantTokens["faro"])
-		s, err := c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: contractv1.TenantFaro, Holder: "faro", TTLS: 300, TenantToken: &tok})
-		if !errors.Is(err, client.ErrOutcomeUnknown) {
+		var s *client.Session
+		d := newDriver(t, h.clk, true) // a backoff wait, if any, is driven, so a blind retry shows as a 2nd request
+		d.start(func() (err error) {
+			s, err = c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: contractv1.TenantFaro, Holder: "faro", TTLS: 300, TenantToken: &tok})
+			return err
+		})
+		d.until(nil)
+		if err := d.wait(); !errors.Is(err, client.ErrOutcomeUnknown) {
 			t.Fatalf("OpenSession with its reply lost: %v (session %v), want ErrOutcomeUnknown", err, s)
 		}
 		if n := len(p.requests("POST", "/v1/sessions")); n != 1 {
@@ -371,7 +367,7 @@ func TestClientRetryAfterDelivery(t *testing.T) {
 	t.Run("release: replayed, one committed outcome", func(t *testing.T) {
 		h := newHarness(t)
 		p := newProxy(t, h)
-		c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk})
+		c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk.as(clientOwner)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,11 +378,11 @@ func TestClientRetryAfterDelivery(t *testing.T) {
 		}
 		relPath := "/v1/leases/" + l.ID().String() + "/release"
 		p.dropReply(1, func(method, path string) bool { return method == "POST" && path == relPath })
-		stop := make(chan struct{})
-		defer close(stop)
-		go h.clk.pump(100*time.Millisecond, stop)
-		rc, err := l.Release(ctxT(t), contractv1.OutcomeSuccess)
-		if err != nil || rc.State != contractv1.ReleaseReceiptStateReleased || rc.Outcome != contractv1.OutcomeSuccess {
+		var rc contractv1.ReleaseReceipt
+		d := newDriver(t, h.clk, true) // drives the retry backoff after the lost reply
+		d.start(func() (err error) { rc, err = l.Release(ctxT(t), contractv1.OutcomeSuccess); return err })
+		d.until(nil)
+		if err := d.wait(); err != nil || rc.State != contractv1.ReleaseReceiptStateReleased || rc.Outcome != contractv1.OutcomeSuccess {
 			t.Fatalf("Release with its first reply lost: %+v, %v; want the replayed receipt", rc, err)
 		}
 		reqs := p.requests("POST", relPath)
