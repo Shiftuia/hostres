@@ -23,7 +23,7 @@ SCHEMA_ROOT_TYPES := \
 	--schema-root-type $(SCHEMA_BASE)usage-summary.schema.json=UsageSummary \
 	--schema-root-type $(SCHEMA_BASE)wait-status.schema.json=WaitStatus
 
-.PHONY: contracts check
+.PHONY: contracts queries check
 
 contracts:
 	@mkdir -p contractv1
@@ -42,6 +42,9 @@ contracts:
 		$(SCHEMA_ROOT_TYPES) \
 		-o contractv1/types_gen.go \
 		$(CONTRACT_SCHEMAS)
+
+queries:
+	go tool sqlc generate
 
 check:
 	./scripts/check.sh

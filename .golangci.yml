@@ -16,7 +16,44 @@ linters:
           deny:
             - pkg: regexp
               desc: "NFR-17: regular expressions are forbidden in this module"
+        policy-pure:
+          list-mode: lax
+          files:
+            - "**/policy/**"
+            - "!**/*_test.go"
+          deny:
+            - pkg: os
+              desc: "NFR-15: policy core must not do OS or IO operations"
+            - pkg: io
+              desc: "NFR-15: policy core must not do IO operations"
+            - pkg: bufio
+              desc: "NFR-15: policy core must not do IO operations"
+            - pkg: net
+              desc: "NFR-15: policy core must not do network IO"
+            - pkg: syscall
+              desc: "NFR-15: policy core must not make syscalls"
+            - pkg: database/sql
+              desc: "NFR-15: policy core must not touch SQL"
+            - pkg: path/filepath
+              desc: "NFR-15: policy core must not touch the filesystem"
+            - pkg: log
+              desc: "NFR-15: policy core must not log"
+            - pkg: time
+              desc: "NFR-15: policy core uses boot-clock milliseconds, not package time"
     exhaustive:
       default-signifies-exhaustive: true
   exclusions:
     generated: disable
+    rules:
+      - path: '^store/queries\.sql\.go$'
+        linters:
+          - errcheck
+        text: 'rows\.Close'
+      # Temporary narrow exclusions for step-2a acceptance tests (acceptance/ is read-only in step 2b).
+      - path: '^acceptance/step2/(policy_check_test|source_test)\.go$'
+        linters:
+          - exhaustive
+      - path: '^acceptance/step2/policy_property_test\.go$'
+        linters:
+          - staticcheck
+        text: 'QF1001'
