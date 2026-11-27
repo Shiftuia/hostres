@@ -1,0 +1,934 @@
+package acceptance_test
+
+// Test-owned fakes of the host ports of ADR-0001 §15 for cgroup mode: Systemd (the user manager over D-Bus),
+// CgroupFS (the user manager's cgroup directory) with its inotify notifier, ProcFS, and PidWatcher. One fakeHost
+// holds the state they share: a unit started over the fake D-Bus gets a cgroup directory, a payload placed in a
+// slice makes it populated, and a removed slice tells its watchers.
+//
+// The seam rule (§15, S-15 step 7): every call of these ports goes through guard, which fails the test when the
+// call runs inside a store write transaction. The hook is the goroutine's own stack: store.(*Store).Write runs its
+// callback synchronously, so a port called from a transaction callback has a frame of that function below it.
+// The implementation needs no extra seam for this (README "Seam rule").
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/Shiftuia/hostres/daemon"
+)
+
+const (
+	cgRoot   = "/user.slice/user-1000.slice/user@1000.service" // daemon.Options.CgroupRoot in every test
+	appSlice = cgRoot + "/app.slice/acceptance-test.service"   // where a caller sits unless a test places it
+	unset    = uint64(math.MaxUint64)                          // systemd's "infinity" / not set, as D-Bus reports it
+	mib      = uint64(1 << 20)
+	bootID1  = "6a1c2f60-2b1e-4c5f-9a3d-1f2e3d4c5b6a"
+	bootID2  = "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e"
+	mgrPID   = 1201 // the user manager (systemd --user) in init.scope
+	mgrTicks = 4400 // its start time, field 22 of /proc/<pid>/stat
+)
+
+var errDBusDown = errors.New("org.freedesktop.DBus.Error.NoReply: fake D-Bus is down")
+
+// jobPlan says how the fake Systemd answers StartTransientUnit for one unit. The zero plan is a healthy user
+// manager: the unit is created with the properties asked for and its job ends "done" at once.
+type jobPlan struct {
+	gate       chan struct{} // the call blocks (after it is recorded) until gate is closed or its ctx ends
+	refuse     bool          // the call fails at once: no unit, no job
+	noUnit     bool          // a job id, but no unit is created; the job ends "failed"
+	wrongProps bool          // the unit is created with default properties (CPUWeight 100, no memory limits)
+	loseReply  bool          // the unit is created, the call never returns until its ctx ends, no JobRemoved
+	holdJob    time.Duration // JobRemoved comes this much boot clock after the call (0 = at once)
+	hang       bool          // the call returns its job id, but JobRemoved never comes
+	// inspectGate (plans by name only): GetUnitProperties and SetUnitProperties of the unit block until it is
+	// closed, so no inspection of the slice can complete while a test holds it.
+	inspectGate chan struct{}
+}
+
+// holdInspection blocks a GetUnitProperties or SetUnitProperties of name while its plan's inspectGate is open.
+func (s fakeSystemd) holdInspection(ctx context.Context, name string) error {
+	s.f.mu.Lock()
+	gate := s.f.plans[name].inspectGate
+	s.f.mu.Unlock()
+	if gate == nil {
+		return nil
+	}
+	select {
+	case <-gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.f.dead:
+		return errDBusDown
+	}
+}
+
+type fakeUnit struct {
+	cpuWeight, memHigh, memMax uint64
+}
+
+// sdCall is one call of the fake Systemd, recorded when it starts; done and err are set when it returns.
+type sdCall struct {
+	op    string // StartTransientUnit, StopUnit, SetUnitProperties, GetUnitProperties, ListUnits
+	unit  string
+	at    time.Duration // boot clock at the call
+	seq   uint64
+	props map[string]any
+	done  bool
+	err   error
+}
+
+// usage is what a slice's cgroup files report for the receipt (ADR-0001 §13).
+type usage struct {
+	cpuUsec, peak, high, max, oomKill, cpuPSI, memPSI int64
+}
+
+type fakeHost struct {
+	t   *testing.T
+	clk *fakeClock
+
+	finished atomic.Bool   // the test has ended: record, never report
+	dead     chan struct{} // closed at cleanup: every blocked fake call returns
+
+	mu         sync.Mutex
+	changed    chan struct{}
+	seq        uint64
+	selfTest   bool     // TestSeamRuleHook: record violations without failing the test
+	violations []string // port calls made inside a write transaction
+
+	// Systemd
+	units    map[string]*fakeUnit
+	down     bool // every call fails with errDBusDown
+	failStop bool
+	failSet  bool
+	plans    map[string]jobPlan // by unit name
+	next     []jobPlan          // for the next lease-slice starts that have no plan by name, in order
+	jobSeq   int
+	calls    []*sdCall
+
+	// CgroupFS (paths relative to the user manager's cgroup directory)
+	cg         map[string][]byte
+	dirs       map[string]bool
+	unreadable map[string]bool
+	cgReads    []cgRead
+	watcher    *fakeWatcher // the running daemon's
+
+	// ProcFS
+	proc      map[string][]byte
+	procReads []string
+
+	// PidWatcher: live processes, pid → start ticks
+	pids     map[int]int64
+	pidCalls int
+}
+
+type cgRead struct {
+	path string
+	at   time.Duration
+	seq  uint64
+}
+
+func newFakeHost(t *testing.T, clk *fakeClock) *fakeHost {
+	f := &fakeHost{t: t, clk: clk, dead: make(chan struct{}), changed: make(chan struct{}),
+		units: map[string]*fakeUnit{}, plans: map[string]jobPlan{}, cg: map[string][]byte{}, dirs: map[string]bool{},
+		unreadable: map[string]bool{}, proc: map[string][]byte{}, pids: map[int]int64{}}
+	f.bootLocked(bootID1)
+	return f
+}
+
+// bootLocked lays out a freshly booted host: no unit, no slice, a user manager in init.scope, and the
+// test process as the caller in app.slice.
+func (f *fakeHost) bootLocked(bootID string) {
+	f.units = map[string]*fakeUnit{}
+	f.cg, f.dirs = map[string][]byte{}, map[string]bool{}
+	f.dirs["init.scope"], f.dirs["app.slice"] = true, true
+	f.cg["init.scope/cgroup.procs"] = []byte(strconv.Itoa(mgrPID) + "\n")
+	f.cg["cgroup.controllers"] = []byte("cpu memory pids\n") // delegated to the user manager (ADR-0001 Context)
+	f.cg["cgroup.subtree_control"] = []byte("cpu memory pids\n")
+	f.proc = map[string][]byte{
+		"sys/kernel/random/boot_id": []byte(bootID + "\n"),
+		"meminfo": []byte("MemTotal:       47185920 kB\nMemFree:         1048576 kB\n" +
+			"MemAvailable:   40960000 kB\nBuffers:          102400 kB\n"),
+		"pressure/cpu":                   []byte("some avg10=1.50 avg60=1.00 avg300=0.50 total=123456\n"),
+		"pressure/memory":                []byte("some avg10=0.25 avg60=0.10 avg300=0.05 total=6543\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=12\n"),
+		strconv.Itoa(mgrPID) + "/stat":   []byte(statLine(mgrPID, "systemd", mgrTicks)),
+		strconv.Itoa(mgrPID) + "/cgroup": []byte("0::" + cgRoot + "/init.scope\n"),
+	}
+	f.setCallerLocked(appSlice)
+	f.pids = map[int]int64{mgrPID: mgrTicks, selfPID: selfTicks}
+}
+
+var selfPID = os.Getpid()
+
+const selfTicks = 9100
+
+// statLine renders /proc/<pid>/stat with starttime as field 22.
+func statLine(pid int, comm string, startTicks int64) string {
+	fields := []string{strconv.Itoa(pid), "(" + comm + ")", "S"}
+	for i := 4; i <= 52; i++ {
+		v := "0"
+		if i == 22 {
+			v = strconv.FormatInt(startTicks, 10)
+		}
+		fields = append(fields, v)
+	}
+	return strings.Join(fields, " ") + "\n"
+}
+
+func (f *fakeHost) notifyLocked() {
+	close(f.changed)
+	f.changed = make(chan struct{})
+}
+
+// finish is registered with t.Cleanup after the harness, so it runs before the daemon stops: blocked calls
+// return, and nothing reports to t after the test has ended.
+func (f *fakeHost) finish() {
+	f.finished.Store(true)
+	close(f.dead)
+}
+
+// guard is the §15 seam rule. It is called first by every port method of every fake.
+func (f *fakeHost) guard(op string) {
+	if !inWriteTx() {
+		return
+	}
+	f.mu.Lock()
+	f.violations = append(f.violations, op)
+	self := f.selfTest
+	f.mu.Unlock()
+	if !self && !f.finished.Load() {
+		f.t.Errorf("ADR-0001 §15 seam rule: %s was called inside a store write transaction", op)
+	}
+}
+
+const storeWriteFn = "github.com/Shiftuia/hostres/store.(*Store).Write"
+
+// inWriteTx reports whether the calling goroutine runs inside store.(*Store).Write, i.e. in a transaction
+// callback. It reads only the goroutine's stack (runtime.Callers); no regex.
+func inWriteTx() bool {
+	pcs := make([]uintptr, 4096)
+	n := runtime.Callers(2, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		fr, more := frames.Next()
+		if fr.Function == storeWriteFn || strings.HasPrefix(fr.Function, storeWriteFn+".") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// ---- cgroup tree ----
+
+// slicePath maps a slice unit name to its directory, as systemd nests slices by dash: res-work-L<hex>.slice is
+// res.slice/res-work.slice/res-work-L<hex>.slice.
+func slicePath(name string) string {
+	base, ok := strings.CutSuffix(name, ".slice")
+	if !ok || base == "" {
+		return ""
+	}
+	parts := strings.Split(base, "-")
+	segs := make([]string, 0, len(parts))
+	for i := range parts {
+		segs = append(segs, strings.Join(parts[:i+1], "-")+".slice")
+	}
+	return strings.Join(segs, "/")
+}
+
+func psiFile(total int64) []byte {
+	return fmt.Appendf(nil, "some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n", total)
+}
+
+// mkSliceLocked creates the directory of a slice and of its parent slices, each with the cgroup v2 files the
+// daemon reads, all counters zero.
+func (f *fakeHost) mkSliceLocked(name string) string {
+	p := slicePath(name)
+	segs := strings.Split(p, "/")
+	for i := range segs {
+		dir := strings.Join(segs[:i+1], "/")
+		if f.dirs[dir] {
+			continue
+		}
+		f.dirs[dir] = true
+		f.writeUsageLocked(dir, usage{})
+		f.cg[dir+"/cgroup.events"] = []byte("populated 0\nfrozen 0\n")
+		f.cg[dir+"/cgroup.controllers"] = []byte("cpu memory pids\n")
+	}
+	return p
+}
+
+func (f *fakeHost) writeUsageLocked(dir string, u usage) {
+	f.cg[dir+"/cpu.stat"] = fmt.Appendf(nil, "usage_usec %d\nuser_usec %d\nsystem_usec 0\nnr_periods 0\nnr_throttled 0\nthrottled_usec 0\n", u.cpuUsec, u.cpuUsec)
+	f.cg[dir+"/memory.peak"] = fmt.Appendf(nil, "%d\n", u.peak)
+	f.cg[dir+"/memory.current"] = []byte("0\n")
+	f.cg[dir+"/memory.events"] = fmt.Appendf(nil, "low 0\nhigh %d\nmax %d\noom %d\noom_kill %d\noom_group_kill 0\n", u.high, u.max, u.oomKill, u.oomKill)
+	f.cg[dir+"/cpu.pressure"] = psiFile(u.cpuPSI)
+	f.cg[dir+"/memory.pressure"] = psiFile(u.memPSI)
+}
+
+// removeDirLocked removes dir and everything under it, and tells the watchers of paths under it.
+func (f *fakeHost) removeDirLocked(dir string) {
+	for p := range f.cg {
+		if p == dir || strings.HasPrefix(p, dir+"/") {
+			delete(f.cg, p)
+		}
+	}
+	for p := range f.dirs {
+		if p == dir || strings.HasPrefix(p, dir+"/") {
+			delete(f.dirs, p)
+		}
+	}
+	if w := f.watcher; w != nil {
+		for p := range w.paths {
+			if p == dir || strings.HasPrefix(p, dir+"/") {
+				w.sendLocked(daemon.CgroupEvent{Path: p, Removed: true})
+				delete(w.paths, p)
+			}
+		}
+	}
+}
+
+// populatedLocked reports whether a slice directory has a unit (a child directory) under it.
+func (f *fakeHost) populatedLocked(dir string) bool {
+	for p := range f.dirs {
+		if strings.HasPrefix(p, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeHost) setPopulatedLocked(dir string) {
+	v := "0"
+	if f.populatedLocked(dir) {
+		v = "1"
+	}
+	f.cg[dir+"/cgroup.events"] = []byte("populated " + v + "\nfrozen 0\n")
+	if w := f.watcher; w != nil && w.paths[dir+"/cgroup.events"] {
+		w.sendLocked(daemon.CgroupEvent{Path: dir + "/cgroup.events"})
+	}
+}
+
+// ---- what the tests do to the host (none of this goes through the daemon) ----
+
+// placeUnit is a client starting `unit` with Slice=slice through the user manager (faro's StartTransientUnit,
+// systemd-run --slice): a missing slice is created implicitly with default properties, the unit's cgroup holds
+// the payload, and the slice becomes populated (ADR-0001 §7.2, §15 "implicit slice creation").
+func (f *fakeHost) placeUnit(slice, unit string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.units[slice]; !ok {
+		f.units[slice] = &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset}
+	}
+	dir := f.mkSliceLocked(slice)
+	f.dirs[dir+"/"+unit] = true
+	f.cg[dir+"/"+unit+"/cgroup.events"] = []byte("populated 1\nfrozen 0\n")
+	f.setPopulatedLocked(dir)
+	f.notifyLocked()
+}
+
+// unitExits is the payload's unit ending: its cgroup goes, and the slice is empty once no unit is left.
+func (f *fakeHost) unitExits(slice, unit string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dir := slicePath(slice)
+	f.removeDirLocked(dir + "/" + unit)
+	if f.dirs[dir] {
+		f.setPopulatedLocked(dir)
+	}
+	f.notifyLocked()
+}
+
+// removeSlice is a slice that disappears behind the daemon's back (an operator, a manager hiccup): the unit and
+// its directory go, and its watchers see the removal.
+func (f *fakeHost) removeSlice(slice string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.units, slice)
+	f.removeDirLocked(slicePath(slice))
+	f.notifyLocked()
+}
+
+// createSlice is a slice left by an earlier attempt or another daemon start (S-3e, S-4 variant).
+func (f *fakeHost) createSlice(slice string, cpuWeight, memHigh, memMax uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.units[slice] = &fakeUnit{cpuWeight: cpuWeight, memHigh: memHigh, memMax: memMax}
+	f.mkSliceLocked(slice)
+	f.notifyLocked()
+}
+
+func (f *fakeHost) setUsage(slice string, u usage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writeUsageLocked(slicePath(slice), u)
+}
+
+func (f *fakeHost) setUnreadable(slice, file string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unreadable[slicePath(slice)+"/"+file] = true
+}
+
+// setCaller sets the cgroup that /proc/<test pid>/cgroup reports. Every request the test process sends,
+// hostres exec's confirm included, comes from that pid (SO_PEERCRED), so this is where "the caller" sits.
+func (f *fakeHost) setCaller(cgroup string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setCallerLocked(cgroup)
+}
+
+func (f *fakeHost) setCallerLocked(cgroup string) {
+	f.proc[strconv.Itoa(selfPID)+"/cgroup"] = []byte("0::" + cgroup + "\n")
+	f.proc[strconv.Itoa(selfPID)+"/stat"] = []byte(statLine(selfPID, "acceptance", selfTicks))
+}
+
+// reboot: a new boot id, no units and no slices left, the pending timers gone (fakeClock.Reboot).
+func (f *fakeHost) reboot(bootID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bootLocked(bootID)
+	f.notifyLocked()
+}
+
+func (f *fakeHost) setDown(down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down = down
+	f.notifyLocked()
+}
+
+func (f *fakeHost) isDown() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.down
+}
+
+func (f *fakeHost) setPlan(unit string, p jobPlan) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.plans[unit] = p
+}
+
+// queuePlan gives the next lease-slice starts without a plan by name these plans, in order (a lease id is not
+// known before its preparation starts). Later starts of the same unit get the zero plan again.
+func (f *fakeHost) queuePlan(p ...jobPlan) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next = append(f.next, p...)
+}
+
+func isLeaseSlice(name string) bool {
+	return strings.HasPrefix(name, "res-") && strings.Contains(name, "-L") && strings.HasSuffix(name, ".slice")
+}
+
+// setPid makes pid a live process with these start ticks (PidWatcher, /proc/<pid>/stat).
+func (f *fakeHost) setPid(pid int, ticks int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pids[pid] = ticks
+	f.proc[strconv.Itoa(pid)+"/stat"] = []byte(statLine(pid, "hostres", ticks))
+}
+
+func (f *fakeHost) setFailStop(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failStop = v
+}
+
+func (f *fakeHost) unitProps(slice string) (fakeUnit, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.units[slice]
+	if !ok {
+		return fakeUnit{}, false
+	}
+	return *u, true
+}
+
+// mark returns the current ledger position: calls and reads recorded later have a larger seq.
+func (f *fakeHost) mark() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	return f.seq
+}
+
+// callsSince returns copies of the Systemd calls after mark that match op and unit ("" = any).
+func (f *fakeHost) callsSince(mark uint64, op, unit string) []sdCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []sdCall
+	for _, c := range f.calls {
+		if c.seq > mark && (op == "" || c.op == op) && (unit == "" || c.unit == unit) {
+			out = append(out, *c)
+		}
+	}
+	return out
+}
+
+// awaitCall blocks until a Systemd call after mark matches op and unit (and has returned, if returned). It
+// waits on the ledger's change channel, never on real time; livenessLimit only turns a hang into a failure.
+func (f *fakeHost) awaitCall(t testing.TB, mark uint64, op, unit string, returned bool) sdCall {
+	t.Helper()
+	return f.awaitCallWhere(t, mark, op+"("+unit+")", func(c sdCall) bool {
+		return c.op == op && (unit == "" || c.unit == unit) && (!returned || c.done)
+	})
+}
+
+// awaitStopped waits for a StopUnit of unit after mark that succeeded.
+func (f *fakeHost) awaitStopped(t testing.TB, mark uint64, unit string) sdCall {
+	t.Helper()
+	return f.awaitCallWhere(t, mark, "successful StopUnit("+unit+")", func(c sdCall) bool {
+		return c.op == "StopUnit" && c.unit == unit && c.done && c.err == nil
+	})
+}
+
+func (f *fakeHost) awaitCallWhere(t testing.TB, mark uint64, what string, pred func(sdCall) bool) sdCall {
+	t.Helper()
+	limit := time.NewTimer(livenessLimit)
+	defer limit.Stop()
+	for {
+		f.mu.Lock()
+		for _, c := range f.calls {
+			if c.seq > mark && pred(*c) {
+				out := *c
+				f.mu.Unlock()
+				return out
+			}
+		}
+		ch := f.changed
+		f.mu.Unlock()
+		select {
+		case <-ch:
+		case <-limit.C:
+			t.Fatalf("no %s after ledger mark %d within %v", what, mark, livenessLimit)
+		}
+	}
+}
+
+// cgReadsSince returns the CgroupFS paths opened after mark that contain sub.
+func (f *fakeHost) cgReadsSince(mark uint64, sub string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.cgReads {
+		if r.seq > mark && strings.Contains(r.path, sub) {
+			out = append(out, r.path)
+		}
+	}
+	return out
+}
+
+func (f *fakeHost) countProcReads(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.procReads {
+		if p == path {
+			n++
+		}
+	}
+	return n
+}
+
+// ---- Systemd ----
+
+type fakeSystemd struct{ f *fakeHost }
+
+var _ daemon.Systemd = fakeSystemd{}
+
+func (s fakeSystemd) begin(op, unit string, props []daemon.UnitProperty) (*sdCall, bool) {
+	f := s.f
+	f.guard("Systemd." + op + " " + unit)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	c := &sdCall{op: op, unit: unit, at: f.clk.Boot(), seq: f.seq, props: map[string]any{}}
+	for _, p := range props {
+		c.props[p.Name] = p.Value
+	}
+	f.calls = append(f.calls, c)
+	f.notifyLocked()
+	return c, f.down
+}
+
+func (s fakeSystemd) end(c *sdCall, err error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	c.done, c.err = true, err
+	s.f.notifyLocked()
+}
+
+// applyLocked sets the properties the daemon manages; each must be a uint64 (D-Bus type "t").
+func (s fakeSystemd) applyLocked(u *fakeUnit, props map[string]any) {
+	for name, v := range props {
+		var dst *uint64
+		switch name {
+		case "CPUWeight":
+			dst = &u.cpuWeight
+		case "MemoryHigh":
+			dst = &u.memHigh
+		case "MemoryMax":
+			dst = &u.memMax
+		default:
+			continue
+		}
+		n, ok := v.(uint64)
+		if !ok {
+			if !s.f.finished.Load() {
+				s.f.t.Errorf("Systemd property %s = %v has Go type %T, want uint64 (D-Bus \"t\")", name, v, v)
+			}
+			continue
+		}
+		*dst = n
+	}
+}
+
+func (s fakeSystemd) deliver(ch chan<- string, result string, after time.Duration) {
+	if ch == nil {
+		return
+	}
+	f := s.f
+	var due <-chan struct{}
+	if after > 0 {
+		due = f.clk.TimerAt(f.clk.Boot() + after).C()
+	}
+	go func() {
+		if due != nil {
+			select {
+			case <-due:
+			case <-f.dead:
+				return
+			}
+		}
+		select {
+		case ch <- result:
+		case <-f.dead:
+		}
+	}()
+}
+
+func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, mode string, props []daemon.UnitProperty, ch chan<- string) (int, error) {
+	c, down := s.begin("StartTransientUnit", name, props)
+	f := s.f
+	if down {
+		s.end(c, errDBusDown)
+		return 0, errDBusDown
+	}
+	f.mu.Lock()
+	plan, ok := f.plans[name]
+	if !ok && isLeaseSlice(name) && len(f.next) > 0 {
+		plan, f.next = f.next[0], f.next[1:]
+	}
+	f.mu.Unlock()
+	if plan.gate != nil {
+		select {
+		case <-plan.gate:
+		case <-ctx.Done():
+			s.end(c, ctx.Err())
+			return 0, ctx.Err()
+		case <-f.dead:
+			s.end(c, errDBusDown)
+			return 0, errDBusDown
+		}
+	}
+	if plan.refuse {
+		err := errors.New("org.freedesktop.systemd1.UnitFailed: fake refusal")
+		s.end(c, err)
+		return 0, err
+	}
+	f.mu.Lock()
+	if f.down {
+		f.mu.Unlock()
+		s.end(c, errDBusDown)
+		return 0, errDBusDown
+	}
+	if _, exists := f.units[name]; exists {
+		f.mu.Unlock()
+		err := fmt.Errorf("%w: unit %s already exists", daemon.ErrUnitExists, name)
+		s.end(c, err)
+		return 0, err
+	}
+	if !plan.noUnit {
+		u := &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset}
+		if !plan.wrongProps {
+			s.applyLocked(u, c.props)
+		}
+		f.units[name] = u
+		if strings.HasSuffix(name, ".slice") {
+			f.mkSliceLocked(name)
+		}
+	}
+	f.jobSeq++
+	job := f.jobSeq
+	f.notifyLocked()
+	f.mu.Unlock()
+	if plan.loseReply {
+		select {
+		case <-ctx.Done():
+			s.end(c, ctx.Err())
+			return 0, ctx.Err()
+		case <-f.dead:
+			s.end(c, errDBusDown)
+			return 0, errDBusDown
+		}
+	}
+	result := "done"
+	if plan.noUnit {
+		result = "failed"
+	}
+	if !plan.hang {
+		s.deliver(ch, result, plan.holdJob)
+	}
+	s.end(c, nil)
+	return job, nil
+}
+
+func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- string) (int, error) {
+	c, down := s.begin("StopUnit", name, nil)
+	f := s.f
+	if down {
+		s.end(c, errDBusDown)
+		return 0, errDBusDown
+	}
+	f.mu.Lock()
+	if f.failStop {
+		f.mu.Unlock()
+		err := errors.New("org.freedesktop.DBus.Error.Timeout: fake StopUnit failure")
+		s.end(c, err)
+		return 0, err
+	}
+	if _, ok := f.units[name]; !ok {
+		f.mu.Unlock()
+		err := errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
+		s.end(c, err)
+		return 0, err
+	}
+	dir := slicePath(name)
+	if dir != "" && f.populatedLocked(dir) {
+		f.mu.Unlock()
+		if !f.finished.Load() {
+			f.t.Errorf("StopUnit(%s) on a populated slice: hostres never kills a payload (ADR-0001 §3, §9)", name)
+		}
+		err := errors.New("refused by the test: populated slice")
+		s.end(c, err)
+		return 0, err
+	}
+	delete(f.units, name)
+	if dir != "" {
+		f.removeDirLocked(dir)
+	}
+	f.jobSeq++
+	job := f.jobSeq
+	f.notifyLocked()
+	f.mu.Unlock()
+	s.deliver(ch, "done", 0)
+	s.end(c, nil)
+	return job, nil
+}
+
+func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, runtime bool, props ...daemon.UnitProperty) error {
+	c, down := s.begin("SetUnitProperties", name, props)
+	f := s.f
+	if down {
+		s.end(c, errDBusDown)
+		return errDBusDown
+	}
+	if err := s.holdInspection(ctx, name); err != nil {
+		s.end(c, err)
+		return err
+	}
+	f.mu.Lock()
+	u, ok := f.units[name]
+	var err error
+	switch {
+	case f.failSet:
+		err = errors.New("org.freedesktop.DBus.Error.Timeout: fake SetUnitProperties failure")
+	case !ok:
+		err = errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
+	default:
+		s.applyLocked(u, c.props)
+	}
+	f.notifyLocked()
+	f.mu.Unlock()
+	s.end(c, err)
+	return err
+}
+
+// GetUnitProperties answers like systemd for a unit that is not loaded: LoadState "not-found", ActiveState
+// "inactive", no error.
+func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[string]any, error) {
+	c, down := s.begin("GetUnitProperties", name, nil)
+	f := s.f
+	if down {
+		s.end(c, errDBusDown)
+		return nil, errDBusDown
+	}
+	if err := s.holdInspection(ctx, name); err != nil {
+		s.end(c, err)
+		return nil, err
+	}
+	f.mu.Lock()
+	u, ok := f.units[name]
+	out := map[string]any{"Id": name, "LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}
+	if ok {
+		out = map[string]any{"Id": name, "LoadState": "loaded", "ActiveState": "active", "SubState": "active",
+			"CPUWeight": u.cpuWeight, "MemoryHigh": u.memHigh, "MemoryMax": u.memMax}
+		if p := slicePath(name); p != "" {
+			out["ControlGroup"] = cgRoot + "/" + p
+		}
+	}
+	f.mu.Unlock()
+	s.end(c, nil)
+	return out, nil
+}
+
+func (s fakeSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error) {
+	c, down := s.begin("ListUnits", "", nil)
+	f := s.f
+	if down {
+		s.end(c, errDBusDown)
+		return nil, errDBusDown
+	}
+	f.mu.Lock()
+	names := make([]string, 0, len(f.units))
+	for n := range f.units {
+		names = append(names, n)
+	}
+	f.mu.Unlock()
+	slices.Sort(names)
+	out := make([]daemon.UnitStatus, 0, len(names))
+	for _, n := range names {
+		out = append(out, daemon.UnitStatus{Name: n, LoadState: "loaded", ActiveState: "active"})
+	}
+	s.end(c, nil)
+	return out, nil
+}
+
+// ---- CgroupFS and its notifier ----
+
+type cgroupFS struct{ f *fakeHost }
+
+func (c cgroupFS) Open(name string) (fs.File, error) {
+	f := c.f
+	f.guard("CgroupFS.Open " + name)
+	f.mu.Lock()
+	f.seq++
+	f.cgReads = append(f.cgReads, cgRead{path: name, at: f.clk.Boot(), seq: f.seq})
+	if f.unreadable[name] {
+		f.mu.Unlock()
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+	}
+	m := fstest.MapFS{}
+	for p := range f.dirs {
+		m[p] = &fstest.MapFile{Mode: fs.ModeDir | 0o755}
+	}
+	for p, d := range f.cg {
+		m[p] = &fstest.MapFile{Data: bytes.Clone(d), Mode: 0o444}
+	}
+	f.mu.Unlock()
+	return m.Open(name)
+}
+
+// fakeWatcher is the inotify notifier on CgroupFS. A watched file that changes gives an event; a removed
+// directory gives a Removed event for every watched path under it, and those watches end.
+type fakeWatcher struct {
+	f     *fakeHost
+	ch    chan daemon.CgroupEvent
+	paths map[string]bool // guarded by f.mu
+}
+
+var _ daemon.CgroupWatcher = (*fakeWatcher)(nil)
+
+// newWatcher gives the next daemon start its own notifier (the previous daemon's watches died with it).
+func (f *fakeHost) newWatcher() *fakeWatcher {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := &fakeWatcher{f: f, ch: make(chan daemon.CgroupEvent, 4096), paths: map[string]bool{}}
+	f.watcher = w
+	return w
+}
+
+func (w *fakeWatcher) Add(path string) error {
+	w.f.guard("CgroupWatcher.Add " + path)
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	if _, ok := w.f.cg[path]; !ok && !w.f.dirs[path] {
+		return &fs.PathError{Op: "inotify_add_watch", Path: path, Err: fs.ErrNotExist}
+	}
+	w.paths[path] = true
+	return nil
+}
+
+func (w *fakeWatcher) Remove(path string) error {
+	w.f.guard("CgroupWatcher.Remove " + path)
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	delete(w.paths, path)
+	return nil
+}
+
+func (w *fakeWatcher) Events() <-chan daemon.CgroupEvent { return w.ch }
+
+func (w *fakeWatcher) sendLocked(ev daemon.CgroupEvent) {
+	select {
+	case w.ch <- ev:
+	default:
+		if !w.f.finished.Load() {
+			w.f.t.Errorf("the daemon does not drain its cgroup notifier (4096 events pending)")
+		}
+	}
+}
+
+// ---- ProcFS ----
+
+type procFS struct{ f *fakeHost }
+
+func (p procFS) Open(name string) (fs.File, error) {
+	f := p.f
+	f.guard("ProcFS.Open " + name)
+	f.mu.Lock()
+	f.procReads = append(f.procReads, name)
+	m := fstest.MapFS{}
+	for k, d := range f.proc {
+		m[k] = &fstest.MapFile{Data: bytes.Clone(d), Mode: 0o444}
+	}
+	f.mu.Unlock()
+	return m.Open(name)
+}
+
+// ---- PidWatcher ----
+
+type fakePidWatcher struct{ f *fakeHost }
+
+var _ daemon.PidWatcher = fakePidWatcher{}
+
+// Open succeeds for a live process whose start ticks match; its channel is never closed (no peer exits here).
+func (p fakePidWatcher) Open(pid int, startTicks int64) (<-chan struct{}, error) {
+	f := p.f
+	f.guard(fmt.Sprintf("PidWatcher.Open %d", pid))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pidCalls++
+	if ticks, ok := f.pids[pid]; !ok || ticks != startTicks {
+		return nil, fmt.Errorf("pid %d: no process with start ticks %d", pid, startTicks)
+	}
+	return make(chan struct{}), nil
+}

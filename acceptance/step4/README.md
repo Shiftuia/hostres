@@ -1,0 +1,112 @@
+# Acceptance tests: Ф2 step 4 (cgroup mode on fakes + `hostres exec`)
+
+These tests define "done" for ADR-0001 §16 row 4 and S-16 row "4" of `docs/acceptance-scenarios.md`. Brief: `plan/f2-04a-acceptance.md`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+
+Until the seams below exist, the package does not compile, so `make check` stops at `go vet ./...`. That is expected.
+
+## Run
+```
+go test ./acceptance/step4/                          # everything
+go test ./acceptance/step4/ -run 'TestS15' -v        # one scenario
+```
+Each test starts a **cgroup-mode** daemon in-process on unix sockets (as step 3: a short `os.MkdirTemp("", "hr4")` socket directory, state in `t.TempDir()`). Every host port is a test-owned fake (`host_test.go`); nothing touches real systemd, D-Bus or cgroups. No network beyond the unix sockets, no regex.
+
+## What the implementation must provide
+Everything of `acceptance/step3/README.md` stays. Added:
+
+### `daemon` (ports, ADR-0001 §15)
+```go
+type Options struct {
+	Store *store.Store; Clock clock.Clock; ProcFS, DevFS fs.FS // as step 3
+	Systemd    Systemd       // the user manager over D-Bus (go-systemd in production)
+	CgroupFS   fs.FS         // the user manager's cgroup directory (…/user@<uid>.service)
+	CgroupRoot string        // that directory's path as /proc/<pid>/cgroup names it
+	Watcher    CgroupWatcher // inotify on CgroupFS
+	PidWatcher PidWatcher    // pidfds of peer-bound sessions
+}
+type UnitProperty struct { Name string; Value any }      // the daemon's values are uint64 (D-Bus "t")
+type UnitStatus struct { Name, LoadState, ActiveState string }
+var ErrUnitExists error                                   // org.freedesktop.systemd1.UnitExists, matched with errors.Is
+type Systemd interface { // go-systemd's dbus.Conn method set, plain Go types
+	StartTransientUnit(ctx context.Context, name, mode string, props []UnitProperty, ch chan<- string) (jobID int, err error)
+	StopUnit(ctx context.Context, name, mode string, ch chan<- string) (jobID int, err error)
+	SetUnitProperties(ctx context.Context, name string, runtime bool, props ...UnitProperty) error
+	GetUnitProperties(ctx context.Context, name string) (map[string]any, error) // unit + slice properties
+	ListUnits(ctx context.Context) ([]UnitStatus, error)
+}
+type CgroupEvent struct { Path string; Removed bool }     // Path: the watched path; Removed: it is gone, the watch ended
+type CgroupWatcher interface { Add(path string) error; Remove(path string) error; Events() <-chan CgroupEvent }
+type PidWatcher interface { Open(pid int, startTicks int64) (exited <-chan struct{}, err error) } // error: gone or other ticks
+```
+In slots mode these fields are unused; their zero values keep step 3 working.
+
+### `cli` and `cmd/hostres`
+```go
+package cli // github.com/Shiftuia/hostres/cli
+type ExecOptions struct {
+	Args   []string                       // argv after "exec": "--", cmd, args…
+	Env    []string                       // KEY=VALUE; HOSTRES_LEASE and HOSTRES_ENDPOINT are read from here, not os.Environ
+	Clock  clock.Clock                    // the Go client's retry waits; nil = clock.Real()
+	Exec   func(argv, env []string) error // the Exec seam (§15); nil = syscall.Exec after a PATH lookup in Env
+	Stderr io.Writer
+}
+func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
+```
+`hostres exec` confirms `HOSTRES_LEASE` through the Go client (`client.Confirm`) at `HOSTRES_ENDPOINT`, then calls `o.Exec(argv, Env)` with argv = everything after `--` and the env unchanged. When the seam returns nil (only a fake does), `Exec` returns 0. Exit codes (`docs/client-integration.md` §0): **2** argv without `--` and a cmd, or `HOSTRES_LEASE` missing or not a UUID, with no daemon call; **77** a 4xx confirm (tombstone, `invalid_transition`, `not_placed`, `unknown_lease`); **69** `client.ErrUnavailable` (unreachable, or 503 for 30 s). `cmd/hostres` is the one binary; `hostres exec -- cmd` runs `cli.Exec` with `os.Args[2:]` and `os.Environ()`.
+
+## What the fakes model (`host_test.go`)
+- **Systemd.** `StartTransientUnit` creates the unit with the `CPUWeight`/`MemoryHigh`/`MemoryMax` given and, for a slice, its cgroup directory; the job result (`done`, `failed`) goes to `ch`. A loaded unit answers `ErrUnitExists`. Per-unit plans: refused call, no unit (`failed`), default properties, a lost reply (the call returns only when its ctx ends, no `JobRemoved`), a held or never-sent `JobRemoved`, gates. `GetUnitProperties` of an unloaded unit answers `LoadState "not-found"`, `ActiveState "inactive"`, no error; a loaded one adds `CPUWeight`, `MemoryHigh`, `MemoryMax` (uint64, `math.MaxUint64` = not set) and `ControlGroup`. "Down" fails every call. `StopUnit` of a populated slice **fails the test** (never kill).
+- **Implicit slice creation.** A client unit started with `Slice=` (faro, `systemd-run`) re-creates a missing slice with defaults: `CPUWeight 100`, no memory limits.
+- **CgroupFS.** Slices nest by dash (`res-work-L<hex>.slice` is `res.slice/res-work.slice/res-work-L<hex>.slice`). Each has `cgroup.events` (`populated 0|1`), `cpu.stat`, `memory.peak`, `memory.current`, `memory.events`, `cpu.pressure`, `memory.pressure`. `init.scope/cgroup.procs` holds the user manager's pid; `cgroup.controllers` and `cgroup.subtree_control` at the root list `cpu memory pids` (delegation).
+- **ProcFS.** `sys/kernel/random/boot_id`, `meminfo`, `pressure/{cpu,memory}`, `<pid>/stat` (start ticks = field 22) and `<pid>/cgroup` (`0::<path>`) for the manager and the test process.
+- **Watcher.** `Add` takes a file or a directory of CgroupFS. A change of a watched `cgroup.events` sends an event; removing a directory sends `Removed` for every watch at or under it.
+
+### Seam rule (§15, S-15 step 7)
+Every fake port method fails the test when it runs **inside a store write transaction**. The hook needs no production seam: `store.(*Store).Write` runs its callback synchronously, so the fake looks for that frame on its own goroutine's stack (`runtime.Callers`; `TestSeamRuleHook` proves it). The implementation must call ports only outside `Write` callbacks, and must not wait inside a callback on a goroutine that calls them; S-3 step 3 (heartbeats and releases commit while a D-Bus call hangs) catches the second form.
+
+## Pinned semantics (step 3's twelve rules hold; these add to them)
+1. **Lifecycle.** `Start` returns after phase A. Phase B runs after it: it creates `res.slice` (`CPUWeight 400`) and the class slices (`interactive` 1000, `prod` 300, `work` 100, `bg` 0 = `idle` on D-Bus), lists units, verifies, and commits **one `reclaim_done` per start**, also on a fresh database. While D-Bus fails it retries every 5 s of boot clock. The harness waits for `reclaim_done` unless the fake is down.
+2. **No spontaneous writes** (step-3 rule 2) also holds between the start of a preparation and its grant commit, so `FailNextCommit` armed while a preparation is held hits the grant commit.
+3. **Submit reply.** As in slots mode it is the state after the enqueue's pass; when that pass picks the request, the reply comes after the preparation's outcome is committed: `granted`, still `queued` (`enforcement_unavailable`), or `500 internal` if the grant commit failed.
+4. **Cgroup events before calls.** An event the watcher delivered before a call (the fake's send has returned) is handled before that call is answered, like due work (step-3 rule 1).
+5. **Retries.** After a failed preparation or a failed grant commit the next attempt runs **5 s** later on the boot clock, not before. A lease end triggered by a cgroup event whose commit failed is retried on the due-work backoff (≤ 30 s).
+6. **Order at a lease end.** The receipt files are read from CgroupFS before the terminal commit; the slice is stopped only after it.
+7. **Placement.** The confirm reads `<peer pid>/cgroup` from ProcFS (pid from `SO_PEERCRED`). The caller is under the lease slice iff its path starts with `CgroupRoot + "/" + <slice dir> + "/"`.
+8. **Slice right** = loaded and active, `CPUWeight = clamp(cpu_tokens × 100, 1, 10000)` (100 when `cpu_tokens = 0`), `MemoryHigh = mem_mib` MiB and `MemoryMax = ⌈mem_mib × mem_max_pct / 100⌉` MiB in bytes, both not set when `mem_mib = 0`. `leases.verified_epoch` (DDL) records the start whose inspection verified it; tests read it.
+9. **The 10 s bound runs on `Options.Clock`**; at the bound the daemon cancels the ctx of the pending call.
+10. **Manager identity** = the pid in CgroupFS `init.scope/cgroup.procs` and its start ticks from ProcFS `<pid>/stat`.
+11. **Receipt** = `cpu.stat usage_usec`, `memory.peak`, `memory.events high/max/oom_kill`, `cpu.pressure`/`memory.pressure` `some total`. An unreadable file gives a reset receipt (`measured=false`).
+
+## Deterministic time
+The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go` is carried over unchanged).
+- Tests move it only with explicit `Advance` while the daemon waits on its own timers (preparation bound, held `JobRemoved`, retries), or through the step-3 driver, which advances `hostres exec`'s 503 retries only at quiescent points.
+- Waiting uses the lease long-poll on `rev` (boot clock, does not move), the SSE stream, and the fake's call ledger (a change channel).
+- S-15 step 4: once D-Bus returns, the driver lets phase B commit before `hostres exec`'s next retry. If that retry is due after the 5 s phase-B retry, the clock first moves only to that point.
+- `eventually` polls only monotone database facts with the clock standing still: `verified_epoch` after a live re-verification, and the lookup by request.
+- Real time is only a liveness bound (`livenessLimit`, `callTimeout`).
+
+## Tests and the spec item each pins (AC-1)
+| test | file | spec |
+|---|---|---|
+| `TestS1NoNestedAcquisitionCanWait` (S-1, S-1b) | fence_test.go | **S-1** (step 3 via `Inherited().Covers`), **S-1b**; §2 (X-4, G-11), §5.4, §6; FR-19, FR-32, FR-47 |
+| `TestS2PostPlacementFencing` (2a, 2b, 2c ×3 orders, 2d) | fence_test.go | **S-2a–d**; §3, §7.2 (X-5), §13; client-integration §0 (77); FR-17, FR-20, FR-21, FR-25 |
+| `TestS3LostDBusReply` (S-3, 3b, 3c, 3d, 3e) | prep_test.go | **S-3, S-3b–e**; §7.1 (X-6), §15; FR-48, FR-49 |
+| `TestS4FailedGrantCommit` (S-4, variant ×2) | prep_test.go | **S-4** + variant; §7.1 step 5, §9, §14; FR-67, FR-91 |
+| `TestS8TryOnceBehindAPreparation` (S-8, 8b–8e) | prep_test.go | **S-8** at daemon level; §5.4 (G-4, V-1), §7.1; FR-14, FR-33, FR-35 |
+| `TestS9RestartWhileDBusIsDown` | reclaim_test.go | **S-9**; §8 (G-6, V-13), §9; client-integration §0 (69); FR-21, FR-63, FR-77 |
+| `TestS11TerminalEventsCarryUsage` (5 holding paths, step 2) | terminal_test.go | **S-11** incl. `draining`; §3, §13 (V-2); FR-26, FR-65, FR-87, FR-91 |
+| `TestS13ResetReceipt` (S-13, 13b, 13c) | reclaim_test.go | **S-13, 13b, 13c**; §8, §13 (V-8); FR-61, FR-62, FR-87 |
+| `TestS15ConfirmWaitsForSliceVerification` (steps 1–4, 15b, 15c, step 7) | reclaim_test.go | **S-15, 15b, 15c, seam rule**; §7.2 (V-13), §8, §15; FR-20, FR-62, FR-63 |
+| `TestSeamRuleHook`, `TestPortsAreUsedOutsideWriteTransactions` | exec_test.go | §15 seam rule; §1, §7.1, §8, §13 |
+| `TestCgroupGrantAndSliceShape` | exec_test.go | §2 grant, §4, §8 class slices, §14 health; FR-13, FR-44, FR-78 |
+| `TestExecArgvAndEnv`, `TestExecBinary` | exec_test.go | client-integration §0 (2, 77); §1, §7.2 |
+
+## Coverage notes
+- **S-1 step 3.** It runs through `client.Inherited().Covers` with W's real grant env and `HOSTRES_ENDPOINT` pointed at a counting proxy: zero requests, no lease row. Exit 65 is `hostres run`'s, which is step 5.
+- **S-2c.** `hostres exec` runs inside the slice, so the slice is populated at the expiry in every order. L drains whatever the order. A confirm that comes second is denied with `409` (`lease_state: draining`), and L ends only once the slice is empty.
+- **S-15 step 7.** `bind_peer=true` is refused until step 5 (ADR-0005), so the test writes two peer-bound session rows directly while the daemon is down: one whose ticks match, one whose ticks do not.
+- **S-13c** runs live: the slice empties while `cpu.stat` is unreadable.
+
+## Not covered here
+- The GPU scan of `/proc/*/fd`, `lease_mem_throttled`, `lease_zombie`, `orphan_slice` and the user-manager restart (`manager_restarted`). The fakes support them, but the S-16 row-4 list does not name them.
+- `hostres run`, admin CLI, `realproc`: step 5.
