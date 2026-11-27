@@ -31,6 +31,8 @@ const (
 
 	minSessionTTLS = 10
 	maxSessionTTLS = 600
+	maxRetryAfterS = 30
+	longPollMargin = 5 * time.Second
 
 	// sseLineFramingOverhead allows for "data: " + "\r\n" framing around a 1 MiB JSON event payload.
 	sseLineFramingOverhead = 64
@@ -281,7 +283,7 @@ type attemptBudget struct {
 	lastRecoverErr  *Error
 }
 
-func (c *Client) startAttempt(ctx context.Context, b *attemptBudget) (context.Context, *attemptDialState, *atomic.Bool, bool, func(), func(), error) {
+func (c *Client) startAttempt(ctx context.Context, b *attemptBudget, longPollWaitS int) (context.Context, *attemptDialState, *atomic.Bool, bool, func(), func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, false, nil, nil, err
 	}
@@ -293,12 +295,17 @@ func (c *Client) startAttempt(ctx context.Context, b *attemptBudget) (context.Co
 	if c.timeout > 0 {
 		deadline = now + c.timeout
 		hasDeadline = true
+	} else if longPollWaitS > 0 {
+		deadline = now + time.Duration(longPollWaitS)*time.Second + longPollMargin
+		hasDeadline = true
 	}
 	if b.recoverStarted {
 		if now >= b.recoverDeadline {
 			return nil, nil, nil, false, nil, nil, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
 		}
-		if !hasDeadline || b.recoverDeadline <= deadline {
+		// R5-1: the 30 s recovery deadline applies only while the daemon keeps answering 503,
+		// never to a healthy long-poll bounded by its own wait_s + margin.
+		if longPollWaitS == 0 && (!hasDeadline || b.recoverDeadline <= deadline) {
 			deadline = b.recoverDeadline
 			hasDeadline = true
 			deadlineIsRecover = true
@@ -373,7 +380,7 @@ func (c *Client) handleRecovering(ctx context.Context, b *attemptBudget, apiErr 
 	if elapsed >= c.retry.RecoverMaxWait {
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
 	}
-	retryAfter := time.Duration(max(1, apiErr.RetryAfterS)) * time.Second
+	retryAfter := time.Duration(min(max(1, apiErr.RetryAfterS), maxRetryAfterS)) * time.Second
 	remaining := b.recoverDeadline - now
 	if retryAfter >= remaining {
 		if werr := c.waitBoot(ctx, remaining); werr != nil {
@@ -396,14 +403,14 @@ func (c *Client) handleUnknown5xx(ctx context.Context, b *attemptBudget, apiErr 
 	}
 	backoff := c.retry.ConnectBackoff[b.connectAttempts]
 	if apiErr.RetryAfterS > 0 {
-		backoff = time.Duration(apiErr.RetryAfterS) * time.Second
+		backoff = time.Duration(min(apiErr.RetryAfterS, maxRetryAfterS)) * time.Second
 	}
 	b.connectAttempts++
-	if werr := c.waitBoot(ctx, backoff); werr != nil {
-		return false, werr
-	}
 	if b.connectAttempts >= len(c.retry.ConnectBackoff) {
 		return false, apiErr
+	}
+	if werr := c.waitBoot(ctx, backoff); werr != nil {
+		return false, werr
 	}
 	return true, nil
 }
@@ -431,10 +438,14 @@ func (c *Client) buildRequest(ctx context.Context, method, path, secret string, 
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool) (any, error) {
+	return c.doJSONWithWait(ctx, method, path, secret, body, respSchema, idempotent, 0)
+}
+
+func (c *Client) doJSONWithWait(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool, longPollWaitS int) (any, error) {
 	var b attemptBudget
 
 	for {
-		attemptCtx, dialState, fired, deadlineIsRecover, _, release, err := c.startAttempt(ctx, &b)
+		attemptCtx, dialState, fired, deadlineIsRecover, _, release, err := c.startAttempt(ctx, &b, longPollWaitS)
 		if err != nil {
 			return nil, err
 		}
@@ -507,7 +518,7 @@ func (c *Client) doStream(ctx context.Context, method, path, secret, accept stri
 	var b attemptBudget
 
 	for {
-		attemptCtx, dialState, fired, deadlineIsRecover, disarm, release, err := c.startAttempt(ctx, &b)
+		attemptCtx, dialState, fired, deadlineIsRecover, disarm, release, err := c.startAttempt(ctx, &b, 0)
 		if err != nil {
 			return nil, nil, err
 		}

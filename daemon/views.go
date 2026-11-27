@@ -1146,54 +1146,14 @@ func (d *Daemon) buildMetrics(mem memSnapshot) (contractv1.Metrics, error) {
 	}, nil
 }
 
-func loadMetricsSinceStartTx(ctx context.Context, tx store.Tx, epoch int64) (contractv1.MetricsClasses, contractv1.MetricsAlerts, *int64, error) {
-	var classes contractv1.MetricsClasses
-	evRows, err := tx.QueryContext(ctx, `
-		SELECT kind, payload_json FROM events
-		WHERE epoch = ? AND kind IN ('lease_granted', 'lease_timed_out')`, epoch)
-	if err != nil {
-		return classes, contractv1.MetricsAlerts{}, nil, err
-	}
-	for evRows.Next() {
-		var kind, payload string
-		if err := evRows.Scan(&kind, &payload); err != nil {
-			_ = evRows.Close()
-			return classes, contractv1.MetricsAlerts{}, nil, err
-		}
-		var p struct {
-			Class enum.Class `json:"class"`
-		}
-		if err := json.Unmarshal([]byte(payload), &p); err == nil {
-			if cm := classMetricsPtr(&classes, p.Class); cm != nil {
-				if kind == string(contractv1.KindLeaseGranted) {
-					cm.Granted++
-				} else {
-					cm.TimedOut++
-				}
-			}
-		}
-	}
-	if err := evRows.Close(); err != nil {
-		return classes, contractv1.MetricsAlerts{}, nil, err
-	}
-
-	alertRows, err := tx.QueryContext(ctx, `
-		SELECT kind, count(*) FROM events
-		WHERE epoch = ? AND severity <> 'info'
-		GROUP BY kind`, epoch)
-	if err != nil {
-		return classes, contractv1.MetricsAlerts{}, nil, err
-	}
+func buildMetricsAlerts(counts map[contractv1.Kind]int) contractv1.MetricsAlerts {
 	var alerts contractv1.MetricsAlerts
-	for alertRows.Next() {
-		var kind string
-		var cnt int
-		if err := alertRows.Scan(&kind, &cnt); err != nil {
-			_ = alertRows.Close()
-			return classes, contractv1.MetricsAlerts{}, nil, err
+	for kind, cnt := range counts {
+		if cnt <= 0 {
+			continue
 		}
 		c := cnt
-		switch contractv1.Kind(kind) {
+		switch kind {
 		case contractv1.KindLeaseZombie:
 			alerts.LeaseZombie = &c
 		case contractv1.KindHoldOverdue:
@@ -1217,13 +1177,66 @@ func loadMetricsSinceStartTx(ctx context.Context, tx store.Tx, epoch int64) (con
 		default:
 		}
 	}
+	return alerts
+}
+
+func loadMetricsCountersSinceStartTx(ctx context.Context, tx store.Tx, epoch int64) (contractv1.MetricsClasses, map[contractv1.Kind]int, *int64, error) {
+	var classes contractv1.MetricsClasses
+	evRows, err := tx.QueryContext(ctx, `
+		SELECT kind, payload_json FROM events
+		WHERE epoch = ? AND kind IN ('lease_granted', 'lease_timed_out')`, epoch)
+	if err != nil {
+		return classes, nil, nil, err
+	}
+	for evRows.Next() {
+		var kind, payload string
+		if err := evRows.Scan(&kind, &payload); err != nil {
+			_ = evRows.Close()
+			return classes, nil, nil, err
+		}
+		var p struct {
+			Class enum.Class `json:"class"`
+		}
+		if err := json.Unmarshal([]byte(payload), &p); err == nil {
+			if cm := classMetricsPtr(&classes, p.Class); cm != nil {
+				if kind == string(contractv1.KindLeaseGranted) {
+					cm.Granted++
+				} else {
+					cm.TimedOut++
+				}
+			}
+		}
+	}
+	if err := evRows.Close(); err != nil {
+		return classes, nil, nil, err
+	}
+
+	alertRows, err := tx.QueryContext(ctx, `
+		SELECT kind, count(*) FROM events
+		WHERE epoch = ? AND severity <> 'info'
+		GROUP BY kind`, epoch)
+	if err != nil {
+		return classes, nil, nil, err
+	}
+	alerts := make(map[contractv1.Kind]int)
+	for alertRows.Next() {
+		var kind string
+		var cnt int
+		if err := alertRows.Scan(&kind, &cnt); err != nil {
+			_ = alertRows.Close()
+			return classes, nil, nil, err
+		}
+		if cnt > 0 {
+			alerts[contractv1.Kind(kind)] = cnt
+		}
+	}
 	if err := alertRows.Close(); err != nil {
-		return classes, contractv1.MetricsAlerts{}, nil, err
+		return classes, nil, nil, err
 	}
 
 	var maxSeq sql.NullInt64
 	if err := tx.QueryRowContext(ctx, "SELECT max(seq) FROM events").Scan(&maxSeq); err != nil {
-		return classes, contractv1.MetricsAlerts{}, nil, err
+		return classes, nil, nil, err
 	}
 	var lastSeq *int64
 	if maxSeq.Valid {
@@ -1231,6 +1244,23 @@ func loadMetricsSinceStartTx(ctx context.Context, tx store.Tx, epoch int64) (con
 		lastSeq = &v
 	}
 	return classes, alerts, lastSeq, nil
+}
+
+func rebuildMetricsSinceStartTx(ctx context.Context, tx store.Tx, ws *writerState) error {
+	classes, alerts, lastSeq, err := loadMetricsCountersSinceStartTx(ctx, tx, ws.epoch)
+	if err != nil {
+		return err
+	}
+	ws.metricsClasses = classes
+	ws.metricsAlerts = alerts
+	if lastSeq != nil {
+		ws.hasLastEventSeq = true
+		ws.lastEventSeq = *lastSeq
+	} else {
+		ws.hasLastEventSeq = false
+		ws.lastEventSeq = 0
+	}
+	return nil
 }
 
 func classMetricsPtr(c *contractv1.MetricsClasses, cls enum.Class) *contractv1.ClassMetrics {

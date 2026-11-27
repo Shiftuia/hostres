@@ -35,7 +35,7 @@ CREATE TABLE sessions (
     id                  TEXT    PRIMARY KEY CHECK (length(id) = 36 AND lower(id) = id),
     secret_sha256       BLOB    NOT NULL CHECK (length(secret_sha256) = 32),
     tenant              TEXT    NOT NULL CHECK (tenant IN ('faro', 'video-studio', 'variants', 'adhoc')),
-    holder              TEXT    NOT NULL CHECK (length(holder) BETWEEN 1 AND 200),
+    holder              TEXT    NOT NULL CHECK (length(CAST(holder AS BLOB)) BETWEEN 1 AND 800),
     ttl_s               INTEGER NOT NULL CHECK (ttl_s BETWEEN 10 AND 600),
     bind_peer           INTEGER NOT NULL CHECK (bind_peer IN (0, 1)),
     peer_pid            INTEGER CHECK (peer_pid IS NULL OR peer_pid > 0),                 -- from SO_PEERPIDFD, kept for reclaim
@@ -68,7 +68,7 @@ CREATE TABLE leases (
     tenant              TEXT    NOT NULL CHECK (tenant IN ('faro', 'video-studio', 'variants', 'adhoc')),
     request_id          TEXT    NOT NULL CHECK (length(CAST(request_id AS BLOB)) BETWEEN 1 AND 512),
     request_sha256      BLOB    NOT NULL CHECK (length(request_sha256) = 32),      -- of the canonical request after defaults
-    holder_label        TEXT    CHECK (holder_label IS NULL OR length(holder_label) BETWEEN 1 AND 200),
+    holder_label        TEXT    CHECK (holder_label IS NULL OR length(CAST(holder_label AS BLOB)) BETWEEN 1 AND 800),
     class               TEXT    NOT NULL CHECK (class IN ('interactive', 'prod', 'work', 'bg')),
     cpu_tokens          INTEGER NOT NULL CHECK (cpu_tokens BETWEEN 0 AND 256),
     mem_mib             INTEGER NOT NULL CHECK (mem_mib BETWEEN 0 AND 1048576),
@@ -222,7 +222,7 @@ CREATE TABLE switches (
     actor               TEXT    NOT NULL CHECK (actor IN ('dima', 'randy', 'faro', 'hq', 'cli', 'system')),
     reason_code         TEXT    NOT NULL CHECK (reason_code IN ('maintenance', 'incident', 'deploy', 'capacity_change',
                                                                 'test', 'operator_request')),
-    note                TEXT    CHECK (note IS NULL OR length(note) <= 500),   -- display only
+    note                TEXT    CHECK (note IS NULL OR length(CAST(note AS BLOB)) <= 2000),   -- display only
     at_ms               INTEGER NOT NULL,
     CHECK (key = 'cpu_capacity_tokens' OR value IN (0, 1)),
     CHECK (key <> 'cpu_capacity_tokens' OR value >= 1)

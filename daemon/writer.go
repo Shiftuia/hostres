@@ -82,6 +82,10 @@ type writerState struct {
 	hasRebased            bool
 	lastRebaseBootMs      int64
 	lastGCBootMs          int64
+	metricsClasses        contractv1.MetricsClasses
+	metricsAlerts         map[contractv1.Kind]int
+	hasLastEventSeq       bool
+	lastEventSeq          int64
 }
 
 func newWriterState() writerState {
@@ -91,6 +95,7 @@ func newWriterState() writerState {
 		leasePublished:   make(map[string][]policy.Reason),
 		queuedAlerts:     make(map[string]queuedAlertInfo),
 		grantedAlerts:    make(map[string]grantedAlertInfo),
+		metricsAlerts:    make(map[contractv1.Kind]int),
 	}
 }
 
@@ -120,7 +125,44 @@ func (ws writerState) clone() writerState {
 	for k, v := range ws.grantedAlerts {
 		cp.grantedAlerts[k] = v
 	}
+	cp.metricsAlerts = make(map[contractv1.Kind]int, len(ws.metricsAlerts))
+	for k, v := range ws.metricsAlerts {
+		cp.metricsAlerts[k] = v
+	}
 	return cp
+}
+
+func (ws *writerState) recordEvent(seq int64, kind contractv1.Kind, payload any) {
+	if !ws.hasLastEventSeq || seq > ws.lastEventSeq {
+		ws.hasLastEventSeq = true
+		ws.lastEventSeq = seq
+	}
+	switch kind {
+	case contractv1.KindLeaseGranted, contractv1.KindLeaseTimedOut:
+		var cls enum.Class
+		switch p := payload.(type) {
+		case contractv1.TransitionPayload:
+			cls = p.Class
+		case *contractv1.TransitionPayload:
+			if p != nil {
+				cls = p.Class
+			}
+		}
+		if cm := classMetricsPtr(&ws.metricsClasses, cls); cm != nil {
+			if kind == contractv1.KindLeaseGranted {
+				cm.Granted++
+			} else {
+				cm.TimedOut++
+			}
+		}
+	default:
+	}
+	if eventSeverity(kind) != contractv1.SeverityInfo {
+		if ws.metricsAlerts == nil {
+			ws.metricsAlerts = make(map[contractv1.Kind]int)
+		}
+		ws.metricsAlerts[kind]++
+	}
 }
 
 func cloneReasons(rs []policy.Reason) []policy.Reason {
@@ -186,9 +228,14 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 	if err != nil {
 		return nil, err
 	}
-	metricsClasses, metricsAlerts, lastEventSeq, err := loadMetricsSinceStartTx(ctx, tx, ws.epoch)
-	if err != nil {
-		return nil, err
+	// R5-2: metrics counters are kept incrementally in writer memory (rebuilt once in phase A);
+	// captureSnapshotTx never scans the events table.
+	metricsClasses := ws.metricsClasses
+	metricsAlerts := buildMetricsAlerts(ws.metricsAlerts)
+	var lastEventSeq *int64
+	if ws.hasLastEventSeq {
+		v := ws.lastEventSeq
+		lastEventSeq = &v
 	}
 
 	grantedBoot := make(map[string]int64, len(ws.leaseGrantedBoot))
@@ -275,22 +322,36 @@ type writerResp struct {
 }
 
 func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
+	if d.isStopping() {
+		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
+	}
 	req.ctx = ctx
 	req.resp = make(chan writerResp, 1)
 	select {
 	case d.cmdCh <- req:
-	case <-ctx.Done():
-		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "context canceled", retryAfterS: 1}}
 	case <-d.stopCh:
 		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
+	case <-ctx.Done():
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
 	}
+	// Once queued to the writer, never answer daemon_recovering: only the committed result or internal.
 	select {
 	case res := <-req.resp:
 		return res
+	case <-d.writerDone:
+		select {
+		case res := <-req.resp:
+			return res
+		default:
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}}
+		}
 	case <-ctx.Done():
-		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "context canceled", retryAfterS: 1}}
-	case <-d.stopCh:
-		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
+		select {
+		case res := <-req.resp:
+			return res
+		default:
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
+		}
 	}
 }
 
@@ -323,7 +384,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 	ws.lastGCBootMs = nowBootMs
 
 	var committedSnap *readSnapshot
-	err = d.opts.Store.Write(ctx, func(tx store.Tx) error {
+	err = d.storeWrite(ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 
 		reset := false
@@ -368,7 +429,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 			return err
 		}
 
-		if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindDaemonStarted, nil, nil, contractv1.DaemonPayload{
+		if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindDaemonStarted, nil, nil, contractv1.DaemonPayload{
 			BootID:          contractv1.BootID(facts.bootID),
 			Mode:            d.cfg.Mode,
 			ContractVersion: contractVer(),
@@ -399,7 +460,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 					return err
 				}
 				er := contractv1.SessionEndReasonHostReboot
-				if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindSessionExpired, nil, &s.ID, contractv1.SessionPayload{
+				if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindSessionExpired, nil, &s.ID, contractv1.SessionPayload{
 					Tenant:    enum.Tenant(s.Tenant),
 					Holder:    contractv1.Label(s.Holder),
 					TTLS:      int(s.TtlS),
@@ -444,7 +505,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 				}
 				waited := int(sumWaitMap(waits))
 				wm := buildWaitMsByReason(waits)
-				if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseCancelled, &l.ID, &l.SessionID, contractv1.TransitionPayload{
+				if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindLeaseCancelled, &l.ID, &l.SessionID, contractv1.TransitionPayload{
 					Seq:            contractv1.LeaseSeq(l.Seq),
 					FromState:      string(contractv1.LeaseStateQueued),
 					ToState:        contractv1.LeaseStateCancelled,
@@ -489,7 +550,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 					Measured: false,
 					WallMs:   int(wallMs),
 				}
-				if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseExpired, &l.ID, &l.SessionID, contractv1.TransitionPayload{
+				if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindLeaseExpired, &l.ID, &l.SessionID, contractv1.TransitionPayload{
 					Seq:            contractv1.LeaseSeq(l.Seq),
 					FromState:      l.State,
 					ToState:        contractv1.LeaseStateExpired,
@@ -572,13 +633,13 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 
 			// Run first pass after phase A if any queued leases exist (respecting restored gpuLockDelayUntilBoot, R4-1).
 			if len(queued) > 0 {
-				if err := d.runPassTx(ctx, tx, idSrc, epoch, &ws, mem, nowBootMs, nowWall); err != nil {
+				if err := d.runPassTx(ctx, tx, idSrc, &ws, mem, nowBootMs, nowWall); err != nil {
 					return err
 				}
 			}
 		}
 
-		if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindReclaimDone, nil, nil, contractv1.ReclaimPayload{
+		if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindReclaimDone, nil, nil, contractv1.ReclaimPayload{
 			SessionsRenewed: sessionsRenewed,
 			SessionsEnded:   sessionsEnded,
 			SlicesKept:      0,
@@ -592,6 +653,10 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 		if err := d.refreshAlertsTx(ctx, tx, &ws, nowBootMs); err != nil {
 			return err
 		}
+		// R5-2: rebuild incremental metrics counters once in phase A from the current epoch's events.
+		if err := rebuildMetricsSinceStartTx(ctx, tx, &ws); err != nil {
+			return err
+		}
 		// Abort before commit if Stop canceled startup concurrently (R4-4).
 		if err := ctx.Err(); err != nil {
 			return err
@@ -600,7 +665,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 		return err
 	})
 	if err != nil {
-		d.setDBWritable(false)
+		d.recordWriteErr(ctx, err)
 		return err
 	}
 
@@ -612,10 +677,33 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts) error {
 }
 
 func (d *Daemon) writerLoop() {
+	defer close(d.writerDone)
+
 	var timer clock.Timer
 	var timerCh <-chan struct{}
 	var retryBackoffMs int64
 	var retryAtBootMs int64
+
+	setRetry := func(backoffMs, atMs int64) {
+		retryBackoffMs = backoffMs
+		retryAtBootMs = atMs
+		d.retryAtBootMs.Store(atMs)
+	}
+
+	drainOnStop := func() {
+		for {
+			select {
+			case req := <-d.cmdCh:
+				req.resp <- writerResp{apiErr: &apiError{
+					status:  http.StatusInternalServerError,
+					code:    contractv1.ErrorCodeInternal,
+					message: "daemon stopping",
+				}}
+			default:
+				return
+			}
+		}
+	}
 
 	rearm := func() {
 		if timer != nil {
@@ -652,6 +740,7 @@ func (d *Daemon) writerLoop() {
 	for {
 		select {
 		case <-d.stopCh:
+			drainOnStop()
 			return
 		case <-timerCh:
 			timer = nil
@@ -665,29 +754,43 @@ func (d *Daemon) writerLoop() {
 			}
 			if err := d.runDueWorkIfNeeded(d.lifeCtx, mem); err != nil {
 				if d.hasPanicFailure() || d.lifeCtx.Err() != nil {
-					retryBackoffMs = 0
-					retryAtBootMs = 0
+					setRetry(0, 0)
 				} else {
-					if retryBackoffMs == 0 {
-						retryBackoffMs = timerRetryInitialBackoffMs
-					} else {
-						retryBackoffMs = min(retryBackoffMs*2, timerRetryMaxBackoffMs)
+					nextBackoff := int64(timerRetryInitialBackoffMs)
+					if retryBackoffMs > 0 {
+						nextBackoff = min(retryBackoffMs*2, timerRetryMaxBackoffMs)
 					}
-					retryAtBootMs = d.opts.Clock.Boot().Milliseconds() + retryBackoffMs
+					setRetry(nextBackoff, d.opts.Clock.Boot().Milliseconds()+nextBackoff)
 				}
 			} else {
-				retryBackoffMs = 0
-				retryAtBootMs = 0
+				setRetry(0, 0)
 			}
 			rearm()
 		case req := <-d.cmdCh:
 			if req.mem.totalMiB > 0 {
 				d.ws.lastValidMem = req.mem
 			}
+			if req.kind == cmdSyncDueWork {
+				if retryAtBootMs > 0 && d.opts.Clock.Boot().Milliseconds() < retryAtBootMs {
+					req.resp <- writerResp{status: http.StatusOK}
+					continue
+				}
+			}
 			res := d.handleWriterCmd(req)
-			if res.apiErr == nil || res.apiErr.code != contractv1.ErrorCodeInternal {
-				retryBackoffMs = 0
-				retryAtBootMs = 0
+			if req.kind == cmdSyncDueWork && res.apiErr != nil && res.apiErr.code == contractv1.ErrorCodeInternal {
+				if req.ctx != nil && req.ctx.Err() != nil {
+					// Request context cancellation is not a store failure; do not alter backoff.
+				} else if d.hasPanicFailure() || d.lifeCtx.Err() != nil {
+					setRetry(0, 0)
+				} else {
+					nextBackoff := int64(timerRetryInitialBackoffMs)
+					if retryBackoffMs > 0 {
+						nextBackoff = min(retryBackoffMs*2, timerRetryMaxBackoffMs)
+					}
+					setRetry(nextBackoff, d.opts.Clock.Boot().Milliseconds()+nextBackoff)
+				}
+			} else if res.apiErr == nil || res.apiErr.code != contractv1.ErrorCodeInternal {
+				setRetry(0, 0)
 			}
 			req.resp <- res
 			rearm()
@@ -781,14 +884,14 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot) error 
 	epoch := next.epoch
 	var committedSnap *readSnapshot
 
-	err = d.opts.Store.Write(ctx, func(tx store.Tx) error {
+	err = d.storeWrite(ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 
 		// 1. Clock divergence check (ADR-0001 §2 Clock, S-10).
 		expectedWall := next.clockAnchorWallMs + (nowBootMs - next.clockAnchorBootMs)
 		div := nowWallMs - expectedWall
 		if div > clockDivergenceThresholdMs || div < -clockDivergenceThresholdMs {
-			if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindClockRebased, nil, nil, contractv1.ClockPayload{
+			if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindClockRebased, nil, nil, contractv1.ClockPayload{
 				WallMinusMonoMs: int(div),
 			}); err != nil {
 				return err
@@ -839,7 +942,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot) error 
 				return err
 			}
 			er := contractv1.SessionEndReasonTTLElapsed
-			if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindSessionExpired, nil, &es.id, contractv1.SessionPayload{
+			if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSessionExpired, nil, &es.id, contractv1.SessionPayload{
 				Tenant:    enum.Tenant(sessRow.Tenant),
 				Holder:    contractv1.Label(sessRow.Holder),
 				TTLS:      int(sessRow.TtlS),
@@ -858,12 +961,12 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot) error 
 			for _, l := range sessLeases {
 				switch contractv1.LeaseState(l.State) {
 				case contractv1.LeaseStateQueued:
-					if err := d.endQueuedLeaseTx(ctx, tx, idSrc, epoch, &next, l, contractv1.LeaseStateCancelled, enum.EndReasonSessionExpired, nil, nowBootMs, nowWallMs); err != nil {
+					if err := d.endQueuedLeaseTx(ctx, tx, idSrc, &next, l, contractv1.LeaseStateCancelled, enum.EndReasonSessionExpired, nil, nowBootMs, nowWallMs); err != nil {
 						return err
 					}
 					needPass = true
 				case contractv1.LeaseStateGranted:
-					if err := d.endGrantedLeaseTx(ctx, tx, idSrc, epoch, &next, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, nowBootMs, nowWallMs); err != nil {
+					if err := d.endGrantedLeaseTx(ctx, tx, idSrc, &next, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, nowBootMs, nowWallMs); err != nil {
 						return err
 					}
 					if l.Gpu == string(contractv1.GPUExclusive) && d.cfg.Mode == contractv1.ModeSlots && d.cfg.GPULockDelayS > 0 {
@@ -904,13 +1007,13 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot) error 
 			needPass = true
 		}
 		if needPass {
-			if err := d.runPassTx(ctx, tx, idSrc, epoch, &next, mem, nowBootMs, nowWall); err != nil {
+			if err := d.runPassTx(ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 				return err
 			}
 		}
 
 		// 5. Alerts: lease_wait_long and hold_overdue.
-		if err := d.checkAlertsTx(ctx, tx, idSrc, epoch, &next, nowBootMs, nowWallMs); err != nil {
+		if err := d.checkAlertsTx(ctx, tx, idSrc, &next, nowBootMs, nowWallMs); err != nil {
 			return err
 		}
 
@@ -929,7 +1032,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot) error 
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(ctx, err)
 		return err
 	}
 
@@ -1026,7 +1129,7 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 	var view contractv1.SessionView
 	var committedSnap *readSnapshot
 
-	err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 		if err := q.InsertSession(req.ctx, store.InsertSessionParams{
 			ID:                sid,
@@ -1044,7 +1147,7 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 		}); err != nil {
 			return err
 		}
-		if err := insertEventTx(req.ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindSessionOpened, nil, &sid, contractv1.SessionPayload{
+		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSessionOpened, nil, &sid, contractv1.SessionPayload{
 			Tenant:   in.Tenant,
 			Holder:   in.Holder,
 			TTLS:     in.TTLS,
@@ -1062,7 +1165,7 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to open session"}}
 	}
 
@@ -1091,7 +1194,7 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 	var resp contractv1.HeartbeatResponse
 	var committedSnap *readSnapshot
 
-	err := d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+	err := d.storeWrite(req.ctx, func(tx store.Tx) error {
 		if _, err := tx.ExecContext(req.ctx, `
 			UPDATE sessions SET last_heartbeat_at_ms = ?, expires_at_ms = ?
 			WHERE id = ? AND state = 'active'`, nowWallMs, expWallMs, sessRow.ID); err != nil {
@@ -1122,7 +1225,7 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to heartbeat"}}
 	}
 
@@ -1157,18 +1260,17 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	next := d.ws.clone()
-	epoch := next.epoch
 	var view contractv1.SessionView
 	var committedSnap *readSnapshot
 
-	err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		if _, err := tx.ExecContext(req.ctx, `
 			UPDATE sessions SET state = 'closed', end_reason = 'client_close', ended_at_ms = ?
 			WHERE id = ? AND state = 'active'`, nowWallMs, sessRow.ID); err != nil {
 			return err
 		}
 		er := contractv1.SessionEndReasonClientClose
-		if err := insertEventTx(req.ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindSessionClosed, nil, &sessRow.ID, contractv1.SessionPayload{
+		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSessionClosed, nil, &sessRow.ID, contractv1.SessionPayload{
 			Tenant:    enum.Tenant(sessRow.Tenant),
 			Holder:    contractv1.Label(sessRow.Holder),
 			TTLS:      int(sessRow.TtlS),
@@ -1188,12 +1290,12 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 		for _, l := range sessLeases {
 			switch contractv1.LeaseState(l.State) {
 			case contractv1.LeaseStateQueued:
-				if err := d.endQueuedLeaseTx(req.ctx, tx, idSrc, epoch, &next, l, contractv1.LeaseStateCancelled, enum.EndReasonSessionClosed, &oc, nowBootMs, nowWallMs); err != nil {
+				if err := d.endQueuedLeaseTx(req.ctx, tx, idSrc, &next, l, contractv1.LeaseStateCancelled, enum.EndReasonSessionClosed, &oc, nowBootMs, nowWallMs); err != nil {
 					return err
 				}
 				freed = true
 			case contractv1.LeaseStateGranted:
-				if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, epoch, &next, l, contractv1.LeaseStateReleased, enum.EndReasonSessionClosed, &oc, nowBootMs, nowWallMs); err != nil {
+				if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, &next, l, contractv1.LeaseStateReleased, enum.EndReasonSessionClosed, &oc, nowBootMs, nowWallMs); err != nil {
 					return err
 				}
 				freed = true
@@ -1201,7 +1303,7 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 			}
 		}
 		if freed {
-			if err := d.runPassTx(req.ctx, tx, idSrc, epoch, &next, req.mem, nowBootMs, nowWall); err != nil {
+			if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
 				return err
 			}
 		}
@@ -1217,7 +1319,7 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to close session"}}
 	}
 
@@ -1304,12 +1406,11 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 	}
 	leaseID := idSrc.Next(nowWallMs)
 	next := d.ws.clone()
-	epoch := next.epoch
 	var createdView contractv1.LeaseView
 	var rejectedReason *enum.EndReason
 	var committedSnap *readSnapshot
 
-	err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 		snap, _, _, _, _, err := d.buildPolicySnapshotTx(req.ctx, tx, req.mem, next.hasGPU, next.leaseGrantedBoot, next.leasePublished, &next.gpuLockDelayUntilBoot)
 		if err != nil {
@@ -1362,7 +1463,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 			}
 			zero := 0
 			wm := contractv1.WaitMsByReason{}
-			if err := insertEventTx(req.ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseRejected, &leaseID, &sessRow.ID, contractv1.TransitionPayload{
+			if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindLeaseRejected, &leaseID, &sessRow.ID, contractv1.TransitionPayload{
 				Seq:            contractv1.LeaseSeq(seq),
 				FromState:      nil,
 				ToState:        contractv1.LeaseStateRejected,
@@ -1400,7 +1501,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 		if err != nil {
 			return err
 		}
-		if err := insertEventTx(req.ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseQueued, &leaseID, &sessRow.ID, contractv1.TransitionPayload{
+		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindLeaseQueued, &leaseID, &sessRow.ID, contractv1.TransitionPayload{
 			Seq:       contractv1.LeaseSeq(seq),
 			FromState: nil,
 			ToState:   contractv1.LeaseStateQueued,
@@ -1411,7 +1512,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 			return err
 		}
 
-		if err := d.runPassTx(req.ctx, tx, idSrc, epoch, &next, req.mem, nowBootMs, nowWall); err != nil {
+		if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
 		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
@@ -1433,7 +1534,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to submit lease"}}
 	}
 
@@ -1580,16 +1681,15 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	next := d.ws.clone()
-	epoch := next.epoch
 	var receipt contractv1.ReleaseReceipt
 	var committedSnap *readSnapshot
 
-	err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 		oc := req.releaseReq.Outcome
 		switch contractv1.LeaseState(leaseRow.State) {
 		case contractv1.LeaseStateQueued:
-			if err := d.endQueuedLeaseTx(req.ctx, tx, idSrc, epoch, &next, leaseRow, contractv1.LeaseStateCancelled, enum.EndReasonClientCancel, &oc, nowBootMs, nowWallMs); err != nil {
+			if err := d.endQueuedLeaseTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateCancelled, enum.EndReasonClientCancel, &oc, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
 			waits, err := loadLeaseWaits(req.ctx, tx, leaseRow.ID)
@@ -1608,7 +1708,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 				Usage:          nil,
 			}
 		case contractv1.LeaseStateGranted:
-			if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, epoch, &next, leaseRow, contractv1.LeaseStateReleased, enum.EndReasonClientRelease, &oc, nowBootMs, nowWallMs); err != nil {
+			if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateReleased, enum.EndReasonClientRelease, &oc, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
 			waits, err := loadLeaseWaits(req.ctx, tx, leaseRow.ID)
@@ -1634,7 +1734,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 			return errors.New("unexpected lease state")
 		}
 
-		if err := d.runPassTx(req.ctx, tx, idSrc, epoch, &next, req.mem, nowBootMs, nowWall); err != nil {
+		if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
 		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
@@ -1644,7 +1744,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to release lease"}}
 	}
 
@@ -1700,13 +1800,12 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 		return writerResp{status: http.StatusOK, body: *alreadyConfirmedView}
 	}
 
-	epoch := d.ws.epoch
 	st := contractv1.LeaseState(leaseRow.State)
 
 	if st == contractv1.LeaseStateGranted {
 		var view contractv1.LeaseView
 		var committedSnap *readSnapshot
-		err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+		err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET confirmed_at_ms = ?, rev = rev + 1
 				WHERE id = ? AND state = 'granted' AND confirmed_at_ms IS NULL`, nowWallMs, leaseRow.ID); err != nil {
@@ -1727,7 +1826,7 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 			return err
 		})
 		if err != nil {
-			d.recordWriteErr(err)
+			d.recordWriteErr(req.ctx, err)
 			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to confirm lease"}}
 		}
 		d.snap.Store(committedSnap)
@@ -1742,22 +1841,24 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 	}
 
 	// Denied: emit lease_confirm_denied event (ADR-0001 §7.2, README rule 5).
+	next := d.ws.clone()
 	var committedSnap *readSnapshot
-	err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
-		if err := insertEventTx(req.ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseConfirmDenied, &leaseRow.ID, &leaseRow.SessionID, contractv1.ConfirmDeniedPayload{
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindLeaseConfirmDenied, &leaseRow.ID, &leaseRow.SessionID, contractv1.ConfirmDeniedPayload{
 			Cause:      contractv1.ConfirmDeniedPayloadCauseNotGranted,
 			LeaseState: st,
 			PeerPid:    req.peerPID,
 		}); err != nil {
 			return err
 		}
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &d.ws)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to record confirm denial"}}
 	}
+	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
@@ -1785,11 +1886,10 @@ func (d *Daemon) handleSetSwitch(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	next := d.ws.clone()
-	epoch := next.epoch
 	var rec contractv1.SwitchRecord
 	var committedSnap *readSnapshot
 
-	err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 		var noteNull sql.NullString
 		var noteAny any
@@ -1819,10 +1919,10 @@ func (d *Daemon) handleSetSwitch(req writerReq) writerResp {
 			Note:       noteAny,
 			At:         tsFromMs(nowWallMs),
 		}
-		if err := insertEventTx(req.ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindSwitchChanged, nil, nil, rec); err != nil {
+		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSwitchChanged, nil, nil, rec); err != nil {
 			return err
 		}
-		if err := d.runPassTx(req.ctx, tx, idSrc, epoch, &next, req.mem, nowBootMs, nowWall); err != nil {
+		if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
 		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
@@ -1832,7 +1932,7 @@ func (d *Daemon) handleSetSwitch(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to set switch"}}
 	}
 
@@ -1890,24 +1990,23 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	next := d.ws.clone()
-	epoch := next.epoch
 	var view contractv1.LeaseView
 	var committedSnap *readSnapshot
 
-	err = d.opts.Store.Write(req.ctx, func(tx store.Tx) error {
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		switch contractv1.LeaseState(leaseRow.State) {
 		case contractv1.LeaseStateQueued:
-			if err := d.endQueuedLeaseTx(req.ctx, tx, idSrc, epoch, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, nowBootMs, nowWallMs); err != nil {
+			if err := d.endQueuedLeaseTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
 		case contractv1.LeaseStateDraining:
-			if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, epoch, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, nowBootMs, nowWallMs); err != nil {
+			if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
 		default:
 			return errors.New("unexpected lease state")
 		}
-		if err := d.runPassTx(req.ctx, tx, idSrc, epoch, &next, req.mem, nowBootMs, nowWall); err != nil {
+		if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
 		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
@@ -1928,7 +2027,7 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(err)
+		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to revoke lease"}}
 	}
 
@@ -1943,7 +2042,6 @@ func (d *Daemon) endQueuedLeaseTx(
 	ctx context.Context,
 	tx store.Tx,
 	idSrc *uuidv7Source,
-	epoch int64,
 	ws *writerState,
 	l store.Lease,
 	toState contractv1.LeaseState,
@@ -1997,7 +2095,7 @@ func (d *Daemon) endQueuedLeaseTx(
 	if toState == contractv1.LeaseStateRevoked {
 		kind = contractv1.KindLeaseRevoked
 	}
-	return insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, kind, &l.ID, &l.SessionID, contractv1.TransitionPayload{
+	return insertEventTx(ctx, tx, idSrc, ws, nowWallMs, kind, &l.ID, &l.SessionID, contractv1.TransitionPayload{
 		Seq:            contractv1.LeaseSeq(l.Seq),
 		FromState:      string(contractv1.LeaseStateQueued),
 		ToState:        toState,
@@ -2014,7 +2112,6 @@ func (d *Daemon) endGrantedLeaseTx(
 	ctx context.Context,
 	tx store.Tx,
 	idSrc *uuidv7Source,
-	epoch int64,
 	ws *writerState,
 	l store.Lease,
 	toState contractv1.LeaseState,
@@ -2070,7 +2167,7 @@ func (d *Daemon) endGrantedLeaseTx(
 		kind = contractv1.KindLeaseRevoked
 	default:
 	}
-	return insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, kind, &l.ID, &l.SessionID, contractv1.TransitionPayload{
+	return insertEventTx(ctx, tx, idSrc, ws, nowWallMs, kind, &l.ID, &l.SessionID, contractv1.TransitionPayload{
 		Seq:            contractv1.LeaseSeq(l.Seq),
 		FromState:      l.State,
 		ToState:        toState,
@@ -2106,7 +2203,6 @@ func (d *Daemon) runPassTx(
 	ctx context.Context,
 	tx store.Tx,
 	idSrc *uuidv7Source,
-	epoch int64,
 	ws *writerState,
 	mem memSnapshot,
 	nowBootMs int64,
@@ -2175,7 +2271,7 @@ func (d *Daemon) runPassTx(
 
 		// Emit lease_wait_changed when no prior wait event exists or the digest changed (README rule 12).
 		if len(pq.Published) == 0 || !sameReasonDigest(exit.Wait, pq.Published) {
-			if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
+			if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
 				return err
 			}
 		}
@@ -2183,7 +2279,7 @@ func (d *Daemon) runPassTx(
 
 		waited := int(sumWaitMap(waits))
 		wm := buildWaitMsByReason(waits)
-		if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseTimedOut, &l.ID, &l.SessionID, contractv1.TransitionPayload{
+		if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseTimedOut, &l.ID, &l.SessionID, contractv1.TransitionPayload{
 			Seq:            contractv1.LeaseSeq(l.Seq),
 			FromState:      string(contractv1.LeaseStateQueued),
 			ToState:        contractv1.LeaseStateTimedOut,
@@ -2232,7 +2328,7 @@ func (d *Daemon) runPassTx(
 
 		waited := int(sumWaitMap(waits))
 		wm := buildWaitMsByReason(waits)
-		if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseGranted, &l.ID, &l.SessionID, contractv1.TransitionPayload{
+		if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseGranted, &l.ID, &l.SessionID, contractv1.TransitionPayload{
 			Seq:            contractv1.LeaseSeq(l.Seq),
 			FromState:      string(contractv1.LeaseStateQueued),
 			ToState:        contractv1.LeaseStateGranted,
@@ -2292,7 +2388,7 @@ func (d *Daemon) runPassTx(
 		if err != nil {
 			return err
 		}
-		if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
+		if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
 			return err
 		}
 	}
@@ -2301,7 +2397,7 @@ func (d *Daemon) runPassTx(
 	return nil
 }
 
-func (d *Daemon) checkAlertsTx(ctx context.Context, tx store.Tx, idSrc *uuidv7Source, epoch int64, ws *writerState, nowBootMs, nowWallMs int64) error {
+func (d *Daemon) checkAlertsTx(ctx context.Context, tx store.Tx, idSrc *uuidv7Source, ws *writerState, nowBootMs, nowWallMs int64) error {
 	activeLeases, err := store.NewQueries(tx).ListActiveLeases(ctx)
 	if err != nil {
 		return err
@@ -2333,7 +2429,7 @@ func (d *Daemon) checkAlertsTx(ctx context.Context, tx store.Tx, idSrc *uuidv7So
 					return err
 				}
 				overdueS := max(0, int((eligible-waitAlertMs)/1000))
-				if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindLeaseWaitLong, &l.ID, &l.SessionID, contractv1.OverduePayload{
+				if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitLong, &l.ID, &l.SessionID, contractv1.OverduePayload{
 					Since:    tsFromMs(l.EnqueuedAtMs),
 					OverdueS: overdueS,
 				}); err != nil {
@@ -2356,7 +2452,7 @@ func (d *Daemon) checkAlertsTx(ctx context.Context, tx store.Tx, idSrc *uuidv7So
 					return err
 				}
 				overdueS := max(0, int((heldMs-ga.maxHoldMs)/1000))
-				if err := insertEventTx(ctx, tx, idSrc, epoch, nowWallMs, contractv1.KindHoldOverdue, &l.ID, &l.SessionID, contractv1.OverduePayload{
+				if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindHoldOverdue, &l.ID, &l.SessionID, contractv1.OverduePayload{
 					Since:    tsFromMs(l.GrantedAtMs.Int64),
 					OverdueS: overdueS,
 				}); err != nil {
@@ -2442,10 +2538,14 @@ func runRetentionGCTx(ctx context.Context, tx store.Tx, cutoffMs int64) error {
 	return nil
 }
 
-func (d *Daemon) recordWriteErr(err error) {
+func (d *Daemon) recordWriteErr(ctx context.Context, err error) {
 	var pp errPolicyPanic
 	if errors.As(err, &pp) {
 		d.setPanicFailure(pp.reason)
+		return
+	}
+	// A cancelled request context is not a database failure and must not mark DB unwritable or alter health.
+	if ctx != nil && ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sql.ErrTxDone)) {
 		return
 	}
 	d.setDBWritable(false)
@@ -2559,7 +2659,7 @@ func insertEventTx(
 	ctx context.Context,
 	tx store.Tx,
 	idSrc *uuidv7Source,
-	epoch int64,
+	ws *writerState,
 	atMs int64,
 	kind contractv1.Kind,
 	leaseID *string,
@@ -2577,10 +2677,10 @@ func insertEventTx(
 	if sessionID != nil {
 		sid = sql.NullString{String: *sessionID, Valid: true}
 	}
-	_, err = store.NewQueries(tx).InsertEvent(ctx, store.InsertEventParams{
+	seq, err := store.NewQueries(tx).InsertEvent(ctx, store.InsertEventParams{
 		ID:            idSrc.Next(atMs),
 		AtMs:          atMs,
-		Epoch:         epoch,
+		Epoch:         ws.epoch,
 		Kind:          string(kind),
 		Severity:      string(eventSeverity(kind)),
 		LeaseID:       lid,
@@ -2588,7 +2688,11 @@ func insertEventTx(
 		ContractMinor: contractMinor,
 		PayloadJson:   string(raw),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	ws.recordEvent(seq, kind, payload)
+	return nil
 }
 
 func listActiveSessionsTx(ctx context.Context, tx store.Tx) ([]store.Session, error) {

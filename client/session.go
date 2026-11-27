@@ -180,7 +180,7 @@ func (l *Lease) longPoll(ctx context.Context, sinceRev int) (contractv1.LeaseVie
 		}
 	}
 	path := fmt.Sprintf("/v1/leases/%s?wait_s=%d&since_rev=%d", l.id.String(), waitS, sinceRev)
-	v, err := l.c.doJSON(ctx, http.MethodGet, path, l.secret, nil, "lease.schema.json", true)
+	v, err := l.c.doJSONWithWait(ctx, http.MethodGet, path, l.secret, nil, "lease.schema.json", true, waitS)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}

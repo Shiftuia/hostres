@@ -461,69 +461,87 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 // schedules Session.Run heartbeats at ttl_s/3 (so short-TTL and long-TTL sessions
 // both heartbeat at their own cadence), and rejects a heartbeat reply missing ttl_s.
 func TestR4_9_ResumeUsesWireTTLFromHeartbeat(t *testing.T) {
-	t.Run("resumed 10s session heartbeats at 10s/3 cadence and never expires", func(t *testing.T) {
-		clk := newFakeClock()
-		var mu sync.Mutex
-		lastHB := clk.Boot()
-		hbCount := 0
-		expired := false
+	t.Run("resumed 10s and 300s sessions heartbeat deterministically at ttl_s/3 on fake clock", func(t *testing.T) {
+		for _, ttl := range []int{10, 300} {
+			t.Run(fmt.Sprintf("ttl_s=%d", ttl), func(t *testing.T) {
+				clk := newFakeClock()
+				var mu sync.Mutex
+				lastHB := clk.Boot()
+				var beatTimes []time.Duration
+				expired := false
+				hbArrived := make(chan struct{}, 32)
+				ttlDur := time.Duration(ttl) * time.Second
 
-		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			now := clk.Boot()
-			if now-lastHB > 10*time.Second {
-				expired = true
-			}
-			isExp := expired
-			if !isExp {
-				lastHB = now
-				hbCount++
-			}
-			mu.Unlock()
+				ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					now := clk.Boot()
+					if now-lastHB > ttlDur {
+						expired = true
+					}
+					isExp := expired
+					if !isExp {
+						lastHB = now
+						beatTimes = append(beatTimes, now)
+					}
+					mu.Unlock()
 
-			w.Header().Set("Content-Type", "application/json")
-			if isExp {
-				w.WriteHeader(http.StatusGone)
-				_, _ = w.Write([]byte(`{"code":"session_ended","message":"expired","session_end_reason":"ttl_elapsed"}`))
-				return
-			}
-			_, _ = w.Write(heartbeatJSON(10, ""))
-		}))
+					w.Header().Set("Content-Type", "application/json")
+					if isExp {
+						w.WriteHeader(http.StatusGone)
+						_, _ = w.Write([]byte(`{"code":"session_ended","message":"expired","session_end_reason":"ttl_elapsed"}`))
+						return
+					}
+					_, _ = w.Write(heartbeatJSON(ttl, ""))
+					hbArrived <- struct{}{}
+				}))
 
-		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := c.ResumeSession(context.Background(), uuid.MustParse(testSessionID), testSecret)
-		if err != nil {
-			t.Fatalf("ResumeSession: %v", err)
-		}
-		if s.TTL() != 10 {
-			t.Fatalf("ResumeSession got TTL()=%d, want 10", s.TTL())
-		}
+				c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, err := c.ResumeSession(context.Background(), uuid.MustParse(testSessionID), testSecret)
+				if err != nil {
+					t.Fatalf("ResumeSession: %v", err)
+				}
+				if s.TTL() != ttl {
+					t.Fatalf("ResumeSession got TTL()=%d, want %d", s.TTL(), ttl)
+				}
+				<-hbArrived // consume initial ResumeSession heartbeat
 
-		ctx, cancel := context.WithCancel(context.Background())
-		runDone := make(chan error, 1)
-		go func() { runDone <- s.Run(ctx) }()
+				ctx, cancel := context.WithCancel(context.Background())
+				runDone := make(chan error, 1)
+				go func() { runDone <- s.Run(ctx) }()
 
-		// Step 25 s forward in 1 s increments; a 10 s session must stay alive the entire time.
-		for range 25 {
-			clk.WaitTimers(1)
-			clk.Advance(time.Second)
-			time.Sleep(2 * time.Millisecond)
-		}
-		cancel()
-		if err := <-runDone; !errors.Is(err, context.Canceled) {
-			t.Fatalf("Session.Run ended unexpectedly: %v", err)
-		}
+				wantInterval := time.Duration(max(1, ttl/3)) * time.Second
+				const wantRunBeats = 6
+				for i := range wantRunBeats {
+					clk.WaitTimers(1)
+					clk.Advance(wantInterval)
+					select {
+					case <-hbArrived:
+					case <-time.After(5 * time.Second):
+						t.Fatalf("heartbeat %d did not arrive after advancing %v", i+1, wantInterval)
+					}
+				}
+				cancel()
+				if err := <-runDone; !errors.Is(err, context.Canceled) {
+					t.Fatalf("Session.Run ended unexpectedly: %v", err)
+				}
 
-		mu.Lock()
-		defer mu.Unlock()
-		if expired {
-			t.Fatal("10 s resumed session expired because heartbeat interval was too slow")
-		}
-		if hbCount < 8 { // 1 resume + >= 7 Run heartbeats at 3 s cadence over 25 s
-			t.Fatalf("expected >= 8 heartbeats over 25 s, got %d", hbCount)
+				mu.Lock()
+				defer mu.Unlock()
+				if expired {
+					t.Fatalf("%d s resumed session expired", ttl)
+				}
+				if len(beatTimes) != wantRunBeats+1 {
+					t.Fatalf("got %d heartbeats, want %d", len(beatTimes), wantRunBeats+1)
+				}
+				for i := 1; i < len(beatTimes); i++ {
+					if gap := beatTimes[i] - beatTimes[i-1]; gap != wantInterval {
+						t.Fatalf("heartbeat %d gap = %v, want exact %v", i, gap, wantInterval)
+					}
+				}
+			})
 		}
 	})
 
@@ -1093,5 +1111,245 @@ func TestR4_17_NoOptionsHTTPAlwaysDialsUnix(t *testing.T) {
 	}
 	if _, err := c.Health(context.Background()); err != nil {
 		t.Fatalf("Health over unix socket failed with HTTP_PROXY set: %v", err)
+	}
+}
+
+func grantedLeaseJSON() []byte {
+	return []byte(`{
+		"lease_id": "` + testLeaseID + `",
+		"seq": 7,
+		"host_id": "testhost",
+		"session_id": "` + testSessionID + `",
+		"tenant": "adhoc",
+		"session_holder": "test",
+		"class": "work",
+		"state": "granted",
+		"rev": 2,
+		"request": {"request_id": "req-1", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none"},
+		"enqueued_at": "2026-11-27T09:00:00.000Z",
+		"granted_at": "2026-11-27T09:01:01.000Z",
+		"waited_ms": 61000,
+		"wait_ms_by_reason": {"cpu_capacity": 61000},
+		"grant": {
+			"mode": "slots",
+			"slice": null,
+			"cpu_weight": null,
+			"mem_high_mib": null,
+			"mem_max_mib": null,
+			"threads": 1,
+			"env": {
+				"HOSTRES_LEASE": "` + testLeaseID + `",
+				"HOSTRES_CPU": "1",
+				"HOSTRES_MEM_MIB": "0",
+				"HOSTRES_GPU": "none",
+				"HOSTRES_ENDPOINT": "unix:///run/hostres/hostres.sock",
+				"OMP_NUM_THREADS": "1",
+				"OPENBLAS_NUM_THREADS": "1",
+				"MKL_NUM_THREADS": "1",
+				"NUMEXPR_MAX_THREADS": "1"
+			}
+		}
+	}`)
+}
+
+// TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline verifies review 0009 R5-1:
+// one 503 daemon_recovering followed by a healthy 60 s long-poll in Lease.Wait succeeds
+// and is not cancelled at the 30 s recovery deadline; continuous 503s still exhaust at 30 s.
+func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
+	t.Run("one 503 then 60s healthy long-poll succeeds", func(t *testing.T) {
+		var pollHits atomic.Int32
+		secondEntered := make(chan struct{})
+		releaseGrant := make(chan struct{})
+
+		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/sessions":
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(sessionViewJSON("active"))
+			case "/v1/leases":
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(queuedLeaseJSON("cpu_capacity", ""))
+			case "/v1/leases/" + testLeaseID:
+				n := pollHits.Add(1)
+				if n == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"code":"daemon_recovering","message":"phase A","retry_after_s":1}`))
+					return
+				}
+				close(secondEntered)
+				select {
+				case <-releaseGrant:
+					_, _ = w.Write(grantedLeaseJSON())
+				case <-r.Context().Done():
+				}
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+
+		clk := newFakeClock()
+		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
+			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.Submit(context.Background(), contractv1.LeaseRequest{
+			RequestID: "req-1", Class: contractv1.ClassWork, CPUTokens: 1, GPU: contractv1.GPUNone,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		waitErr := make(chan error, 1)
+		go func() { waitErr <- l.Wait(context.Background()) }()
+
+		// Wait for the 1 s retry_after_s backoff timer after the 503, then advance 1 s.
+		clk.WaitTimers(1)
+		clk.Advance(time.Second)
+
+		select {
+		case <-secondEntered:
+		case err := <-waitErr:
+			t.Fatalf("Wait exited before second attempt: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("second long-poll attempt never started")
+		}
+
+		// Advance 60 s (well past the 30 s recovery budget): the healthy long-poll MUST stay alive.
+		clk.Advance(35 * time.Second)
+		select {
+		case err := <-waitErr:
+			t.Fatalf("healthy long-poll aborted at t+36s by recovery deadline: %v", err)
+		default:
+		}
+		clk.Advance(25 * time.Second)
+		select {
+		case err := <-waitErr:
+			t.Fatalf("healthy long-poll aborted at t+61s before 60s wait_s elapsed: %v", err)
+		default:
+		}
+
+		// Daemon grants the lease after 60 s: Lease.Wait must succeed.
+		close(releaseGrant)
+		select {
+		case err := <-waitErr:
+			if err != nil {
+				t.Fatalf("Lease.Wait after recovery + 60s long-poll failed: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Lease.Wait did not finish after grant")
+		}
+		if l.View().State != contractv1.LeaseStateGranted {
+			t.Fatalf("lease state = %s, want granted", l.View().State)
+		}
+		if got := pollHits.Load(); got != 2 {
+			t.Fatalf("long-poll hits = %d, want 2 (one 503 + one 60s healthy poll)", got)
+		}
+	})
+
+	t.Run("continuous 503 on long-poll still exhausts at 30s", func(t *testing.T) {
+		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/sessions":
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(sessionViewJSON("active"))
+			case "/v1/leases":
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(queuedLeaseJSON("cpu_capacity", ""))
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"code":"daemon_recovering","message":"still recovering","retry_after_s":5}`))
+			}
+		}))
+
+		clk := newFakeClock()
+		c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
+			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.Submit(context.Background(), contractv1.LeaseRequest{
+			RequestID: "req-1", Class: contractv1.ClassWork, CPUTokens: 1, GPU: contractv1.GPUNone,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stop := make(chan struct{})
+		defer close(stop)
+		go clk.pump(time.Second, stop)
+
+		err = l.Wait(context.Background())
+		if !errors.Is(err, client.ErrUnavailable) {
+			t.Fatalf("Wait under continuous 503 = %v, want ErrUnavailable", err)
+		}
+		var ce *client.Error
+		if !errors.As(err, &ce) || ce.Code != contractv1.ErrorCodeDaemonRecovering {
+			t.Fatalf("Wait error = %v, want *client.Error daemon_recovering", err)
+		}
+	})
+}
+
+// TestR5_UncappedRetryAfterCappedAt30s verifies that server-supplied retry_after_s > 30
+// on unknown 5xx responses is capped at 30 s.
+func TestR5_UncappedRetryAfterCappedAt30s(t *testing.T) {
+	var hits atomic.Int32
+	secondHit := make(chan struct{})
+	ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"future_overloaded","message":"back off","retry_after_s":3600}`))
+			return
+		}
+		close(secondHit)
+		_, _ = w.Write(healthJSON(""))
+	}))
+
+	clk := newFakeClock()
+	c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Health(context.Background())
+		done <- err
+	}()
+
+	clk.WaitTimers(1)
+	// At 29 s, the capped 30 s wait must still be pending.
+	clk.Advance(29 * time.Second)
+	select {
+	case <-secondHit:
+		t.Fatal("retried before 30 s cap")
+	default:
+	}
+
+	// At 30 s (not 3600 s!), the retry must fire and succeed.
+	clk.Advance(time.Second)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Health retry after capped 30s retry_after_s failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry_after_s=3600 was not capped at 30 s")
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("hits = %d, want 2", got)
 	}
 }

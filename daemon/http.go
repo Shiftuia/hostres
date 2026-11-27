@@ -32,9 +32,6 @@ func (d *Daemon) newHTTPServer(isAdmin bool) *http.Server {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d.serveHTTP(w, r, isAdmin)
 		}),
-		BaseContext: func(net.Listener) context.Context {
-			return d.lifeCtx
-		},
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if cred, ok := extractPeerCred(c); ok {
 				return context.WithValue(ctx, peerCredKey, cred)
@@ -232,6 +229,10 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	if snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs) {
 		return mem, nil
 	}
+	// Respect the writer's due-work retry backoff so reads do not hammer a failing store.
+	if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && nowBootMs < retryAt {
+		return mem, nil
+	}
 	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork, mem: mem})
 	if res.apiErr != nil {
 		return memSnapshot{}, res.apiErr
@@ -262,6 +263,15 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 			status:      http.StatusServiceUnavailable,
 			code:        contractv1.ErrorCodeDaemonRecovering,
 			message:     "daemon reclaim phase A in progress",
+			retryAfterS: 1,
+		})
+		return
+	}
+	if d.isStopping() {
+		writeAPIError(w, &apiError{
+			status:      http.StatusServiceUnavailable,
+			code:        contractv1.ErrorCodeDaemonRecovering,
+			message:     "daemon stopping",
 			retryAfterS: 1,
 		})
 		return
@@ -718,9 +728,23 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 			}
 			writeJSON(w, http.StatusOK, finalView)
 			return
-		case <-r.Context().Done():
-			return
 		case <-d.stopCh:
+			writeAPIError(w, &apiError{
+				status:      http.StatusServiceUnavailable,
+				code:        contractv1.ErrorCodeDaemonRecovering,
+				message:     "daemon stopping",
+				retryAfterS: 1,
+			})
+			return
+		case <-r.Context().Done():
+			if d.isStopping() {
+				writeAPIError(w, &apiError{
+					status:      http.StatusServiceUnavailable,
+					code:        contractv1.ErrorCodeDaemonRecovering,
+					message:     "daemon stopping",
+					retryAfterS: 1,
+				})
+			}
 			return
 		}
 	}
@@ -961,8 +985,7 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeAPIError(w, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "streaming unsupported"})
 		return
 	}
@@ -979,7 +1002,9 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
+	if err := rc.Flush(); err != nil {
+		return
+	}
 
 	// R4-13: subscribe before reading, page by seq with fixed pageSize, drain full pages immediately,
 	// apply per-write deadlines, and drop slow subscribers by closing the stream.
@@ -1019,7 +1044,9 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 				if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Seq, raw); err != nil {
 					return
 				}
-				flusher.Flush()
+				if err := rc.Flush(); err != nil {
+					return
+				}
 				cursor = int64(ev.Seq)
 			}
 			if len(evs) < pageSize {

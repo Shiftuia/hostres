@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -940,7 +941,30 @@ func TestR4_13_SSEPagedCatchUpAndSlowSubscriberDrop(t *testing.T) {
 		t.Fatalf("read %d events across pages, want %d", seen, wantCount)
 	}
 
-	// Slow subscriber: flood a stalling unix socket (tiny SO_RCVBUF, never reading) and verify server drops it on write deadline.
+	// Slow subscriber (real Unix socket): seed enough large-payload events (~1.6 MiB) to overflow
+	// Linux's Unix socket send+recv buffers, never read while the write deadline fires, then drain
+	// and assert the server closed the connection with io.EOF (never a read timeout) mid-stream.
+	padNote := strings.Repeat("x", 500)
+	const floodEvents = 2500
+	if err := h.st.Write(context.Background(), func(tx store.Tx) error {
+		idSrc, err := h.d.newEventIDSource()
+		if err != nil {
+			return err
+		}
+		nowMs := h.clk.Wall().UnixMilli()
+		epoch := h.d.currentEpoch()
+		payload := fmt.Sprintf(`{"source":"row","switch_seq":1,"key":"pause_bg","value":0,"actor":"cli","reason_code":"test","note":%q,"at":"2026-11-27T08:00:00.000Z"}`, padNote)
+		return bulkInsertEventsTx(context.Background(), tx, idSrc, epoch, nowMs, contractv1.KindSwitchChanged, nil, nil, payload, floodEvents)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var totalEvents int
+	if err := h.st.Read(context.Background(), func(tx store.Tx) error {
+		return tx.QueryRowContext(context.Background(), "SELECT count(*) FROM events").Scan(&totalEvents)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	rawConn, err := net.Dial("unix", filepath.Join(h.sockDir, "hostres.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -949,28 +973,102 @@ func TestR4_13_SSEPagedCatchUpAndSlowSubscriberDrop(t *testing.T) {
 	if uc, ok := rawConn.(*net.UnixConn); ok {
 		_ = uc.SetReadBuffer(4096)
 	}
-	// Insert a large number of events so catch-up overflows the peer socket buffer.
-	for range 80 {
-		_, _ = h.openSession("adhoc", 60)
-	}
 	if _, err := io.WriteString(rawConn, "GET /v1/events?since=0 HTTP/1.1\r\nHost: hostres\r\nHostres-Contract: 1.0\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
-	// Do NOT read for 250ms (> sseWriteTimeout = 120ms): server must hit the write deadline and close the stream.
-	time.Sleep(300 * time.Millisecond)
-	_ = rawConn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 4096)
-	closedByServer := false
+	// Stall the reader for > sseWriteTimeout (120 ms) while the server fills the socket buffer and hits its write deadline.
+	time.Sleep(350 * time.Millisecond)
+
+	_ = rawConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var drained bytes.Buffer
+	buf := make([]byte, 16*1024)
+	var readErr error
 	for {
-		_, err := rawConn.Read(buf)
+		n, err := rawConn.Read(buf)
+		if n > 0 {
+			drained.Write(buf[:n])
+		}
 		if err != nil {
-			closedByServer = true
+			readErr = err
 			break
 		}
 	}
-	if !closedByServer {
-		t.Fatal("slow SSE subscriber was not dropped by the server")
+	var netErr net.Error
+	if errors.As(readErr, &netErr) && netErr.Timeout() {
+		t.Fatalf("slow SSE subscriber was NOT dropped by server: client read timed out after draining %d bytes", drained.Len())
 	}
+	if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, net.ErrClosed) && !errors.Is(readErr, unix.ECONNRESET) {
+		t.Fatalf("unexpected error reading dropped slow subscriber: %v", readErr)
+	}
+	delivered := bytes.Count(drained.Bytes(), []byte("\ndata: "))
+	if delivered >= totalEvents {
+		t.Fatalf("server delivered all %d/%d events without stalling/dropping slow subscriber", delivered, totalEvents)
+	}
+
+	// Deterministic stalling ResponseWriter subtest: verify SetWriteDeadline is armed and Flush/Write
+	// deadline expiry drops the stream immediately after the stalled write without delivering remaining events.
+	staller := newStallingSSEResponseWriter()
+	reqStall := httptest.NewRequest(http.MethodGet, "http://hostres/v1/events?since=0", nil)
+	reqStall.Header.Set(contractHdr, contractVal)
+	reqStall = reqStall.WithContext(context.WithValue(reqStall.Context(), peerCredKey, peerCred{uid: os.Getuid(), pid: os.Getpid()}))
+	doneStall := make(chan struct{})
+	go func() {
+		defer close(doneStall)
+		h.d.serveHTTP(staller, reqStall, false)
+	}()
+	select {
+	case <-doneStall:
+	case <-time.After(3 * time.Second):
+		t.Fatal("httpEvents did not drop stalling ResponseWriter after write deadline")
+	}
+	if !staller.hitDeadline.Load() {
+		t.Fatal("stalling ResponseWriter never hit its write deadline")
+	}
+	if got := staller.eventsWritten.Load(); got >= int32(totalEvents) {
+		t.Fatalf("stalling ResponseWriter wrote %d/%d events; expected early drop", got, totalEvents)
+	}
+}
+
+type stallingSSEResponseWriter struct {
+	hdr           http.Header
+	mu            sync.Mutex
+	writeDeadline time.Time
+	eventsWritten atomic.Int32
+	hitDeadline   atomic.Bool
+}
+
+func newStallingSSEResponseWriter() *stallingSSEResponseWriter {
+	return &stallingSSEResponseWriter{hdr: make(http.Header)}
+}
+
+func (w *stallingSSEResponseWriter) Header() http.Header { return w.hdr }
+func (w *stallingSSEResponseWriter) WriteHeader(int)     {}
+func (w *stallingSSEResponseWriter) Flush()              {}
+
+func (w *stallingSSEResponseWriter) SetWriteDeadline(t time.Time) error {
+	w.mu.Lock()
+	w.writeDeadline = t
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *stallingSSEResponseWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("data: ")) {
+		n := w.eventsWritten.Add(1)
+		if n >= 2 {
+			w.mu.Lock()
+			dl := w.writeDeadline
+			w.mu.Unlock()
+			if !dl.IsZero() {
+				if wait := time.Until(dl); wait > 0 {
+					time.Sleep(wait)
+				}
+			}
+			w.hitDeadline.Store(true)
+			return 0, os.ErrDeadlineExceeded
+		}
+	}
+	return len(p), nil
 }
 
 // R4-18: request-id lookup accepts 64-rune multibyte keys ("界") and keys with U+0000 via percent-decoding.
@@ -1385,4 +1483,665 @@ func TestR4_25_SSEPreservesExactLargeIntegers(t *testing.T) {
 
 func toNullStr(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: true}
+}
+
+type countingTx struct {
+	inner     store.Tx
+	onQuery   func(op, query string)
+	onBefore  func(op, query string)
+	execCount *atomic.Int64
+	readCount *atomic.Int64
+	evReads   *atomic.Int64
+}
+
+func (c *countingTx) record(op, query string) {
+	if c.onBefore != nil {
+		c.onBefore(op, query)
+	}
+	if op == "exec" {
+		if c.execCount != nil {
+			c.execCount.Add(1)
+		}
+	} else {
+		if c.readCount != nil {
+			c.readCount.Add(1)
+		}
+		low := strings.ToLower(query)
+		if strings.Contains(low, "from events") {
+			if c.evReads != nil {
+				c.evReads.Add(1)
+			}
+		}
+	}
+	if c.onQuery != nil {
+		c.onQuery(op, query)
+	}
+}
+
+func (c *countingTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	c.record("exec", query)
+	return c.inner.ExecContext(ctx, query, args...)
+}
+
+func (c *countingTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	c.record("query", query)
+	return c.inner.QueryContext(ctx, query, args...)
+}
+
+func (c *countingTx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	c.record("queryrow", query)
+	return c.inner.QueryRowContext(ctx, query, args...)
+}
+
+// R5-2: captureSnapshotTx and writer commits keep metrics counters incrementally in memory
+// (rebuilt once in phase A) and never scan the events table per commit.
+func TestR5_2_SnapshotCostIndependentOfEventCount(t *testing.T) {
+	var totalExecs, totalReads, eventReads atomic.Int64
+	h := newRegHarness(t, func(rh *regHarness) {
+		rh.mutateD = func(d *Daemon) {
+			d.txWrap = func(tx store.Tx) store.Tx {
+				return &countingTx{
+					inner:     tx,
+					execCount: &totalExecs,
+					readCount: &totalReads,
+					evReads:   &eventReads,
+				}
+			}
+		}
+	})
+	h.start()
+
+	// Phase A ran rebuildMetricsSinceStartTx once (which reads events). Now reset counters.
+	sid, sec := h.openSession("faro", 600)
+	// Generate ~10 events including granted, timed_out, and lease_confirm_denied alert.
+	st, rawFill := h.submitLease(sec, map[string]any{
+		"request_id": "fill-12", "class": "work", "cpu_tokens": 12, "mem_mib": 0, "gpu": "none",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("submit fill: %d %s", st, rawFill)
+	}
+	st, rawTO := h.submitLease(sec, map[string]any{
+		"request_id": "to-0", "class": "bg", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none", "wait_timeout_s": 0,
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("submit try-once: %d %s", st, rawTO)
+	}
+	tv, _ := contractv1.Decode("lease.schema.json", rawTO)
+	toID := string(tv.(*contractv1.LeaseView).LeaseID)
+	// Confirm denied on timed_out lease emits a warning alert event (lease_confirm_denied).
+	if code, _ := h.doRaw(false, http.MethodPost, "/v1/leases/"+toID+"/confirm", "", nil, ""); code != http.StatusGone {
+		t.Fatalf("confirm on timed_out = %d, want 410", code)
+	}
+	// Inject a failed commit on confirm_denied and verify rolled-back alerts do NOT increment in-memory counters.
+	h.st.FailNextCommit(errors.New("rollback confirm denied"))
+	if code, _ := h.doRaw(false, http.MethodPost, "/v1/leases/"+toID+"/confirm", "", nil, ""); code != http.StatusInternalServerError {
+		t.Fatalf("confirm with FailNextCommit = %d, want 500", code)
+	}
+
+	measureHeartbeat := func() (reads, execs, evReads int64) {
+		totalReads.Store(0)
+		totalExecs.Store(0)
+		eventReads.Store(0)
+		code, raw := h.doRaw(false, http.MethodPost, "/v1/sessions/"+sid+"/heartbeat", sec, []byte(`{}`), "")
+		if code != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", code, raw)
+		}
+		return totalReads.Load(), totalExecs.Load(), eventReads.Load()
+	}
+
+	reads10, execs10, evReads10 := measureHeartbeat()
+	if evReads10 != 0 {
+		t.Fatalf("heartbeat commit with ~10 events executed %d queries on events table, want 0", evReads10)
+	}
+
+	// Verify incremental metrics match a full SQL scan.
+	checkMetricsMatchesSQL := func(label string) {
+		t.Helper()
+		code, raw := h.doRaw(false, http.MethodGet, "/v1/metrics", "", nil, "")
+		if code != http.StatusOK {
+			t.Fatalf("%s GET /v1/metrics: %d %s", label, code, raw)
+		}
+		mv, err := contractv1.Decode("metrics.schema.json", raw)
+		if err != nil {
+			t.Fatalf("%s decode metrics: %v", label, err)
+		}
+		got := mv.(*contractv1.Metrics)
+		var sqlClasses contractv1.MetricsClasses
+		var sqlAlertMap map[contractv1.Kind]int
+		var sqlLastSeq *int64
+		if err := h.st.Read(context.Background(), func(tx store.Tx) error {
+			var err error
+			sqlClasses, sqlAlertMap, sqlLastSeq, err = loadMetricsCountersSinceStartTx(context.Background(), tx, h.d.currentEpoch())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got.Classes.Work.Granted != sqlClasses.Work.Granted || got.Classes.Bg.TimedOut != sqlClasses.Bg.TimedOut {
+			t.Fatalf("%s classes mismatch: got work.granted=%d bg.timed_out=%d, sql work.granted=%d bg.timed_out=%d",
+				label, got.Classes.Work.Granted, got.Classes.Bg.TimedOut, sqlClasses.Work.Granted, sqlClasses.Bg.TimedOut)
+		}
+		wantAlerts := buildMetricsAlerts(sqlAlertMap)
+		if (got.Alerts.LeaseConfirmDenied == nil) != (wantAlerts.LeaseConfirmDenied == nil) ||
+			(got.Alerts.LeaseConfirmDenied != nil && *got.Alerts.LeaseConfirmDenied != *wantAlerts.LeaseConfirmDenied) {
+			t.Fatalf("%s lease_confirm_denied mismatch: got %v, sql %v", label, got.Alerts.LeaseConfirmDenied, wantAlerts.LeaseConfirmDenied)
+		}
+		if sqlLastSeq == nil || got.LastEventSeq == nil || *got.LastEventSeq != *sqlLastSeq {
+			t.Fatalf("%s last_event_seq mismatch: got %v, sql %v", label, got.LastEventSeq, sqlLastSeq)
+		}
+	}
+	checkMetricsMatchesSQL("after 10 events")
+
+	// Bulk-insert 10,000 events into the current epoch and re-measure commit/snapshot query cost.
+	if err := h.st.Write(context.Background(), func(tx store.Tx) error {
+		idSrc, err := h.d.newEventIDSource()
+		if err != nil {
+			return err
+		}
+		nowMs := h.clk.Wall().UnixMilli()
+		epoch := h.d.currentEpoch()
+		return bulkInsertEventsTx(context.Background(), tx, idSrc, epoch, nowMs, contractv1.KindLeaseGranted, &toID, &sid,
+			`{"seq":1,"from_state":"queued","to_state":"granted","class":"work","tenant":"faro","end_reason":null}`, 10_000)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reads10k, execs10k, evReads10k := measureHeartbeat()
+	if evReads10k != 0 {
+		t.Fatalf("heartbeat commit with 10,000 events executed %d queries on events table, want 0", evReads10k)
+	}
+	if reads10k != reads10 || execs10k != execs10 {
+		t.Fatalf("commit query count grew with event count: 10 events=(reads=%d,execs=%d), 10000 events=(reads=%d,execs=%d)",
+			reads10, execs10, reads10k, execs10k)
+	}
+
+	// Verify phase-A rebuild helper accurately reconstructs counters from the 10,000+ epoch events once.
+	rebuilt := newWriterState()
+	rebuilt.epoch = h.d.currentEpoch()
+	if err := h.st.Read(context.Background(), func(tx store.Tx) error {
+		return rebuildMetricsSinceStartTx(context.Background(), tx, &rebuilt)
+	}); err != nil {
+		t.Fatalf("rebuildMetricsSinceStartTx: %v", err)
+	}
+	if rebuilt.metricsClasses.Work.Granted != 10_001 || rebuilt.metricsClasses.Bg.TimedOut != 1 {
+		t.Fatalf("rebuilt classes = work.granted:%d bg.timed_out:%d, want 10001 and 1",
+			rebuilt.metricsClasses.Work.Granted, rebuilt.metricsClasses.Bg.TimedOut)
+	}
+	if rebuilt.metricsAlerts[contractv1.KindLeaseConfirmDenied] != 1 {
+		t.Fatalf("rebuilt lease_confirm_denied = %d, want 1", rebuilt.metricsAlerts[contractv1.KindLeaseConfirmDenied])
+	}
+}
+
+func bulkInsertEventsTx(
+	ctx context.Context,
+	tx store.Tx,
+	idSrc *uuidv7Source,
+	epoch, atMs int64,
+	kind contractv1.Kind,
+	leaseID, sessionID *string,
+	payloadJSON string,
+	count int,
+) error {
+	var lid, sid sql.NullString
+	if leaseID != nil {
+		lid = toNullStr(*leaseID)
+	}
+	if sessionID != nil {
+		sid = toNullStr(*sessionID)
+	}
+	sev := string(eventSeverity(kind))
+	const batchSize = 200
+	for rem := count; rem > 0; {
+		n := min(rem, batchSize)
+		var sb strings.Builder
+		sb.WriteString("INSERT INTO events (id, at_ms, epoch, kind, severity, lease_id, session_id, contract_minor, payload_json) VALUES ")
+		args := make([]any, 0, n*9)
+		for i := range n {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString("(?,?,?,?,?,?,?,?,?)")
+			args = append(args, idSrc.Next(atMs), atMs, epoch, string(kind), sev, lid, sid, contractMinor, payloadJSON)
+		}
+		if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
+			return err
+		}
+		rem -= n
+	}
+	return nil
+}
+
+// 503 after commit: a command queued to the writer must never be answered daemon_recovering.
+// After enqueue, the only possible outcomes are the committed result or internal.
+func TestR5_No503AfterEnqueue(t *testing.T) {
+	t.Run("stop during in-flight write commit returns committed result or internal, never daemon_recovering", func(t *testing.T) {
+		inInsert := make(chan struct{})
+		releaseInsert := make(chan struct{})
+		var hooked atomic.Bool
+
+		h := newRegHarness(t, func(rh *regHarness) {
+			rh.mutateD = func(d *Daemon) {
+				d.txWrap = func(tx store.Tx) store.Tx {
+					return &countingTx{
+						inner: tx,
+						onBefore: func(op, query string) {
+							if op == "exec" && strings.Contains(query, "INSERT INTO sessions") && hooked.CompareAndSwap(false, true) {
+								close(inInsert)
+								<-releaseInsert
+							}
+						},
+					}
+				}
+			}
+		})
+		h.start()
+
+		body, _ := json.Marshal(map[string]any{"tenant": "adhoc", "holder": "mid-commit", "ttl_s": 60})
+		type respResult struct {
+			status int
+			raw    []byte
+			err    error
+		}
+		resCh := make(chan respResult, 1)
+		go func() {
+			req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://hostres/v1/sessions", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(contractHdr, contractVal)
+			resp, err := h.cli.Do(req)
+			if err != nil {
+				resCh <- respResult{err: err}
+				return
+			}
+			raw, rerr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			resCh <- respResult{status: resp.StatusCode, raw: raw, err: rerr}
+		}()
+
+		select {
+		case <-inInsert:
+		case <-time.After(5 * time.Second):
+			t.Fatal("OpenSession never reached INSERT INTO sessions")
+		}
+
+		stopDone := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			stopDone <- h.d.Stop(ctx)
+		}()
+		// Wait until Stop has closed stopCh before releasing the write transaction.
+		select {
+		case <-h.d.stopCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Stop did not close stopCh")
+		}
+		close(releaseInsert)
+
+		res := <-resCh
+		if res.err != nil {
+			t.Fatalf("unexpected transport error: %v", res.err)
+		}
+		if res.status == http.StatusServiceUnavailable {
+			t.Fatalf("post-enqueue command returned 503 daemon_recovering: %s", res.raw)
+		}
+		if res.status != http.StatusCreated && res.status != http.StatusInternalServerError {
+			t.Fatalf("post-enqueue status = %d (%s), want 201 or 500", res.status, res.raw)
+		}
+		if res.status == http.StatusInternalServerError {
+			ev, err := contractv1.Decode("error.schema.json", res.raw)
+			if err != nil || ev.(*contractv1.ErrorReply).Code != contractv1.ErrorCodeInternal {
+				t.Fatalf("500 error = %s (%v), want code=internal", res.raw, err)
+			}
+		}
+		if err := <-stopDone; err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		h.d = nil
+	})
+
+	t.Run("queued unstarted command drained on stop returns internal, never daemon_recovering", func(t *testing.T) {
+		inFirst := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		var hooked atomic.Bool
+
+		h := newRegHarness(t, func(rh *regHarness) {
+			rh.mutateD = func(d *Daemon) {
+				d.txWrap = func(tx store.Tx) store.Tx {
+					return &countingTx{
+						inner: tx,
+						onBefore: func(op, query string) {
+							if op == "exec" && strings.Contains(query, "INSERT INTO sessions") && hooked.CompareAndSwap(false, true) {
+								close(inFirst)
+								<-releaseFirst
+							}
+						},
+					}
+				}
+			}
+		})
+		h.start()
+
+		firstDone := make(chan writerResp, 1)
+		go func() {
+			firstDone <- h.d.sendWriter(context.Background(), writerReq{
+				kind:        cmdOpenSession,
+				mem:         memSnapshot{totalMiB: 46080, availMiB: 40000},
+				sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "first", TTLS: 60},
+				peerPID:     os.Getpid(),
+			})
+		}()
+		<-inFirst
+
+		// Enqueue a second command behind the blocked first command.
+		secondDone := make(chan writerResp, 1)
+		go func() {
+			secondDone <- h.d.sendWriter(context.Background(), writerReq{
+				kind:        cmdOpenSession,
+				mem:         memSnapshot{totalMiB: 46080, availMiB: 40000},
+				sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "queued", TTLS: 60},
+				peerPID:     os.Getpid(),
+			})
+		}()
+		deadline := time.Now().Add(3 * time.Second)
+		for len(h.d.cmdCh) == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if len(h.d.cmdCh) == 0 {
+			t.Fatal("second command was not queued in cmdCh")
+		}
+
+		// Stop while the second command is sitting in cmdCh, then release the first.
+		stopDone := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			stopDone <- h.d.Stop(ctx)
+		}()
+		<-h.d.stopCh
+		close(releaseFirst)
+
+		<-firstDone
+		secondRes := <-secondDone
+		if secondRes.apiErr != nil && secondRes.apiErr.code == contractv1.ErrorCodeDaemonRecovering {
+			t.Fatalf("queued command answered daemon_recovering after enqueue: %+v", secondRes.apiErr)
+		}
+		if secondRes.apiErr != nil && secondRes.apiErr.code != contractv1.ErrorCodeInternal {
+			t.Fatalf("queued command error code = %q, want internal", secondRes.apiErr.code)
+		}
+		if err := <-stopDone; err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		h.d = nil
+	})
+}
+
+// Reads bypassing retry backoff: reads that would trigger due work respect the writer's
+// timer-retry backoff so they cannot hammer a failing store.
+func TestR5_ReadsRespectTimerRetryBackoff(t *testing.T) {
+	var writeTxCount atomic.Int64
+	h := newRegHarness(t, func(rh *regHarness) {
+		rh.mutateD = func(d *Daemon) {
+			d.txWrap = func(tx store.Tx) store.Tx {
+				writeTxCount.Add(1)
+				return tx
+			}
+		}
+	})
+	h.start()
+
+	_, sec := h.openSession("faro", 10)
+	st, rawL := h.submitLease(sec, map[string]any{
+		"request_id": "exp-backoff", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("submit: %d %s", st, rawL)
+	}
+	lv, _ := contractv1.Decode("lease.schema.json", rawL)
+	lid := string(lv.(*contractv1.LeaseView).LeaseID)
+
+	// Fail the due-work commit on expiry -> writer enters 1 s backoff and health becomes failing.
+	h.st.FailNextCommit(errors.New("failing disk"))
+	h.clk.Advance(11 * time.Second)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.d.retryAtBootMs.Load() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h.d.retryAtBootMs.Load() == 0 {
+		t.Fatal("writer did not arm retry backoff after failed due-work commit")
+	}
+
+	// Issue repeated reads while inside the backoff window: store writes must NOT be attempted.
+	beforeReads := writeTxCount.Load()
+	for range 5 {
+		_ = h.getStatus()
+		_ = h.getHealth()
+		if code, _ := h.doRaw(false, http.MethodGet, "/v1/metrics", "", nil, ""); code != http.StatusOK {
+			t.Fatalf("metrics during backoff failed: %d", code)
+		}
+		_, _ = h.getLease(sec, lid)
+	}
+	if got := writeTxCount.Load() - beforeReads; got != 0 {
+		t.Fatalf("reads triggered %d write transactions during retry backoff window, want 0", got)
+	}
+
+	// Once backoff elapses, due work succeeds and health returns to ok.
+	h.clk.Advance(1 * time.Second)
+	expiredView, _ := h.getLease(sec, lid)
+	if expiredView.State != contractv1.LeaseStateExpired {
+		t.Fatalf("lease state after backoff retry = %s, want expired", expiredView.State)
+	}
+	if hl := h.getHealth(); hl.Status != contractv1.HealthStatusOk {
+		t.Fatalf("health after backoff recovery = %q, want ok", hl.Status)
+	}
+}
+
+// Context cancellation: a cancelled request context does not mark the DB unwritable or change health.
+func TestR5_CancelledContextDoesNotMarkDBUnwritable(t *testing.T) {
+	var cancelTarget atomic.Pointer[context.CancelFunc]
+	h := newRegHarness(t, func(rh *regHarness) {
+		rh.mutateD = func(d *Daemon) {
+			d.txWrap = func(tx store.Tx) store.Tx {
+				return &countingTx{
+					inner: tx,
+					onBefore: func(op, query string) {
+						if op == "exec" && strings.Contains(query, "INSERT INTO sessions") {
+							if fn := cancelTarget.Swap(nil); fn != nil {
+								(*fn)()
+							}
+						}
+					},
+				}
+			}
+		}
+	})
+	h.start()
+
+	// 1. Pre-cancelled context on sendWriter.
+	preCtx, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	_ = h.d.sendWriter(preCtx, writerReq{
+		kind:        cmdOpenSession,
+		mem:         memSnapshot{totalMiB: 46080, availMiB: 40000},
+		sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "pre-cancel", TTLS: 60},
+		peerPID:     os.Getpid(),
+	})
+	if hl := h.getHealth(); hl.Status != contractv1.HealthStatusOk {
+		t.Fatalf("health after pre-cancelled request = %+v, want ok", hl)
+	}
+
+	// 2. Context cancelled mid-transaction inside store.Write.
+	midCtx, midCancel := context.WithCancel(context.Background())
+	cancelTarget.Store(&midCancel)
+	_ = h.d.sendWriter(midCtx, writerReq{
+		kind:        cmdOpenSession,
+		mem:         memSnapshot{totalMiB: 46080, availMiB: 40000},
+		sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "mid-cancel", TTLS: 60},
+		peerPID:     os.Getpid(),
+	})
+	midCancel()
+
+	hl := h.getHealth()
+	if hl.Status != contractv1.HealthStatusOk {
+		t.Fatalf("health after mid-write context cancel = %+v, want status=ok", hl)
+	}
+	for _, chk := range hl.Checks {
+		if chk.Check == contractv1.HealthChecksElemCheckDbWritable && chk.Result != contractv1.HealthChecksElemResultOk {
+			t.Fatalf("db_writable check after context cancel = %q, want ok", chk.Result)
+		}
+	}
+}
+
+// NUL in holder: sessions.holder, leases.holder_label, and switches.note apply the same
+// UTF-8 / NUL-safe DDL and contract rule as leases.request_id.
+func TestR5_NULAndUnicodeInHolderAndLabels(t *testing.T) {
+	h := newRegHarness(t)
+	h.start()
+
+	for _, tc := range []struct {
+		name   string
+		holder string
+	}{
+		{"leading NUL with suffix", "\x00abc"},
+		{"single NUL", "\x00"},
+		{"200 multibyte CJK runes", strings.Repeat("界", 200)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := json.Marshal(map[string]any{"tenant": "adhoc", "holder": tc.holder, "ttl_s": 60})
+			code, raw := h.doRaw(false, http.MethodPost, "/v1/sessions", "", b, "")
+			if code != http.StatusCreated {
+				t.Fatalf("open session holder=%q: HTTP %d %s", tc.holder, code, raw)
+			}
+			v, err := contractv1.Decode("session.schema.json", raw)
+			if err != nil {
+				t.Fatalf("decode session: %v", err)
+			}
+			sv := v.(*contractv1.SessionView)
+			if string(sv.Holder) != tc.holder {
+				t.Fatalf("round-trip holder = %q, want %q", sv.Holder, tc.holder)
+			}
+
+			// Also verify holder_label with NUL on a lease.
+			st, lRaw := h.submitLease(string(*sv.Secret), map[string]any{
+				"request_id":   "req-" + tc.name,
+				"holder_label": "\x00lbl-" + tc.name,
+				"class":        "work",
+				"cpu_tokens":   1,
+				"mem_mib":      0,
+				"gpu":          "none",
+			})
+			if st != http.StatusCreated {
+				t.Fatalf("submit lease with NUL holder_label: HTTP %d %s", st, lRaw)
+			}
+			lv, err := contractv1.Decode("lease.schema.json", lRaw)
+			if err != nil {
+				t.Fatalf("decode lease: %v", err)
+			}
+			if got := string(*lv.(*contractv1.LeaseView).Request.HolderLabel); got != "\x00lbl-"+tc.name {
+				t.Fatalf("round-trip holder_label = %q", got)
+			}
+		})
+	}
+
+	// Switch note with leading NUL must also succeed.
+	swBody, _ := json.Marshal(map[string]any{
+		"key": "pause_bg", "value": 1, "actor": "cli", "reason_code": "test", "note": "\x00note",
+	})
+	code, raw := h.doRaw(true, http.MethodPost, "/v1/admin/switches", "", swBody, "")
+	if code != http.StatusOK {
+		t.Fatalf("set switch with NUL note: HTTP %d %s", code, raw)
+	}
+	if hl := h.getHealth(); hl.Status != contractv1.HealthStatusOk {
+		t.Fatalf("health after NUL holder/label/note writes = %+v, want ok", hl)
+	}
+}
+
+// Stop gives an empty 200: in-flight long-poll requests during Stop must get a defined 503
+// with retry_after_s (or a closed connection), never an empty 200.
+func TestR5_StopNeverReturnsEmpty200ForInFlightLongPoll(t *testing.T) {
+	h := newRegHarness(t)
+	h.start()
+
+	_, sec := h.openSession("faro", 600)
+	st, _ := h.submitLease(sec, map[string]any{
+		"request_id": "fill", "class": "work", "cpu_tokens": 12, "mem_mib": 0, "gpu": "none",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("submit fill: %d", st)
+	}
+	st, rawQ := h.submitLease(sec, map[string]any{
+		"request_id": "waiter", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("submit Q: %d %s", st, rawQ)
+	}
+	qv, _ := contractv1.Decode("lease.schema.json", rawQ)
+	qid := string(qv.(*contractv1.LeaseView).LeaseID)
+	qrev := qv.(*contractv1.LeaseView).Rev
+
+	type pollResult struct {
+		status int
+		raw    []byte
+		err    error
+	}
+	resCh := make(chan pollResult, 1)
+	go func() {
+		path := fmt.Sprintf("/v1/leases/%s?wait_s=60&since_rev=%d", qid, qrev)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://hostres"+path, nil)
+		req.Header.Set(contractHdr, contractVal)
+		req.Header.Set("Authorization", "Bearer "+sec)
+		resp, err := h.cli.Do(req)
+		if err != nil {
+			resCh <- pollResult{err: err}
+			return
+		}
+		raw, rerr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		resCh <- pollResult{status: resp.StatusCode, raw: raw, err: rerr}
+	}()
+
+	// Wait until the long-poll has registered its 60 s boot-clock timer.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		h.clk.mu.Lock()
+		nTimers := len(h.clk.timers)
+		h.clk.mu.Unlock()
+		if nTimers >= 2 { // writer timer + long-poll timer
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := h.d.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	h.d = nil
+
+	select {
+	case res := <-resCh:
+		if res.err != nil {
+			// A closed connection is an acceptable alternative to 503.
+			return
+		}
+		if res.status == http.StatusOK && len(bytes.TrimSpace(res.raw)) == 0 {
+			t.Fatal("in-flight long-poll received empty 200 OK during Stop")
+		}
+		if res.status != http.StatusServiceUnavailable {
+			t.Fatalf("in-flight long-poll during Stop got HTTP %d %q, want 503", res.status, res.raw)
+		}
+		ev, err := contractv1.Decode("error.schema.json", res.raw)
+		if err != nil {
+			t.Fatalf("decode 503 error: %v\n%s", err, res.raw)
+		}
+		er := ev.(*contractv1.ErrorReply)
+		if er.Code != contractv1.ErrorCodeDaemonRecovering || er.RetryAfterS == nil || *er.RetryAfterS < 1 {
+			t.Fatalf("503 reply = %+v, want daemon_recovering with retry_after_s >= 1", er)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight long-poll did not complete during Stop")
+	}
 }

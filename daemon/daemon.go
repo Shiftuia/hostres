@@ -18,6 +18,7 @@ import (
 
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/store"
 )
 
 const (
@@ -46,9 +47,13 @@ type Daemon struct {
 	lifeCtx    context.Context
 	lifeCancel context.CancelFunc
 	stopCh     chan struct{}
+	writerDone chan struct{}
 	stopOnce   sync.Once
 	wg         sync.WaitGroup
 	phaseADone atomic.Bool
+
+	// retryAtBootMs tracks the writer's due-work retry backoff deadline so reads respect it.
+	retryAtBootMs atomic.Int64
 
 	startMu   sync.Mutex
 	started   bool
@@ -84,6 +89,7 @@ type Daemon struct {
 
 	// Optional test hooks (zero values use production defaults).
 	randRead              func([]byte) (int, error)
+	txWrap                func(store.Tx) store.Tx
 	httpReadHeaderTimeout time.Duration
 	httpReadTimeout       time.Duration
 	httpIdleTimeout       time.Duration
@@ -114,11 +120,30 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		lifeCtx:    lifeCtx,
 		lifeCancel: lifeCancel,
 		stopCh:     make(chan struct{}),
+		writerDone: make(chan struct{}),
 		cmdCh:      make(chan writerReq, 64),
 		notifyCh:   make(chan struct{}),
 		dbWritable: true,
 	}
 	return d, nil
+}
+
+func (d *Daemon) isStopping() bool {
+	select {
+	case <-d.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *Daemon) storeWrite(ctx context.Context, fn func(store.Tx) error) error {
+	return d.opts.Store.Write(ctx, func(tx store.Tx) error {
+		if d.txWrap != nil {
+			tx = d.txWrap(tx)
+		}
+		return fn(tx)
+	})
 }
 
 func (d *Daemon) newEventIDSource() (*uuidv7Source, error) {
@@ -316,12 +341,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	d.phaseADone.Store(true)
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
 		d.writerLoop()
 	}()
+	d.phaseADone.Store(true)
 	return nil
 }
 
