@@ -207,6 +207,26 @@ func recv(t testing.TB, ch <-chan reply, what string) reply {
 	return reply{}
 }
 
+// recvCrash waits for an async submit whose writer commit failed under crash-only (D-093): the daemon stops
+// serving and exits fatally, so the caller sees either HTTP 500 internal or a transport error, never 2xx.
+func recvCrash(t testing.TB, ch <-chan reply, what string) {
+	t.Helper()
+	select {
+	case r := <-ch:
+		if r.status == 0 {
+			return
+		}
+		if len(r.raw) > 0 {
+			r.obj = decodeObj(t, r.raw)
+		}
+		if r.status != http.StatusInternalServerError || r.code() != "internal" {
+			t.Fatalf("%s after failed commit: %v, want 500 internal or transport error (D-093)", what, r)
+		}
+	case <-time.After(livenessLimit):
+		t.Fatalf("%s: no reply or connection close within %v", what, livenessLimit)
+	}
+}
+
 // leaseIDOf finds a lease by its session and request id without creating one (the lookup by request).
 func (h *harness) leaseIDOf(s sess, requestID string) string {
 	h.t.Helper()

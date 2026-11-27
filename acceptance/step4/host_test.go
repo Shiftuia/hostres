@@ -453,6 +453,23 @@ func (f *fakeHost) unitExits(slice, unit string) {
 	f.notifyLocked()
 }
 
+// unitExitsUnseen is unitExits whose cgroup.events watch notification is lost (like growMemEventsUnseen): the
+// unit cgroup disappears and populated becomes 0 without firing the slice's cgroup.events watch.
+func (f *fakeHost) unitExitsUnseen(slice, unit string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dir := slicePath(slice)
+	f.removeDirLocked(dir + "/" + unit)
+	if f.dirs[dir] {
+		v := "0"
+		if f.populatedLocked(dir) {
+			v = "1"
+		}
+		f.cg[dir+"/cgroup.events"] = []byte("populated " + v + "\nfrozen 0\n")
+	}
+	f.notifyLocked()
+}
+
 // removeSlice is a slice that disappears behind the daemon's back (an operator, a manager hiccup): the unit and
 // its directory go, and its watchers see the removal.
 func (f *fakeHost) removeSlice(slice string) {

@@ -289,89 +289,53 @@ func TestS3LostDBusReply(t *testing.T) {
 	})
 }
 
-// TestS4FailedGrantCommit: S-4 and its variant. Spec: ADR-0001 §7.1 step 5, §9 (DB write fails), §14 health;
-// FR-67, FR-91.
+// TestS4FailedGrantCommit: S-4 under crash-only on failed writer commits (D-093). When the grant commit fails,
+// Daemon.Run exits fatally without stopping the slice or issuing any further grant or preparation; a fresh daemon
+// on the same database and host state cleans up the leftover slice and grants L. Spec: D-093; ADR-0001 §7.1, §8;
+// README pinned rule 20.
 func TestS4FailedGrantCommit(t *testing.T) {
-	// failGrant prepares L on a gated start, arms the commit failure while the gate holds (the grant commit is the
-	// next Write: README pinned rule 2), opens the gate, and returns once the daemon has tried to stop the slice.
-	failGrant := func(t *testing.T, h *harness, v sess, failStop bool) (string, sdCall, int64) {
-		gate := make(chan struct{})
-		h.host.queuePlan(jobPlan{gate: gate})
-		mark := h.host.mark()
-		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
-		L, start := h.startedPrep(mark, v, "L", "work")
-		ep := h.epoch()
-		h.host.setFailStop(failStop)
-		h.st.FailNextCommit(errInjected) // step 1
-		close(gate)                      // step 2: the slice is made right; the grant commit fails
-		r := recv(t, sub, "submit L")
-		if r.status != http.StatusInternalServerError || r.obj["code"] != "internal" {
-			t.Fatalf("submit whose grant commit failed: %v, want 500 internal", r)
-		}
-		stop := h.host.awaitCall(t, start.seq, "StopUnit", start.unit, true)
-		if (stop.err == nil) == failStop {
-			t.Fatalf("StopUnit of L's slice: err %v (failStop %v)", stop.err, failStop)
-		}
-		wantState(t, h.getLease(v, L), "queued", "")
-		if s := h.dbString("SELECT state FROM leases WHERE id = ?", L); s != "queued" {
-			t.Fatalf("L is %s in the database, want queued", s)
-		}
-		hl := h.health()
-		if str(t, hl, "status") != "failing" || healthCheck(t, hl, "db_writable") != "failed" {
-			t.Fatalf("health after the failed commit: %s, want failing (db_writable)", dump(hl))
-		}
-		return L, start, ep
+	h := newHarness(t)
+	v := h.open("variants", 600)
+	gate := make(chan struct{})
+	h.host.queuePlan(jobPlan{gate: gate})
+	mark := h.host.mark()
+	sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
+	L, start := h.startedPrep(mark, v, "L", "work")
+	ep := h.epoch()
+
+	failMark, beforeFail := h.host.mark(), h.maxEventSeq()
+	h.st.FailNextCommit(errInjected)
+	close(gate) // the slice is made right; the grant commit fails
+
+	// (a) Crash-only: Run returns a fatal error, the daemon stops serving, and no grant, preparation or stop is
+	// issued after the failure. The lease stays queued in SQLite and its leftover empty slice stays on the host.
+	h.awaitFatal()
+	recvCrash(t, sub, "submit L")
+	h.assertNotServing()
+	h.assertNoActivityAfter(failMark, beforeFail)
+	if s := h.dbString("SELECT state FROM leases WHERE id = ?", L); s != "queued" {
+		t.Fatalf("L is %s in the database after failed grant commit, want queued", s)
+	}
+	if _, ok := h.host.unitProps(start.unit); !ok {
+		t.Fatalf("leftover slice %s was removed after the failed commit; crash-only must issue no stop", start.unit)
 	}
 
-	t.Run("S-4 the slice is stopped, the next pass grants", func(t *testing.T) {
-		h := newHarness(t)
-		v := h.open("variants", 600)
-		d := h.d
-		L, start, ep := failGrant(t, h, v, false)
-		h.clk.Advance(5 * time.Second) // step 3
-		second := h.host.awaitCall(t, start.seq, "StartTransientUnit", start.unit, true)
-		if second.err != nil {
-			t.Fatalf("the fresh preparation's start: %v", second.err)
-		}
-		h.awaitState(v, L, "granted")
-		hl := h.health()
-		if str(t, hl, "status") != "ok" || healthCheck(t, hl, "db_writable") != "ok" {
-			t.Fatalf("health after the grant: %s, want ok", dump(hl))
-		}
-		if h.d != d || h.epoch() != ep {
-			t.Fatal("the daemon restarted: pid and epoch must be unchanged")
-		}
-	})
-
-	t.Run("S-4 variant: the stop fails too, the next preparation adopts", func(t *testing.T) {
-		h := newHarness(t)
-		v := h.open("variants", 600)
-		L, start, _ := failGrant(t, h, v, true)
-		h.host.setFailStop(false)
-		h.clk.Advance(5 * time.Second)
-		h.awaitState(v, L, "granted")
-		again := h.host.callsSince(start.seq, "StartTransientUnit", start.unit)
-		if len(again) != 1 || !errors.Is(again[0].err, daemon.ErrUnitExists) {
-			t.Fatalf("starts of L's slice after the failure: %v, want one answered UnitExists (adopted, S-3e)", again)
-		}
-	})
-
-	t.Run("S-4 variant: cancelled first, the live reconcile stops the slice", func(t *testing.T) {
-		h := newHarness(t)
-		v := h.open("variants", 600)
-		L, start, _ := failGrant(t, h, v, true)
-		h.host.setFailStop(false)
-		mark := h.host.mark()
-		rel := h.release(v, L, "abandoned")
-		if rel.obj["state"] != "cancelled" {
-			t.Fatalf("release of the queued L: %v", rel)
-		}
-		for range 2 { // 10 min of boot clock, heartbeating under the 600 s TTL
-			ok2xx(t, h.heartbeat(v), "heartbeat")
-			h.clk.Advance(5 * time.Minute)
-		}
-		h.host.awaitStopped(t, mark, start.unit)
-	})
+	// (b) A fresh daemon on the same DB and host state reconciles the leftover slice in phase B and grants L.
+	h.restartAfterCrash(time.Second)
+	lv := h.awaitState(v, L, "granted")
+	if num(t, lv, "grant", "cpu_weight") != 400 {
+		t.Fatalf("cpu_weight %v, want 400", get(lv, "grant", "cpu_weight"))
+	}
+	if !h.verifiedInThisStart(L) {
+		t.Fatal("L's slice not verified after fresh daemon granted it")
+	}
+	hl := h.health()
+	if str(t, hl, "status") != "ok" || healthCheck(t, hl, "db_writable") != "ok" {
+		t.Fatalf("health on fresh daemon: %s, want ok", dump(hl))
+	}
+	if h.epoch() <= ep {
+		t.Fatalf("epoch %d after restart, want > %d", h.epoch(), ep)
+	}
 }
 
 // TestS8TryOnceBehindAPreparation: S-8 and 8b–8e at daemon level, on the fake Systemd's held JobRemoved.

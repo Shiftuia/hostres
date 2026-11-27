@@ -66,10 +66,12 @@ type harness struct {
 	sockDir  string
 	dbPath   string
 	gpu      bool
-	host     *fakeHost
-	st       *store.Store
-	d        *daemon.Daemon
-	cli, adm *http.Client
+	host      *fakeHost
+	st        *store.Store
+	d         *daemon.Daemon
+	runCancel context.CancelFunc
+	runDone   chan runResult
+	cli, adm  *http.Client
 
 	repMu   sync.Mutex
 	replies []proxied // every reply the harness itself received (method, path, status), for "the only 503s" checks
@@ -177,21 +179,144 @@ func (h *harness) tryStart() error {
 	return nil
 }
 
-// start starts the daemon and, unless the fake D-Bus is down, waits for its reclaim phase B (reclaim_done).
+// statusReady probes GET /v1/status directly without recording into h.replies; HTTP 200 means phase A committed.
+func (h *harness) statusReady() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://hostres/v1/status", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set(contractHeader, contractValue)
+	resp, err := h.cli.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+type runResult struct{ err error }
+
+// start starts the daemon through Daemon.Run and, unless the fake D-Bus is down, waits for phase B (reclaim_done).
 func (h *harness) start() {
 	h.t.Helper()
-	if err := h.tryStart(); err != nil {
-		h.t.Fatalf("daemon Start: %v", err)
+	if h.st == nil {
+		h.openStore()
 	}
+	d, err := daemon.New(h.cfg, h.options())
+	if err != nil {
+		h.t.Fatalf("daemon.New: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan runResult, 1)
+	go func() {
+		done <- runResult{err: d.Run(runCtx)}
+	}()
+	deadline := time.Now().Add(callTimeout)
+	for {
+		select {
+		case res := <-done:
+			cancel()
+			h.t.Fatalf("daemon Run exited during start: %v", res.err)
+		default:
+		}
+		if h.statusReady() {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			h.t.Fatalf("daemon Run did not become ready within %v", callTimeout)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.d, h.runCancel, h.runDone = d, cancel, done
 	if !h.host.isDown() {
 		h.awaitPhaseB()
 	}
 }
 
+// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only, D-093).
+// The store remains open for read-only DB inspection until h.stop() or h.restartAfterCrash().
+func (h *harness) awaitFatal() {
+	h.t.Helper()
+	if h.runDone == nil {
+		h.t.Fatal("awaitFatal called without a daemon started via Run")
+	}
+	select {
+	case res := <-h.runDone:
+		h.runCancel()
+		h.runCancel, h.runDone, h.d = nil, nil, nil
+		if res.err == nil {
+			h.t.Fatal("Daemon.Run returned nil after a failed writer commit, want a non-nil fatal error (D-093)")
+		}
+	case <-time.After(livenessLimit):
+		h.t.Fatalf("Daemon.Run did not exit with a fatal error within %v after a failed writer commit (D-093)", livenessLimit)
+	}
+}
+
+// assertNotServing checks that the crashed daemon stopped serving on its client socket.
+func (h *harness) assertNotServing() {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://hostres/v1/health", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set(contractHeader, contractValue)
+	resp, err := h.cli.Do(req)
+	if err == nil {
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		h.t.Fatalf("crashed daemon still serving GET /v1/health: HTTP %d %s", resp.StatusCode, raw)
+	}
+}
+
+// assertNoActivityAfter verifies crash-only rule (a): no grant, preparation, or stop was issued after the failure.
+func (h *harness) assertNoActivityAfter(failMark uint64, beforeFail int64) {
+	h.t.Helper()
+	if cs := h.host.callsSince(failMark, "StartTransientUnit", ""); len(cs) != 0 {
+		h.t.Fatalf("StartTransientUnit called after failed writer commit: %v", cs)
+	}
+	if cs := h.host.callsSince(failMark, "StopUnit", ""); len(cs) != 0 {
+		h.t.Fatalf("StopUnit called after failed writer commit: %v", cs)
+	}
+	if n := h.dbInt("SELECT count(*) FROM events WHERE seq > ? AND kind = 'lease_granted'", beforeFail); n != 0 {
+		h.t.Fatalf("%d lease_granted event(s) committed after failed writer commit", n)
+	}
+}
+
+// restartAfterCrash closes the old store handle, advances the clock by downtime (same boot), and starts a fresh
+// daemon on the same database file and host state.
+func (h *harness) restartAfterCrash(downtime time.Duration) {
+	h.t.Helper()
+	h.stop()
+	h.clk.Advance(downtime)
+	h.start()
+}
+
 // stop stops the daemon (a kill, as far as state goes: Stop commits nothing) and closes the store.
 func (h *harness) stop() {
 	h.t.Helper()
-	if h.d != nil {
+	if h.runCancel != nil {
+		h.runCancel()
+		if h.runDone != nil {
+			select {
+			case res := <-h.runDone:
+				if res.err != nil && !errors.Is(res.err, context.Canceled) {
+					h.t.Fatalf("daemon Run on stop: %v", res.err)
+				}
+			case <-time.After(callTimeout):
+				h.t.Fatalf("daemon Run did not stop within %v", callTimeout)
+			}
+			h.runDone = nil
+		}
+		h.runCancel = nil
+		h.d = nil
+	} else if h.d != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		err := h.d.Stop(ctx)
 		cancel()
@@ -209,7 +334,18 @@ func (h *harness) stop() {
 }
 
 func (h *harness) shutdown() {
-	if h.d != nil {
+	if h.runCancel != nil {
+		h.runCancel()
+		if h.runDone != nil {
+			select {
+			case <-h.runDone:
+			case <-time.After(callTimeout):
+			}
+			h.runDone = nil
+		}
+		h.runCancel = nil
+		h.d = nil
+	} else if h.d != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		_ = h.d.Stop(ctx)
 		cancel()
@@ -471,6 +607,66 @@ func (h *harness) revoke(id string) reply {
 	h.t.Helper()
 	return h.do(adminSocket, "POST", "/v1/admin/leases/"+id+"/revoke", "", "revoke-request.schema.json",
 		map[string]any{"actor": "cli", "reason_code": "test"}, "lease.schema.json")
+}
+
+// doExpectCrash sends a request whose writer commit is expected to fail under crash-only (D-093): the daemon
+// stops serving and exits fatally, so the caller sees either HTTP 500 internal or a transport error, never 2xx.
+func (h *harness) doExpectCrash(sock sockKind, method, path, secret, reqSchema string, body any) {
+	h.t.Helper()
+	payload, err := json.Marshal(body)
+	if err != nil {
+		h.t.Fatalf("marshal request: %v", err)
+	}
+	if reqSchema != "" {
+		if _, err := contractv1.Decode(reqSchema, payload); err != nil {
+			h.t.Fatalf("test bug: request body does not validate against %s: %v\n%s", reqSchema, err, payload)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, "http://hostres"+path, bytes.NewReader(payload))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(contractHeader, contractValue)
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	cl := h.cli
+	if sock == adminSocket {
+		cl = h.adm
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return // connection closed / reset as daemon stopped serving
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return
+	}
+	if resp.StatusCode != http.StatusInternalServerError {
+		h.t.Fatalf("%s %s after failed commit: HTTP %d %s, want 500 internal or transport error (D-093)", method, path, resp.StatusCode, raw)
+	}
+	if _, err := contractv1.Decode("error.schema.json", raw); err != nil {
+		h.t.Fatalf("%s %s: HTTP 500 does not validate against error.schema.json: %v\n%s", method, path, err, raw)
+	}
+	if obj := decodeObj(h.t, raw); obj["code"] != "internal" {
+		h.t.Fatalf("%s %s: HTTP 500 code %v, want internal", method, path, obj["code"])
+	}
+}
+
+func (h *harness) releaseExpectCrash(s sess, id, outcome string) {
+	h.t.Helper()
+	h.doExpectCrash(clientSocket, "POST", "/v1/leases/"+id+"/release", s.secret, "release-request.schema.json",
+		map[string]any{"outcome": outcome})
+}
+
+func (h *harness) revokeExpectCrash(id string) {
+	h.t.Helper()
+	h.doExpectCrash(adminSocket, "POST", "/v1/admin/leases/"+id+"/revoke", "", "revoke-request.schema.json",
+		map[string]any{"actor": "cli", "reason_code": "test"})
 }
 
 func (h *harness) status() map[string]any {

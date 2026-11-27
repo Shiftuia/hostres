@@ -157,3 +157,42 @@ Inputs: `docs/reviews/0011-f2-step4-fix-verification.md` and `plan/f2-04e-fix.md
   - the 2 subtests of `TestDueWorkFailsAtPrepFinish` (R7-1);
   - `TestMemEventsBaselineSurvivesRescan` (R7-3).
 - `TestTryOnceUnderCleanupHold` and the rest of step 4 pass.
+
+## Amendment 4a7: crash-only on failed writer commits (D-093) and review 0012 blocker 1 / finding 6
+Inputs: `plan/f2-04f-crash-only.md`, `docs/reviews/0012-f2-step4-verify-sol.md`, D-093 in `docs/decisions.md`, and `docs/exotic-failures.md`. Only `acceptance/step4/` changed.
+
+**Changes.**
+- **Harness runs `Daemon.Run` (`helpers_test.go`, `cgroup_helpers_test.go`).** `harness.start()` now starts the daemon through `Daemon.Run(ctx)` so tests can observe crash-only exits directly. Added `awaitFatal`, `assertNotServing`, `assertNoActivityAfter`, `restartAfterCrash`, `doExpectCrash`, `releaseExpectCrash`, `revokeExpectCrash`, and `recvCrash`.
+- **Crash-only on failed writer commits (D-093, pinned rule 20).**
+  - Replaced `TestDueWorkFailsAtPrepFinish` with `TestCrashOnlyFailedCommit` (`amend4a5_test.go`), covering both (a) `Daemon.Run` returning a non-nil fatal error within `livenessLimit` with no grants, preparations, or `StopUnit` calls after the failure and sockets stopped, and (b) a fresh daemon on the same database and host state reconstructing the right state, across all six old rollback scenarios:
+    1. `preparation in flight`;
+    2. `cleanup in flight`;
+    3. `populated orphan`;
+    4. `unreadable orphan`;
+    5. `repeated StopUnit failures with an alert pending`;
+    6. `try-once with a hold`.
+  - Updated `TestS4FailedGrantCommit` (`prep_test.go`) and the three `FailNextCommit` subtests of `TestS11TerminalEventsCarryUsage` (`terminal_test.go`) to assert crash-only (a) + fresh daemon reconstruction (b) instead of in-process rollback.
+  - Updated `TestTryOnceUnderCleanupHold/a preparation waits for the stop of its own slice` (`amend4a5_test.go`) to trigger its slice cleanup via a failed preparation (`wrongProps` + `setFailSet(true)`) rather than `FailNextCommit`, preserving the R6-5 test under crash-only.
+- **Review 0012 blocker 1 (`TestOrphanKeepsCapacityCharge`, pinned rule 19).** Two subtests pin that a failed GPU+CPU try-once preparation whose slice becomes a populated orphan retains its declared capacity charge (4 CPU tokens + exclusive GPU) across (1) a same-boot restart and (2) failed `StopUnit` retries during live reconcile, blocking higher-class `prod` GPU and CPU requests until the stray exits and cleanup confirms the slice is gone.
+- **Review 0012 finding 6 (`TestPeriodicReinspectKeepsThrottleGrowthOnDrain`, pinned rule 21).** Added `fakeHost.unitExitsUnseen` (`host_test.go`). When both `memory.events` (`high` growth) and `cgroup.events` (empty drain) watch notifications are missed for a draining lease, the 10 s periodic reinspection sees both in the same pass and must emit `lease_mem_throttled` (warning) and increment `metrics.alerts.lease_mem_throttled` before ending the drain.
+- **README.** Updated pinned rules 3, 5, 18–21, the test map, and the failing-tests table for 4f.
+
+**`go clean -testcache && make check`.**
+- `make contracts`, `make queries`, `go vet ./...`, `GOOS=darwin go build ./client/... ./clock/...`, and `golangci-lint run` (0 issues) all passed.
+- `acceptance/step1`–`step3`, `adapters/*`, `cli`, `client`, `clock`, `contractv1`, `daemon`, `policy`, and `store` all passed under `-race`.
+- `acceptance/step4` fails **only** in the 13 tests/subtests waiting for the 4f implementation (listed in the README table "Tests that fail until the 4f implementation follows"):
+  - `TestCrashOnlyFailedCommit/preparation_in_flight` (D-093);
+  - `TestCrashOnlyFailedCommit/cleanup_in_flight` (D-093);
+  - `TestCrashOnlyFailedCommit/populated_orphan` (D-093);
+  - `TestCrashOnlyFailedCommit/unreadable_orphan` (D-093);
+  - `TestCrashOnlyFailedCommit/repeated_StopUnit_failures_with_an_alert_pending` (D-093);
+  - `TestCrashOnlyFailedCommit/try-once_with_a_hold` (D-093);
+  - `TestS4FailedGrantCommit` (D-093);
+  - `TestS11TerminalEventsCarryUsage/granted_→_released_(client_release,_empty_slice)` (D-093);
+  - `TestS11TerminalEventsCarryUsage/draining_→_released_(the_slice_empties)` (D-093);
+  - `TestS11TerminalEventsCarryUsage/draining_→_revoked_(operator_revoke)` (D-093);
+  - `TestOrphanKeepsCapacityCharge/after_a_same-boot_restart` (review 0012 blocker 1);
+  - `TestOrphanKeepsCapacityCharge/while_empty_orphan_StopUnit_fails_during_live_reconcile` (review 0012 blocker 1);
+  - `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` (review 0012 finding 6).
+- Every other test in `acceptance/step4` (including `TestTryOnceUnderCleanupHold`, `TestUnstoppableCleanup`, `TestMemEventsBaselineSurvivesRescan`, and all S-1/S-2/S-3/S-8/S-9/S-13/S-15/coverage/exec tests) passes.
+- `make check` stops at `go test`, so `scripts/check-contracts.py` did not run inside `make check`; ran `python3 -I scripts/check-contracts.py .` separately (passed).

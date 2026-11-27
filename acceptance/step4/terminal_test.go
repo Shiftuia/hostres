@@ -32,38 +32,45 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	}
 
 	t.Run("granted → released (client release, empty slice)", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t)
 		f := h.open("faro", 600)
 		l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 		L := str(t, l, "lease_id")
 		h.host.setUsage(str(t, l, "grant", "slice"), u)
 		snap := h.snapshotTables()
+		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
-		wantErr(t, h.release(f, L, "success"), "internal")
+		h.releaseExpectCrash(f, L, "success")
+		h.awaitFatal()
+		h.assertNotServing()
+		h.assertNoActivityAfter(failMark, beforeFail)
 		if h.snapshotTables() != snap {
 			t.Fatal("a failed terminal commit left state, receipt or event visible")
 		}
+		h.restartAfterCrash(time.Second)
 		if r := h.release(f, L, "success"); r.status != http.StatusOK || r.obj["state"] != "released" {
-			t.Fatalf("release after the store recovered: %v", r)
+			t.Fatalf("release on fresh daemon: %v", r)
 		}
 		measuredUsage(t, checkTerminalEvent(t, h, f, L, "lease_released", "granted")["usage"], u)
 	})
 
 	t.Run("draining → released (the slice empties)", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t)
 		f := h.open("faro", 600)
 		L, slice := drainingLease(t, h, f)
 		snap := h.snapshotTables()
+		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
 		h.host.unitExits(slice, "faro-run.service")
-		hl := h.health() // the event is handled, and its commit fails, before this call is answered
-		if str(t, hl, "status") != "failing" {
-			t.Fatalf("health after the failed drain end: %s, want failing", dump(hl))
-		}
+		h.awaitFatal()
+		h.assertNotServing()
+		h.assertNoActivityAfter(failMark, beforeFail)
 		if h.snapshotTables() != snap {
 			t.Fatal("a failed terminal commit left state, receipt or event visible")
 		}
-		h.clk.Advance(30 * time.Second) // the due-work backoff retries it (README pinned rule 5)
+		h.restartAfterCrash(time.Second) // phase B sees the empty draining slice and ends it with its receipt
 		h.awaitState(f, L, "released")
 		measuredUsage(t, checkTerminalEvent(t, h, f, L, "lease_released", "draining")["usage"], u)
 	})
@@ -96,17 +103,23 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	})
 
 	t.Run("draining → revoked (operator revoke)", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t)
 		f := h.open("faro", 600)
 		L, _ := drainingLease(t, h, f)
 		snap := h.snapshotTables()
+		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
-		wantErr(t, h.revoke(L), "internal")
+		h.revokeExpectCrash(L)
+		h.awaitFatal()
+		h.assertNotServing()
+		h.assertNoActivityAfter(failMark, beforeFail)
 		if h.snapshotTables() != snap {
 			t.Fatal("a failed revoke left state, receipt or event visible")
 		}
+		h.restartAfterCrash(time.Second)
 		if r := h.revoke(L); r.status != http.StatusOK || r.obj["state"] != "revoked" {
-			t.Fatalf("revoke of a draining lease: %v", r)
+			t.Fatalf("revoke of a draining lease on fresh daemon: %v", r)
 		}
 		lv := checkTerminalEvent(t, h, f, L, "lease_revoked", "draining")
 		measuredUsage(t, lv["usage"], u) // read from the still populated slice, which is never stopped

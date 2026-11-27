@@ -67,9 +67,9 @@ Every fake port method fails the test when it runs **inside a store write transa
 ## Pinned semantics (step 3's twelve rules hold; these add to them)
 1. **Lifecycle.** `Start` returns after phase A. Phase B runs after it: it creates `res.slice` (`CPUWeight 400`) and the class slices (`interactive` 1000, `prod` 300, `work` 100, `bg` 0 = `idle` on D-Bus), lists units, verifies, and commits **one `reclaim_done` per start**, also on a fresh database. While D-Bus fails it retries every 5 s of boot clock. The harness waits for `reclaim_done` unless the fake is down.
 2. **No spontaneous writes** (step-3 rule 2) also holds between the start of a preparation and its grant commit, so `FailNextCommit` armed while a preparation is held hits the grant commit.
-3. **Submit reply.** As in slots mode it is the state after the enqueue's pass; when that pass picks the request, the reply comes after the preparation's outcome is committed: `granted`, still `queued` (`enforcement_unavailable`), or `500 internal` if the grant commit failed.
+3. **Submit reply.** As in slots mode it is the state after the enqueue's pass; when that pass picks the request, the reply comes after the preparation's outcome is committed: `granted`, still `queued` (`enforcement_unavailable`), or — if the grant commit failed — `500 internal` or a closed connection as the daemon exits crash-only (rule 20).
 4. **Cgroup events before calls.** An event the watcher delivered before a call (the fake's send has returned) is handled before that call is answered, like due work (step-3 rule 1).
-5. **Retries.** After a failed preparation or a failed grant commit the next attempt runs **5 s** later on the boot clock, not before. A lease end triggered by a cgroup event whose commit failed is retried on the due-work backoff (≤ 30 s).
+5. **Retries.** After a failed preparation the next attempt runs **5 s** later on the boot clock, not before. A failed writer commit (grant, cleanup, terminal transition, or alert) is never retried or rolled back in-process: it exits crash-only (rule 20).
 6. **Order at a lease end.** The receipt files are read from CgroupFS before the terminal commit; the slice is stopped only after it.
 7. **Placement.** The confirm reads `<peer pid>/cgroup` from ProcFS (pid from `SO_PEERCRED`). The caller is under the lease slice iff its path starts with `CgroupRoot + "/" + <slice dir> + "/"`.
 8. **Slice right** = loaded and active, `CPUWeight = clamp(cpu_tokens × 100, 1, 10000)` (100 when `cpu_tokens = 0`), `MemoryHigh = mem_mib` MiB and `MemoryMax = ⌈mem_mib × mem_max_pct / 100⌉` MiB in bytes, both not set when `mem_mib = 0`. `leases.verified_epoch` (DDL) records the start whose inspection verified it; tests read it.
@@ -109,24 +109,21 @@ Every fake port method fails the test when it runs **inside a store write transa
     - a request that fits and needs no kind reserved by an earlier request waits `grant_preparing` (blocked_by the held lease);
     - a request that does not fit waits on its resource (`cpu_capacity` …). If an earlier request reserves a kind it needs, `reserved_for_earlier` takes precedence (ADR-0001 §5.4).
 
-    The hold is **not** a global `EnforcementDown`: no other lease waits `enforcement_unavailable` because of it. The hold outlives a lease that ended meanwhile (a try-once ends `timed_out` at once) and is released, with its charge, when the cleanup confirms.
-19. **A cleanup that cannot stop the slice** (R7-2, decided in `plan/f2-04e-fix.md`).
+    The hold is **not** a global `EnforcementDown`: no other lease waits `enforcement_unavailable` because of it. The hold outlives a lease that ended meanwhile (a try-once ends `timed_out` at once) and is released, with its charge, when the cleanup confirms. If a writer commit fails while a hold is active or finishing, crash-only (rule 20) applies rather than in-process rollback.
+19. **A cleanup that cannot stop the slice, and orphan charge retention** (R7-2, review 0012 blocker 1).
     - A preparation reads the slice's population even when its inspection failed.
     - If the slice is populated, or its `cgroup.events` is unreadable, the daemon:
       - releases the hold, so other preparations go on;
       - reports `orphan_slice` (warning) and lists the slice in `status.unleased_slices`;
-      - keeps the slice's capacity charged through the orphan path while it exists;
+      - keeps the slice's declared capacity charged through the orphan path while it exists;
       - never stops it.
     - An unreadable slice also raises an `enforcement_error` (alert) naming it (`read_cgroup` or `stop_unit`).
     - A `StopUnit` that keeps failing keeps the hold, retries every 5 s, and raises an `enforcement_error` `{operation: stop_unit}` (alert) by the third failed retry at the latest.
-20. **No writer-side state outlives a failed commit** (R7-1, the 4e principle).
-    - A commit that fails when a preparation or its cleanup finishes (due work included) must not drop the completion. `preparing`, the cleanup hold and their flags are either committed with the state or rolled back.
-    - Once the store recovers, without a restart:
-      - the lease is prepared again and granted;
-      - the hold is released;
-      - other requests are prepared.
-    - Recovery must not depend on a timer armed at the moment of the failure: T-3 runs on a deaf clock up to the failure (the writer re-arms its timer on every command).
-21. **memory.events baseline** (R7-3). Reconcile, phase B and the rescan after a notifier overflow set a lease's baseline only when it has none. Otherwise their sample goes through the growth check, so growth that the lost events hid raises the one `lease_mem_throttled`.
+    - **Orphan charge survives restart and failed cleanup (blocker 1):** a populated orphan keeps its declared capacity charge across a same-boot restart (phase B recovers it from the database) and across failed `StopUnit` retries during live reconcile until cleanup confirms the slice is gone.
+20. **Crash-only on failed writer commits (D-093, amendment 4a7; replaces the 4e rollback rule).**
+    - (a) Whenever a writer commit to SQLite fails, the writer does not roll back in-memory state. The daemon stops serving, issues no grant, preparation, or `StopUnit` after the failure, and `Daemon.Run` returns a non-nil fatal error within the existing liveness deadline.
+    - (b) A fresh daemon started on the same database and host state reconstructs the correct state via startup reconcile (phase A and phase B) — covering preparation in flight, cleanup in flight, a populated or unreadable orphan, repeated `StopUnit` failures with an alert pending, try-once with a hold, S-4 (failed grant commit), and S-11 (failed terminal commits).
+21. **memory.events baseline and drain-pass growth** (R7-3, review 0012 finding 6). Reconcile, phase B and the rescan after a notifier overflow set a lease's baseline only when it has none. Otherwise their sample goes through the growth check, so growth that lost events hid raises the one `lease_mem_throttled`. When the 10 s periodic reinspection sees `high`/`max` growth and an empty draining slice in the same pass, it keeps the growth (emits `lease_mem_throttled` and increments the metric counter before ending the drain).
 
 ## Deterministic time
 The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go` is carried over unchanged).
@@ -143,10 +140,10 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestS1NoNestedAcquisitionCanWait` (S-1, S-1b) | fence_test.go | **S-1** (step 3 via `Inherited().Covers`), **S-1b**; §2 (X-4, G-11), §5.4, §6; FR-19, FR-32, FR-47 |
 | `TestS2PostPlacementFencing` (2a, 2b, 2c ×3 orders, 2d) | fence_test.go | **S-2a–d**; §3, §7.2 (X-5), §13; client-integration §0 (77); FR-17, FR-20, FR-21, FR-25 |
 | `TestS3LostDBusReply` (S-3, 3b, 3c, 3d, 3e, 3f fail-closed, 3g failed try-once) | prep_test.go | **S-3, S-3b–e**; §7.1 (X-6), §15; review 0010 R6-11, R6-13; FR-48, FR-49 |
-| `TestS4FailedGrantCommit` (S-4, variant ×2) | prep_test.go | **S-4** + variant; §7.1 step 5, §9, §14; FR-67, FR-91 |
+| `TestS4FailedGrantCommit` | prep_test.go | **S-4** under crash-only (D-093); §7.1, §8; pinned rule 20 |
 | `TestS8TryOnceBehindAPreparation` (S-8, 8b–8e) | prep_test.go | **S-8** at daemon level; §5.4 (G-4, V-1), §7.1; FR-14, FR-33, FR-35 |
 | `TestS9RestartWhileDBusIsDown` | reclaim_test.go | **S-9**; §8 (G-6, V-13), §9; client-integration §0 (69); FR-21, FR-63, FR-77 |
-| `TestS11TerminalEventsCarryUsage` (5 holding paths, step 2) | terminal_test.go | **S-11** incl. `draining`; §3, §13 (V-2); FR-26, FR-65, FR-87, FR-91 |
+| `TestS11TerminalEventsCarryUsage` (5 holding paths incl. crash-only failed commits, step 2) | terminal_test.go | **S-11** incl. `draining` and D-093 crash-only; §3, §13 (V-2); FR-26, FR-65, FR-87, pinned rule 20 |
 | `TestS13ResetReceipt` (S-13, 13b, 13c) | reclaim_test.go | **S-13, 13b, 13c**; §8, §13 (V-8); FR-61, FR-62, FR-87 |
 | `TestS15ConfirmWaitsForSliceVerification` (steps 1–4, 15b, 15c, step 7) | reclaim_test.go | **S-15, 15b, 15c, seam rule**; §7.2 (V-13), §8, §15; FR-20, FR-62, FR-63 |
 | `TestSeamRuleHook`, `TestPortsAreUsedOutsideWriteTransactions` | exec_test.go | §15 seam rule; §1, §7.1, §8, §13 |
@@ -159,18 +156,21 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestLiveReconcileOrphans` | coverage_test.go | **`orphan_slice`** (live rule); §7.1, §8; FR-62 |
 | `TestManagerRestartReset` (new pid; same pid, new start ticks) | coverage_test.go | **manager-restart reset**; §8 phase A (H-15), §13; FR-61, FR-87 |
 | `TestUnstoppableCleanup` (populated, unreadable, StopUnit keeps failing) | amend4a5_test.go | review 0011 T-2, R7-2; §3, §7.1, §8; FR-62; pinned rules 18, 19 |
-| `TestDueWorkFailsAtPrepFinish` (at preparation finish, at cleanup finish) | amend4a5_test.go | review 0011 T-3, R7-1; §7.1, §9; pinned rule 20 |
+| `TestCrashOnlyFailedCommit` (preparation in flight, cleanup in flight, populated orphan, unreadable orphan, repeated StopUnit failures with alert pending, try-once with hold) | amend4a5_test.go | D-093, review 0012 findings 2–5, plan/f2-04f-crash-only.md; pinned rule 20 |
+| `TestOrphanKeepsCapacityCharge` (after a same-boot restart, while empty orphan StopUnit fails during live reconcile) | amend4a5_test.go | review 0012 blocker 1; §8; pinned rule 19 |
+| `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | amend4a5_test.go | review 0012 finding 6; §8; FR-89; pinned rules 14, 21 |
 | `TestTryOnceUnderCleanupHold` (try-once fails closed under a hold; a preparation waits for its slice's stop) | amend4a5_test.go | review 0011 T-4; §5.4, §7.1; R6-5; pinned rules 9, 17, 18 |
 | `TestMemEventsBaselineSurvivesRescan` | amend4a5_test.go | review 0011 R7-3 (R6-17); §8; FR-89; pinned rules 14, 21 |
 
-### Tests that fail until the 4e implementation follows (amendment 4a5)
+### Tests that fail until the 4f implementation follows (amendment 4a7)
 | test | fails because |
 |---|---|
-| `TestS3LostDBusReply/3f…` | T-1: the hold sets a global `EnforcementDown`, so N waits `enforcement_unavailable` instead of `cpu_capacity` (rule 18) |
-| `TestUnstoppableCleanup/the_slice_is_populated`, `…/cgroup.events_is_unreadable` | R7-2: the hold never releases and no `orphan_slice` is reported (rule 19) |
-| `TestUnstoppableCleanup/StopUnit_keeps_failing` | R7-2: no alert while the cleanup keeps failing (rule 19) |
-| `TestDueWorkFailsAtPrepFinish/at_preparation_finish`, `…/at_cleanup_finish` | R7-1: the failed due-work commit drops the completion, and `preparing` or the hold stays set (rule 20) |
-| `TestMemEventsBaselineSurvivesRescan` | R7-3: the rescan overwrites the baseline, so no alert (rule 21) |
+| `TestS4FailedGrantCommit` | D-093: failed grant commit does not exit `Daemon.Run` fatally; it keeps serving and rolls back / stops the slice (rule 20) |
+| `TestS11TerminalEventsCarryUsage/granted_→_released…`, `…/draining_→_released…`, `…/draining_→_revoked…` | D-093: failed terminal commits do not exit `Daemon.Run` fatally (rule 20) |
+| `TestCrashOnlyFailedCommit` (all 6 subtests: `preparation_in_flight`, `cleanup_in_flight`, `populated_orphan`, `unreadable_orphan`, `repeated_StopUnit_failures_with_an_alert_pending`, `try-once_with_a_hold`) | D-093: failed writer commits do not exit `Daemon.Run` fatally (rule 20) |
+| `TestOrphanKeepsCapacityCharge/after_a_same-boot_restart` | review 0012 blocker 1: phase B copies orphan charges only from the empty in-memory map, dropping the orphan's charge (rule 19) |
+| `TestOrphanKeepsCapacityCharge/while_empty_orphan_StopUnit_fails_during_live_reconcile` | review 0012 blocker 1: live reconcile omits an empty orphan whose `StopUnit` fails, dropping its charge while the slice still exists (rule 19) |
+| `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | review 0012 finding 6: periodic reinspection ends the draining lease before applying the sampled throttle alert, discarding `lease_mem_throttled` (rule 21) |
 
 ## ADR-0001 §16 row 4 → tests (AC-2)
 | §16 row 4 item | tests |
