@@ -24,8 +24,11 @@ import (
 // repoRoot is the module root, relative to this package directory (go test runs in acceptance/step1).
 const repoRoot = "../.."
 
-// contractPkg is the import path of the package that holds the generated types.
+// contractPkg is the import path of the contract package: the registry, the decoders and the public type names.
 const contractPkg = "github.com/Shiftuia/hostres/contractv1"
+
+// typesPkg is the validator-free leaf that declares the generated models; contractv1 aliases them (amendment 3i-a).
+const typesPkg = contractPkg + "/types"
 
 const (
 	schemaSuffix = ".schema.json"

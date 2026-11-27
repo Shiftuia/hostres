@@ -121,7 +121,8 @@ func TestInvalidExamplesRejected(t *testing.T) {
 }
 
 // checkGeneratedType asserts that a decoded value is a non-nil value of a named type declared in package
-// contractv1 (a pointer to one is fine) and returns that type.
+// contractv1 or in its models leaf contractv1/types (a pointer to one is fine) and returns that type. contractv1
+// aliases the leaf types, so a decoded value reports the leaf's PkgPath (amendment 3i-a).
 func checkGeneratedType(t *testing.T, v any) reflect.Type {
 	t.Helper()
 	if v == nil {
@@ -137,8 +138,9 @@ func checkGeneratedType(t *testing.T, v any) reflect.Type {
 		}
 		rt = rt.Elem()
 	}
-	if rt.Name() == "" || rt.PkgPath() != contractPkg {
-		t.Errorf("decoded value has type %s (package %q); want a named type of package %s", rt, rt.PkgPath(), contractPkg)
+	if rt.Name() == "" || (rt.PkgPath() != contractPkg && rt.PkgPath() != typesPkg) {
+		t.Errorf("decoded value has type %s (package %q); want a named type of package %s or %s",
+			rt, rt.PkgPath(), contractPkg, typesPkg)
 		return nil
 	}
 	return rt

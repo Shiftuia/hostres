@@ -14,7 +14,7 @@ The tests read `contracts/v1/*.schema.json`, `contracts/examples/**` (the brief 
 
 ### Module and package
 - `go.mod`: `module github.com/Shiftuia/hostres`, `go 1.27` (or `1.27.x`).
-- Package `github.com/Shiftuia/hostres/contractv1` holds the generated types, committed, with at least one file carrying the standard `// Code generated ... DO NOT EDIT.` line before `package`.
+- Package `github.com/Shiftuia/hostres/contractv1` holds the registry, the decoders and the public type names, committed, with at least one file carrying the standard `// Code generated ... DO NOT EDIT.` line before `package`. The generated models live in its leaf `contractv1/types`, and `contractv1` aliases them (amendment 3i-a, below).
 
 ### The registry (hand-written, for example `contractv1/registry.go`)
 Generated type names are not predictable, so the tests go through one map and never name a generated type:
@@ -28,7 +28,7 @@ var Decoders = map[string]func([]byte) (any, error){
 }
 ```
 - **Keys:** exactly the file names of `contracts/v1/*.schema.json` except `common.schema.json`, which holds `$defs` only and is not a message. That is 20 keys today; adding a schema means adding a key.
-- **Value returned on success:** a non-nil value, or pointer to a value, of a **named type declared in package `contractv1`**. Each schema has its own type, so two schemas never decode into the same type.
+- **Value returned on success:** a non-nil value, or pointer to a value, of a **named type declared in package `contractv1` or its leaf `contractv1/types`**. Through an alias the value reports `PkgPath` `.../contractv1/types`; decoding stays in `contractv1`. Each schema has its own type, so two schemas never decode into the same type.
 - **Strict decoding.** The decoder returns an error for any input the schema rejects. That includes:
   - every `invalid-*.json` example: **no invalid example is exempt**, because ADR-0001 §15 names none that only a schema validator catches;
   - an unknown member in any object, at any depth: every object in `contracts/v1` is closed, event payloads included once `kind` selects their shape;
@@ -46,13 +46,20 @@ var Decoders = map[string]func([]byte) (any, error){
   - everything else must match: `0`, `false`, `""` and `[]` are not "absent". So `wait_timeout_s: 0` (try once) must survive, and a required `blocked_by: []` must not be dropped.
 
 ### Typed enums (so `exhaustive` can check switches)
-For every string enum that a message can carry outside conditional rules, `contractv1` (or its leaf `contractv1/enum`, see below) declares a named type whose string constants (`const X T = "v"` or `const X = T("v")`) are **exactly** the enum's values. The type name can be anything. There are 24 such enums today: actor, class, end_reason, error_code, gpu, lease_state, mode, outcome, reason_code, resource, session_end_reason, session_state, severity, switch_key, tenant and wait_reason (all from `common.schema.json`); event `kind`; health `status`, `checks[].check` and `checks[].result`; release-receipt `state` and `end_reason`; status `capacity.gpu.scan.scan_scope`; and switch-record `source`. The enums inside event payloads (`cause`, `reset_cause`, `operation`) are reached only through the `allOf` rules on `kind`, so they need not be typed. The decoders still reject unknown values there (`TestUnknownEnumValuesRejected` covers `payload/cause`).
+For every string enum that a message can carry outside conditional rules, `contractv1` (or one of its leaves `contractv1/enum` and `contractv1/types`, see below) declares a named type whose string constants (`const X T = "v"` or `const X = T("v")`) are **exactly** the enum's values. The type name can be anything. There are 24 such enums today: actor, class, end_reason, error_code, gpu, lease_state, mode, outcome, reason_code, resource, session_end_reason, session_state, severity, switch_key, tenant and wait_reason (all from `common.schema.json`); event `kind`; health `status`, `checks[].check` and `checks[].result`; release-receipt `state` and `end_reason`; status `capacity.gpu.scan.scan_scope`; and switch-record `source`. The enums inside event payloads (`cause`, `reset_cause`, `operation`) are reached only through the `allOf` rules on `kind`, so they need not be typed. The decoders still reject unknown values there (`TestUnknownEnumValuesRejected` covers `payload/cause`).
 
 ### The enum leaf package (amendment 2c)
 The enums that package `policy` shares with the contract live in the validator-free leaf `github.com/Shiftuia/hostres/contractv1/enum`: class, tenant, mode, resource, wait_reason and end_reason, the Go types `Class`, `Tenant`, `Mode`, `Resource`, `WaitReason` and `EndReason`. Any other enum `policy` comes to need joins them.
 - The leaf imports nothing from this module, nothing whose path names jsonschema, and no `os`, `io`, `net` or `regexp` package.
 - `contractv1` aliases each leaf type (`type Class = enum.Class`) and may re-export its constants, so `contractv1.ClassWork` keeps compiling.
 - `make contracts` must still reproduce `contractv1/` byte for byte, the leaf included (`TestGeneratedCodeIsCurrent`).
+
+### The models leaf (amendment 3i-a)
+faro's pure core (NFR-6) imports the hostres models without the validator. So the generated models live in the leaf `github.com/Shiftuia/hostres/contractv1/types`, package `types`. It holds models only.
+- `go list -deps ./contractv1/types` (std included, on the host and for `darwin/arm64`) is **exactly** `contractv1/enum` and `contractv1/types`. There are no std packages at all, because JSON struct tags need no import. The shared enums therefore come from `contractv1/enum` (`type Class = enum.Class`). If a std package ever proves unavoidable, an acceptance amendment names it in `typesLeafStd`. It is never `fmt`, `encoding/json`, `reflect`, `os`, `io/fs`, `net/...`, `regexp`, `math/rand`, `unsafe` or `syscall`.
+- `contractv1` keeps each exported leaf type name as an alias (`type X = types.X`), not as a type of its own.
+- `Timestamp` is a plain string type in the leaf (`type Timestamp string`). Parsing the wire text is the free function `contractv1.ParseTimestamp(types.Timestamp) (time.Time, error)`, which replaces the method `Timestamp.Time()`.
+- `make contracts` reproduces the leaf and the aliases byte for byte (`TestGeneratedCodeIsCurrent` already covers everything under `contractv1/`).
 
 ### Tooling
 - `Makefile` targets `contracts` (generate `contractv1`) and `check` (run `scripts/check.sh`).
@@ -87,6 +94,8 @@ The enums that package `policy` shares with the contract live in the validator-f
 | `TestNoGoFileImportsRegexp` | source_test.go | NFR-17; brief (anti-regex check as a test) |
 | `TestSchemaEnumsAreTypedConstants` | source_test.go | brief item 4 (`exhaustive` on enums); NFR-11 |
 | `TestSharedEnumsLiveInLeafPackage` | source_test.go | review 0007 leaf package (amendment 2c); NFR-15 |
+| `TestTypesLeafDepsAreExactlyLeaves` | types_leaf_test.go | brief f2-03i-a (models only); NFR-6; NFR-15; NFR-17 |
+| `TestContractAliasesTypesLeaf` | types_leaf_test.go | brief f2-03i (public API kept); brief f2-03i-a (`Timestamp`, `ParseTimestamp`) |
 | `TestGoModule` | tooling_test.go | brief item 1; §16 row 1 |
 | `TestMakeTargets` | tooling_test.go | brief items 2 and 4 |
 | `TestCheckScriptRunsStepsInOrder` | tooling_test.go | brief item 4 |
@@ -140,6 +149,13 @@ Every mutation row was checked against the schemas, using draft 2020-12 with the
   - `TestSharedEnumsLiveInLeafPackage` pins the leaf, its imports, its six enums and the aliases in `contractv1`.
 
   It fails until the leaf exists. The R3-n policy and store findings are in `acceptance/step2/`.
+- **3i-a, models leaf (brief `plan/f2-03i-a-acceptance-amend.md`).** Step 3i moves the generated models into `contractv1/types` and aliases them in `contractv1`. Changes:
+  - `checkGeneratedType` accepts a named type of `contractv1` or `contractv1/types`;
+  - `typedStringConstants` also reads `contractv1/types`;
+  - `TestTypesLeafDepsAreExactlyLeaves` pins the leaf's whole closure;
+  - `TestContractAliasesTypesLeaf` pins the aliases, the plain `Timestamp` and `ParseTimestamp`.
+
+  Both new tests fail until the leaf exists. No acceptance test called `Timestamp.Time()`, so none needed rewriting.
 
 ## Not covered here (later steps)
 - The cross-field invariants of `grant` (for example env `HOSTRES_SLICE` = `slice`, and the thread variables = `threads`). The schema leaves them to Go tests of the daemon's grant code (step 3 and step 4).

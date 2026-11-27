@@ -89,14 +89,20 @@ const leafDir = "contractv1/enum"
 
 const thisModule = "github.com/Shiftuia/hostres"
 
-// typedStringConstants returns, for each named type in package contractv1 or its leaf contractv1/enum, the set of
-// string constant values declared with that type (`const X T = "v"` or `const X = T("v")`). Keys are
-// "<dir>.<type>", so a contractv1 alias and its leaf type never merge. Test files are ignored.
+// typesDir is the validator-free models leaf that contractv1 aliases (amendment 3i-a).
+const typesDir = "contractv1/types"
+
+// typedStringConstants returns, for each named type in package contractv1 or its leaves contractv1/enum and
+// contractv1/types, the set of string constant values declared with that type (`const X T = "v"` or
+// `const X = T("v")`). Keys are "<dir>.<type>", so a contractv1 alias and its leaf type never merge. Test files
+// are ignored.
 func typedStringConstants(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	out := typedStringConstantsIn(t, "contractv1")
-	if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(leafDir))); err == nil {
-		maps.Copy(out, typedStringConstantsIn(t, leafDir))
+	for _, leaf := range []string{leafDir, typesDir} {
+		if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(leaf))); err == nil {
+			maps.Copy(out, typedStringConstantsIn(t, leaf))
+		}
 	}
 	return out
 }
@@ -224,8 +230,8 @@ func reachableStringEnums(t *testing.T) map[string]string {
 
 // TestSchemaEnumsAreTypedConstants: for every string enum a message can carry (24 today: the enums of
 // common.schema.json that messages use, event kind, and the inline enums of health, release-receipt, status and
-// switch-record), package contractv1 or its leaf contractv1/enum declares a named type whose string constants are
-// exactly the enum values. Any type name is accepted. Spec: brief f2-01a item 4 (`exhaustive` on enums needs typed
+// switch-record), package contractv1 or one of its leaves contractv1/enum and contractv1/types declares a named
+// type whose string constants are exactly the enum values. Any type name is accepted. Spec: brief f2-01a item 4 (`exhaustive` on enums needs typed
 // enums); NFR-11; brief f2-02c item 8 (the shared enums move to the leaf).
 func TestSchemaEnumsAreTypedConstants(t *testing.T) {
 	enums := reachableStringEnums(t)
