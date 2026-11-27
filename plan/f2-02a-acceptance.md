@@ -52,3 +52,5 @@ Tests are expected to fail to compile until the implementation exists; say so. T
 - **AC-1:** the tests and README exist, and every test cites its spec item.
 - **AC-2:** S-8 and S-14 are covered in full, plus the property list above.
 - **AC-3:** committed and pushed. Nothing outside `acceptance/step2/` changes, apart from a `plan/` brief pointer.
+
+Result: [`acceptance/step2/README.md`](../acceptance/step2/README.md) (interface, pinned semantics, test map) and [`acceptance/step2/REPORT.md`](../acceptance/step2/REPORT.md).
