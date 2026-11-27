@@ -101,6 +101,9 @@ type Daemon struct {
 	// Monotonic generation counter for GPU scan worker results (R6-14).
 	gpuScanGenSeq atomic.Uint64
 
+	// Monotonic generation counter for per-slice confirm fencing (review 0013 principle 3).
+	confirmGenSeq atomic.Uint64
+
 	// snap is an immutable committed snapshot swapped atomically by the writer after each commit (R4-6).
 	snap atomic.Pointer[readSnapshot]
 
@@ -137,6 +140,7 @@ type Daemon struct {
 
 type sliceTrackState struct {
 	gen        uint64
+	confirmGen uint64
 	prepActive bool
 	stopActive bool
 	stopDone   chan struct{}
@@ -269,6 +273,25 @@ func (d *Daemon) sliceGen(sliceName string) (gen uint64, rescanGen uint64) {
 	rescanGen = d.rescanGen
 	d.sliceMu.Unlock()
 	return gen, rescanGen
+}
+
+func (d *Daemon) sliceConfirmGen(sliceName string) uint64 {
+	d.sliceMu.Lock()
+	var cg uint64
+	if st, ok := d.sliceTrack[sliceName]; ok {
+		cg = st.confirmGen
+	}
+	d.sliceMu.Unlock()
+	return cg
+}
+
+func (d *Daemon) bumpSliceConfirmGen(sliceName string) uint64 {
+	next := d.confirmGenSeq.Add(1)
+	d.sliceMu.Lock()
+	st := d.getSliceTrackLocked(sliceName)
+	st.confirmGen = next
+	d.sliceMu.Unlock()
+	return next
 }
 
 func (d *Daemon) bumpSliceRemoval(sliceName, leaseID string, markInvalidation bool) uint64 {
@@ -700,6 +723,26 @@ func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) err
 				otherMode = l.Mode.String
 			}
 		}
+		if d.cfg.Mode == contractv1.ModeSlots {
+			orphans, err := q.ListOrphanSlices(ctx)
+			if err != nil {
+				return err
+			}
+			for _, o := range orphans {
+				if o.Charged != 0 {
+					conflicting = append(conflicting, o.Unit)
+					otherMode = string(contractv1.ModeCgroup)
+				}
+			}
+			preps, err := q.ListSlicePreparations(ctx)
+			if err != nil {
+				return err
+			}
+			for _, p := range preps {
+				conflicting = append(conflicting, p.Unit)
+				otherMode = string(contractv1.ModeCgroup)
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -707,7 +750,8 @@ func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) err
 	}
 	if len(conflicting) > 0 {
 		slices.Sort(conflicting)
-		return fmt.Errorf("daemon: refusing mode change to %s while non-terminal leases granted under %s survive: %s",
+		conflicting = slices.Compact(conflicting)
+		return fmt.Errorf("daemon: refusing mode change to %s while non-terminal leases or cgroup charges from %s survive: %s",
 			d.cfg.Mode, otherMode, strings.Join(conflicting, ", "))
 	}
 	return nil

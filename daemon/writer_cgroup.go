@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 
@@ -245,6 +246,49 @@ func effectiveTerminalUsage(ws *writerState, leaseID string, observed sliceUsage
 	return observed
 }
 
+func cgroupIDSQL(id cgroupIdentity) (sql.NullInt64, sql.NullInt64) {
+	if !id.valid || !id.hasInode || id.dev > math.MaxInt64 || id.ino > math.MaxInt64 {
+		return sql.NullInt64{}, sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(id.dev), Valid: true}, sql.NullInt64{Int64: int64(id.ino), Valid: true}
+}
+
+func cgroupIDDiffersFromLease(l store.Lease, id cgroupIdentity) bool {
+	dev, ino := cgroupIDSQL(id)
+	if !dev.Valid {
+		return false
+	}
+	return !l.CgroupDev.Valid || !l.CgroupIno.Valid || l.CgroupDev.Int64 != dev.Int64 || l.CgroupIno.Int64 != ino.Int64
+}
+
+func persistLeaseCgroupIDTx(ctx context.Context, tx store.Tx, leaseID string, id cgroupIdentity) error {
+	dev, ino := cgroupIDSQL(id)
+	if !dev.Valid {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE leases SET cgroup_dev = ?, cgroup_ino = ?
+		WHERE id = ? AND state IN ('granted', 'draining')`,
+		dev, ino, leaseID)
+	return err
+}
+
+func persistLeaseCountersLostTx(ctx context.Context, tx store.Tx, leaseID string) error {
+	_, err := tx.ExecContext(ctx, `
+		UPDATE leases SET counters_lost = 1
+		WHERE id = ? AND state IN ('granted', 'draining')`,
+		leaseID)
+	return err
+}
+
+func persistLeaseMemBaselineIfNullTx(ctx context.Context, tx store.Tx, leaseID string, ev sliceMemEvents) error {
+	_, err := tx.ExecContext(ctx, `
+		UPDATE leases SET mem_high_baseline = ?, mem_max_baseline = ?
+		WHERE id = ? AND state IN ('granted', 'draining') AND mem_high_baseline IS NULL`,
+		ev.high, ev.max, leaseID)
+	return err
+}
+
 func (d *Daemon) transitionToDrainingTx(
 	ctx context.Context,
 	tx store.Tx,
@@ -374,40 +418,63 @@ func drainingFinalState(pendingReason string) (contractv1.LeaseState, enum.EndRe
 
 // Restore the declared charge even when the lease is already terminal
 // (for example a try-once preparation). Foreign slices have no lease row.
+// Persists orphan rows into orphan_slices so charges and visibility survive restarts (review 0013 principle 1).
 func recordOrphansTx(ctx context.Context, tx store.Tx, ids *uuidv7Source, ws *writerState, observations []orphanObservation, now int64) error {
+	q := store.NewQueries(tx)
 	for _, obs := range observations {
-		if ws.updateKnownOrphan(obs) {
+		if obs.pop == popAbsent {
+			if err := q.DeleteOrphanSlice(ctx, obs.name); err != nil {
+				return err
+			}
+			delete(ws.orphanCharges, obs.name)
+			delete(ws.unleasedSlices, obs.name)
+			continue
+		}
+		populated := int64(0)
+		if obs.pop != popEmpty {
+			populated = 1
+		}
+		if us, ok := ws.unleasedSlices[obs.name]; ok {
+			if us.Populated != (populated != 0) {
+				us.Populated = populated != 0
+				ws.unleasedSlices[obs.name] = us
+				if err := q.UpdateOrphanSlicePopulated(ctx, store.UpdateOrphanSlicePopulatedParams{
+					Populated: populated,
+					Unit:      obs.name,
+				}); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		class, lid, _ := parseLeaseSliceName(obs.name)
-		l, err := store.NewQueries(tx).GetLeaseByID(ctx, lid)
+		l, err := q.GetLeaseByID(ctx, lid)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		var leaseIDNull sql.NullString
+		var charged int64
 		if err == nil && enum.Class(l.Class) == class && !l.GrantedAtMs.Valid {
 			ws.orphanCharges[obs.name] = orphanCharge{leaseID: l.ID, seq: l.Seq, sliceName: obs.name, need: needFromLease(l)}
+			leaseIDNull = sql.NullString{String: l.ID, Valid: true}
+			charged = 1
 		}
-		us := contractv1.UnleasedSlice{Unit: contractv1.UnitName(obs.name), Populated: obs.pop != popEmpty, FirstSeen: tsFromMs(now)}
+		if err := q.UpsertOrphanSlice(ctx, store.UpsertOrphanSliceParams{
+			Unit:          obs.name,
+			LeaseID:       leaseIDNull,
+			FirstSeenAtMs: now,
+			Populated:     populated,
+			Charged:       charged,
+		}); err != nil {
+			return err
+		}
+		us := contractv1.UnleasedSlice{Unit: contractv1.UnitName(obs.name), Populated: populated != 0, FirstSeen: tsFromMs(now)}
 		ws.unleasedSlices[obs.name] = us
 		if err := insertEventTx(ctx, tx, ids, ws, now, contractv1.KindOrphanSlice, nil, nil, us); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (ws *writerState) updateKnownOrphan(obs orphanObservation) bool {
-	if obs.pop == popAbsent {
-		delete(ws.orphanCharges, obs.name)
-		delete(ws.unleasedSlices, obs.name)
-		return true
-	}
-	us, ok := ws.unleasedSlices[obs.name]
-	if ok {
-		us.Populated = obs.pop != popEmpty
-		ws.unleasedSlices[obs.name] = us
-	}
-	return ok
 }
 
 func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
@@ -445,6 +512,9 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 
 		for _, lid := range res.countersLostIDs {
 			next.leaseCountersLost[lid] = true
+			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+				return err
+			}
 		}
 
 		for _, lid := range res.verifiedIDs {
@@ -468,11 +538,20 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			if cgID, ok := res.verifiedCgroup[lid]; ok && cgID.valid {
 				if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 					next.leaseCountersLost[lid] = true
+					if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+						return err
+					}
 				}
 				next.leaseCgroupID[lid] = cgID
+				if cgroupIDDiffersFromLease(l, cgID) {
+					if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
+						return err
+					}
+				}
 			}
 		}
-		// R7-3 (pinned rule 21): Set memory.events baseline only when absent; otherwise route through growth check.
+		// R7-3 / review 0013 principle 2: On restart, baseline comes from DB (restored in phase A),
+		// never overwritten by the first sample. Only persist when no baseline existed in DB.
 		memIDs := make([]string, 0, len(res.memSamples))
 		for lid := range res.memSamples {
 			memIDs = append(memIDs, lid)
@@ -483,6 +562,9 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			prev, hasBase := next.leaseMemBaseline[lid]
 			if !hasBase {
 				next.leaseMemBaseline[lid] = mp.ev
+				if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, lid, mp.ev); err != nil {
+					return err
+				}
 			} else if mp.ev.high > prev.high || mp.ev.max > prev.max {
 				if err := d.applyThrottleAlertTx(req.ctx, tx, idSrc, &next, mp, nowWallMs); err != nil {
 					return err
@@ -534,6 +616,10 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 		}
 
 		if err := recordOrphansTx(req.ctx, tx, idSrc, &next, res.orphans, nowWallMs); err != nil {
+			return err
+		}
+		// All preparations from prior starts have been inspected by phase B; clear them before runPassTx.
+		if err := q.ClearSlicePreparations(req.ctx); err != nil {
 			return err
 		}
 
@@ -635,13 +721,22 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			return err
 		}
 
-		// Record populated/unreadable orphan discovered during prep (R6-2, R7-2, pinned rule 19).
+		// Record populated/unreadable orphan discovered during prep (R6-2, R7-2, pinned rule 19, review 0013 principle 1).
 		if pf.orphanPopulated != "" {
 			next.orphanCharges[pf.orphanPopulated] = orphanCharge{
 				leaseID:   l.ID,
 				seq:       l.Seq,
 				sliceName: pf.orphanPopulated,
 				need:      needFromLease(l),
+			}
+			if err := q.UpsertOrphanSlice(req.ctx, store.UpsertOrphanSliceParams{
+				Unit:          pf.orphanPopulated,
+				LeaseID:       sql.NullString{String: l.ID, Valid: true},
+				FirstSeenAtMs: nowWallMs,
+				Populated:     1,
+				Charged:       1,
+			}); err != nil {
+				return err
 			}
 			if _, exists := next.unleasedSlices[pf.orphanPopulated]; !exists {
 				us := contractv1.UnleasedSlice{
@@ -721,13 +816,27 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 					memHighNull = sql.NullInt64{Int64: pf.wantProps.memHighMiB, Valid: true}
 					memMaxNull = sql.NullInt64{Int64: pf.wantProps.memMaxMiB, Valid: true}
 				}
+				cgDevNull, cgInoNull := cgroupIDSQL(pf.cgID)
+				initMemBase := sliceMemEvents{}
+				if pf.hasInitialMemEv {
+					initMemBase = pf.initialMemEv
+				}
 				if _, err := tx.ExecContext(req.ctx, `
 					UPDATE leases SET state = 'granted', granted_at_ms = ?, granted_boot_ms = ?,
 					       mode = 'cgroup', cpu_weight = ?, mem_high_mib = ?, mem_max_mib = ?,
-					       verified_epoch = ?, wait_mark_boot_ms = NULL, published_reasons_json = NULL,
+					       verified_epoch = ?, cgroup_dev = ?, cgroup_ino = ?,
+					       mem_high_baseline = ?, mem_max_baseline = ?,
+					       wait_mark_boot_ms = NULL, published_reasons_json = NULL,
 					       rev = rev + 1
 					WHERE id = ? AND state = 'queued'`,
-					nowWallMs, nowBootMs, int64(pf.wantProps.cpuWeight), memHighNull, memMaxNull, next.epoch, l.ID); err != nil {
+					nowWallMs, nowBootMs, int64(pf.wantProps.cpuWeight), memHighNull, memMaxNull,
+					next.epoch, cgDevNull, cgInoNull, initMemBase.high, initMemBase.max, l.ID); err != nil {
+					return err
+				}
+				if err := q.DeleteSlicePreparation(req.ctx, pf.sliceName); err != nil {
+					return err
+				}
+				if err := q.DeleteOrphanSlice(req.ctx, pf.sliceName); err != nil {
 					return err
 				}
 				// The verified empty slice now belongs to the granted lease.
@@ -739,9 +848,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				if pf.cgID.valid {
 					next.leaseCgroupID[l.ID] = pf.cgID
 				}
-				if pf.hasInitialMemEv {
-					next.leaseMemBaseline[l.ID] = pf.initialMemEv
-				}
+				next.leaseMemBaseline[l.ID] = initMemBase
 				if l.MaxHoldS.Valid && !l.HoldOverdueAlertedAtMs.Valid {
 					next.grantedAlerts[l.ID] = grantedAlertInfo{
 						alertOriginBootMs: nowBootMs,
@@ -765,6 +872,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				}
 				outcome = prepOutcomeGranted
 			} else {
+				if err := q.DeleteSlicePreparation(req.ctx, pf.sliceName); err != nil {
+					return err
+				}
 				outcome = prepOutcomeAborted
 			}
 		} else {
@@ -787,6 +897,10 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 					seq:           l.Seq,
 					gen:           pf.verifiedGen,
 					startedBootMs: pf.startedBootMs,
+				}
+			} else {
+				if err := q.DeleteSlicePreparation(req.ctx, pf.sliceName); err != nil {
+					return err
 				}
 			}
 			op := pf.failOp
@@ -867,45 +981,6 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 
 	isOrphan := done.outcome == prepCleanupOrphanPopulated || done.outcome == prepCleanupOrphanUnreadable
 
-	// Check whether releasing prepCleanup produces any DB state change (step-3 pinned rule 2).
-	needWrite := isOrphan
-	if !needWrite {
-		if snap := d.snap.Load(); snap != nil {
-			hasQueued := false
-			for _, l := range snap.activeLeases {
-				if contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
-					hasQueued = true
-					break
-				}
-			}
-			if hasQueued {
-				cgAfter := d.ws.cgroupInput()
-				cgAfter.prepCleanup = nil
-				pSnap := d.buildPolicySnapshotFromData(
-					snap.cpuCapacity, snap.paused, snap.activeLeases, snap.activeWaits,
-					mem, d.ws.hasGPU, d.ws.leaseGrantedBoot, d.ws.leasePublished,
-					d.ws.gpuLockDelayUntilBoot, cgAfter,
-				)
-				dec, passErr := safePass(pSnap, nowBootMs)
-				if passErr != nil || len(dec.TimedOut) > 0 || len(dec.Granted) > 0 || dec.Prepare != "" {
-					needWrite = true
-				} else {
-					for _, w := range dec.Waits {
-						if w.Changed {
-							needWrite = true
-							break
-						}
-					}
-				}
-			}
-		}
-	}
-	if !needWrite {
-		d.ws.prepCleanup = nil
-		d.publishSnapshotNoTx()
-		return writerResp{status: http.StatusOK}
-	}
-
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
@@ -917,13 +992,26 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	var committedSnap *readSnapshot
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		q := store.NewQueries(tx)
+		if err := q.DeleteSlicePreparation(req.ctx, hold.sliceName); err != nil {
+			return err
+		}
 		if isOrphan {
-			// R7-2 (pinned rule 19): release hold, report orphan_slice, keep capacity charged through orphan path.
+			// R7-2 (pinned rule 19, review 0013 principle 1): release hold, persist orphan_slice, keep capacity charged.
 			next.orphanCharges[hold.sliceName] = orphanCharge{
 				leaseID:   hold.leaseID,
 				seq:       hold.seq,
 				sliceName: hold.sliceName,
 				need:      hold.need,
+			}
+			if err := q.UpsertOrphanSlice(req.ctx, store.UpsertOrphanSliceParams{
+				Unit:          hold.sliceName,
+				LeaseID:       sql.NullString{String: hold.leaseID, Valid: true},
+				FirstSeenAtMs: nowWallMs,
+				Populated:     1,
+				Charged:       1,
+			}); err != nil {
+				return err
 			}
 			if _, exists := next.unleasedSlices[hold.sliceName]; !exists {
 				us := contractv1.UnleasedSlice{
@@ -1215,19 +1303,54 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		}
 	}
 
-	var newOrphan, orphanChargeCleared bool
+	var newOrphan, orphanRemoved, orphanPopChanged, orphanChargeCleared bool
 	for _, obs := range res.orphans {
 		if obs.pop == popAbsent {
+			if _, exists := d.ws.unleasedSlices[obs.name]; exists {
+				orphanRemoved = true
+			}
 			if _, charged := d.ws.orphanCharges[obs.name]; charged {
 				orphanChargeCleared = true
 			}
-		} else if _, exists := d.ws.unleasedSlices[obs.name]; !exists {
+		} else if existing, exists := d.ws.unleasedSlices[obs.name]; !exists {
 			newOrphan = true
+		} else if existing.Populated != (obs.pop != popEmpty) {
+			orphanPopChanged = true
 		}
 	}
 
-	// R7-3 (pinned rule 21): Check memory.events growth against existing baselines without overwriting them.
+	// Review 0013 principle 2: detect any recovery fact (counters_lost, cgroup identity, missing baseline)
+	// that must be persisted so it survives a restart.
+	newCountersLost := make(map[string]bool)
+	for _, lid := range res.countersLostIDs {
+		if l, ok := activeByID[lid]; ok {
+			st := contractv1.LeaseState(l.State)
+			if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.CountersLost == 0 {
+				newCountersLost[lid] = true
+			}
+		}
+	}
+	newCgroupIDs := make(map[string]cgroupIdentity)
+	for lid, cgID := range res.verifiedCgroup {
+		l, ok := activeByID[lid]
+		if !ok || !cgID.valid {
+			continue
+		}
+		st := contractv1.LeaseState(l.State)
+		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+			continue
+		}
+		if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) && l.CountersLost == 0 {
+			newCountersLost[lid] = true
+		}
+		if cgroupIDDiffersFromLease(l, cgID) {
+			newCgroupIDs[lid] = cgID
+		}
+	}
+
+	// R7-3 / review 0013 principle 2: Check memory.events growth against persisted baselines without overwriting them.
 	var throttlePayloads []memoryEventsPayload
+	newMemBaselines := make(map[string]sliceMemEvents)
 	memSampleIDs := make([]string, 0, len(res.memSamples))
 	for lid := range res.memSamples {
 		memSampleIDs = append(memSampleIDs, lid)
@@ -1236,7 +1359,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 	for _, lid := range memSampleIDs {
 		mp := res.memSamples[lid]
 		l, ok := activeByID[lid]
-		if !ok || l.MemThrottleAlertedAtMs.Valid {
+		if !ok {
 			continue
 		}
 		st := contractv1.LeaseState(l.State)
@@ -1244,16 +1367,19 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			continue
 		}
 		if prev, hasBase := d.ws.leaseMemBaseline[lid]; hasBase {
-			if mp.ev.high > prev.high || mp.ev.max > prev.max {
+			if !l.MemThrottleAlertedAtMs.Valid && (mp.ev.high > prev.high || mp.ev.max > prev.max) {
 				throttlePayloads = append(throttlePayloads, mp)
 			}
+		} else if !l.MemHighBaseline.Valid {
+			newMemBaselines[lid] = mp.ev
 		}
 	}
 
 	// R6-9 / R7-4: Any prerequisite change (loss OR recovery) while queued leases exist must publish wait changes.
 	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
 	needWrite := len(filteredVerifiedDB) > 0 || len(filteredInvalidated) > 0 || len(filteredMissingDrain) > 0 ||
-		len(filteredEmptyDrain) > 0 || newOrphan || len(throttlePayloads) > 0 ||
+		len(filteredEmptyDrain) > 0 || newOrphan || orphanRemoved || orphanPopChanged ||
+		len(throttlePayloads) > 0 || len(newCountersLost) > 0 || len(newCgroupIDs) > 0 || len(newMemBaselines) > 0 ||
 		(prereqsChanged && hasQueued) || (orphanChargeCleared && hasQueued)
 	if !needWrite {
 		staleMismatch := preStaleMismatch
@@ -1262,31 +1388,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				staleMismatch = true
 			}
 		}
-		for _, obs := range res.orphans {
-			d.ws.updateKnownOrphan(obs)
-		}
 		d.ws.modePrereqsOK = res.modePrereqsOK
-		for _, lid := range memSampleIDs {
-			l, ok := activeByID[lid]
-			if !ok {
-				continue
-			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
-			if _, hasBase := d.ws.leaseMemBaseline[lid]; !hasBase {
-				d.ws.leaseMemBaseline[lid] = res.memSamples[lid].ev
-			}
-		}
-		for _, lid := range res.countersLostIDs {
-			if l, ok := activeByID[lid]; ok {
-				st := contractv1.LeaseState(l.State)
-				if st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining {
-					d.ws.leaseCountersLost[lid] = true
-				}
-			}
-		}
 		for lid, cgID := range res.verifiedCgroup {
 			l, ok := activeByID[lid]
 			if !ok {
@@ -1297,9 +1399,6 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				continue
 			}
 			if cgID.valid {
-				if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
-					d.ws.leaseCountersLost[lid] = true
-				}
 				d.ws.leaseCgroupID[lid] = cgID
 			}
 		}
@@ -1341,6 +1440,15 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		q := store.NewQueries(tx)
 		for _, lid := range res.countersLostIDs {
 			next.leaseCountersLost[lid] = true
+			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+				return err
+			}
+		}
+		for lid := range newCountersLost {
+			next.leaseCountersLost[lid] = true
+			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+				return err
+			}
 		}
 		for _, lid := range filteredInvalidated {
 			if _, err := tx.ExecContext(req.ctx, `
@@ -1368,11 +1476,27 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				return err
 			}
 			verifiedCommitted = append(verifiedCommitted, verifiedEntry{id: lid, slice: sn})
-			if cgID, ok := res.verifiedCgroup[lid]; ok && cgID.valid {
-				if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
-					next.leaseCountersLost[lid] = true
+		}
+		for lid, cgID := range res.verifiedCgroup {
+			l, ok := activeByID[lid]
+			if !ok || !cgID.valid {
+				continue
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
+			if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+				next.leaseCountersLost[lid] = true
+				if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+					return err
 				}
-				next.leaseCgroupID[lid] = cgID
+			}
+			next.leaseCgroupID[lid] = cgID
+			if _, changed := newCgroupIDs[lid]; changed {
+				if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
+					return err
+				}
 			}
 		}
 		for _, mp := range throttlePayloads {
@@ -1381,16 +1505,11 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			}
 		}
 		for _, lid := range memSampleIDs {
-			l, ok := activeByID[lid]
-			if !ok {
-				continue
-			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
-			if _, hasBase := next.leaseMemBaseline[lid]; !hasBase {
-				next.leaseMemBaseline[lid] = res.memSamples[lid].ev
+			if ev, needPersist := newMemBaselines[lid]; needPersist {
+				next.leaseMemBaseline[lid] = ev
+				if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, lid, ev); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1546,8 +1665,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		}
 	}
 
-	// R7-7 (R6-3): Detect cgroup identity replacement on periodic re-read and invalidate verification.
+	// R7-7 (R6-3, review 0013 principle 2): Detect cgroup identity replacement on periodic re-read,
+	// invalidate verification, and persist counters_lost / cgroup identity.
 	replacedInval := make(map[string]bool)
+	newCountersLost := make(map[string]bool)
+	newCgroupIDs := make(map[string]cgroupIdentity)
 	needReconcileReplaced := false
 	for lid, cgID := range res.cgIDs {
 		l, ok := activeByID[lid]
@@ -1561,12 +1683,18 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		if cgID.valid {
 			if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 				needReconcileReplaced = true
+				if l.CountersLost == 0 {
+					newCountersLost[lid] = true
+				}
 				if l.VerifiedEpoch.Valid {
 					d.markLeaseUnverifiedInMem(lid)
 					replacedInval[lid] = true
 				} else {
 					d.markLeaseUnverifiedOnlyInMem(lid)
 				}
+			}
+			if cgroupIDDiffersFromLease(l, cgID) {
+				newCgroupIDs[lid] = cgID
 			}
 		}
 	}
@@ -1583,8 +1711,9 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		slices.Sort(filteredInvalidated)
 	}
 
-	// Track memory throttle event growth without blindly overwriting baselines (R7-3 / R6-17).
+	// Track memory throttle event growth without blindly overwriting baselines (R7-3 / R6-17 / review 0013 principle 2).
 	var throttlePayloads []memoryEventsPayload
+	newMemBaselines := make(map[string]sliceMemEvents)
 	memIDs := make([]string, 0, len(res.memEvents))
 	for lid := range res.memEvents {
 		memIDs = append(memIDs, lid)
@@ -1593,23 +1722,28 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	for _, lid := range memIDs {
 		mp := res.memEvents[lid]
 		l, ok := activeByID[lid]
-		if !ok || l.MemThrottleAlertedAtMs.Valid {
+		if !ok {
 			continue
 		}
 		st := contractv1.LeaseState(l.State)
 		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
 			continue
 		}
-		prev := d.ws.leaseMemBaseline[lid]
-		if mp.ev.high > prev.high || mp.ev.max > prev.max {
-			throttlePayloads = append(throttlePayloads, mp)
+		if prev, hasBase := d.ws.leaseMemBaseline[lid]; hasBase {
+			if !l.MemThrottleAlertedAtMs.Valid && (mp.ev.high > prev.high || mp.ev.max > prev.max) {
+				throttlePayloads = append(throttlePayloads, mp)
+			}
+		} else if !l.MemHighBaseline.Valid {
+			newMemBaselines[lid] = mp.ev
 		}
 	}
 
 	// R6-9 / R7-4: Any prerequisite change (loss OR recovery) while queued leases exist must publish wait changes.
 	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
 	needWrite := len(filteredInvalidated) > 0 || len(filteredEmptyDrain) > 0 ||
-		len(filteredMissingDrain) > 0 || len(throttlePayloads) > 0 || (prereqsChanged && hasQueued)
+		len(filteredMissingDrain) > 0 || len(throttlePayloads) > 0 ||
+		len(newCountersLost) > 0 || len(newCgroupIDs) > 0 || len(newMemBaselines) > 0 ||
+		(prereqsChanged && hasQueued)
 
 	if !needWrite {
 		changed := false
@@ -1627,23 +1761,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 				continue
 			}
 			if cgID.valid {
-				if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
-					d.ws.leaseCountersLost[lid] = true
-				}
 				d.ws.leaseCgroupID[lid] = cgID
-			}
-		}
-		for _, lid := range memIDs {
-			l, ok := activeByID[lid]
-			if !ok {
-				continue
-			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
-			if _, hasBase := d.ws.leaseMemBaseline[lid]; !hasBase {
-				d.ws.leaseMemBaseline[lid] = res.memEvents[lid].ev
 			}
 		}
 		if changed {
@@ -1689,6 +1807,18 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 
+		for lid := range newCountersLost {
+			next.leaseCountersLost[lid] = true
+			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+				return err
+			}
+		}
+		for lid, cgID := range newCgroupIDs {
+			if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
+				return err
+			}
+		}
+
 		for _, lid := range filteredInvalidated {
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET verified_epoch = NULL
@@ -1705,16 +1835,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			}
 		}
 		for _, lid := range memIDs {
-			l, ok := activeByID[lid]
-			if !ok {
-				continue
-			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
-			if _, hasBase := next.leaseMemBaseline[lid]; !hasBase {
-				next.leaseMemBaseline[lid] = res.memEvents[lid].ev
+			if ev, needPersist := newMemBaselines[lid]; needPersist {
+				next.leaseMemBaseline[lid] = ev
+				if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, lid, ev); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1883,6 +2008,7 @@ func (d *Daemon) handleWatcherRescanCmd(req writerReq) writerResp {
 func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 	ev := req.cgroupEventsEv
 	// R6-1: Fail closed on populated or unknown cgroup.events; on popAbsent trigger reconcile to confirm with systemd (R6-7).
+	// Review 0013 principle 3: ignore stale empty observations taken before the last confirm on this slice.
 	switch ev.obs.pop {
 	case popPopulated, popUnknown:
 		return writerResp{status: http.StatusOK}
@@ -1890,6 +2016,9 @@ func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 		d.triggerReconcile()
 		return writerResp{status: http.StatusOK}
 	case popEmpty:
+		if ev.obs.confirmGen != d.sliceConfirmGen(ev.sliceName) {
+			return writerResp{status: http.StatusOK}
+		}
 	}
 
 	// Avoid opening a no-op SQLite write if the lease is no longer draining (step-3 pinned rule 2).
@@ -2003,9 +2132,9 @@ func (d *Daemon) applyThrottleAlertTx(
 		return nil
 	}
 	res, err := tx.ExecContext(ctx, `
-		UPDATE leases SET mem_throttle_alerted_at_ms = ?
+		UPDATE leases SET mem_throttle_alerted_at_ms = ?, mem_high_baseline = ?, mem_max_baseline = ?
 		WHERE id = ? AND mem_throttle_alerted_at_ms IS NULL AND state IN ('granted', 'draining')`,
-		nowWallMs, l.ID)
+		nowWallMs, mp.ev.high, mp.ev.max, l.ID)
 	if err != nil {
 		return err
 	}

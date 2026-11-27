@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -310,6 +311,29 @@ func readDirNamesStream(fsys fs.FS, dir string, fn func(name string) bool) error
 		}
 	}
 	return nil
+}
+
+// listLeaseSliceDirs enumerates lease slice directories under CgroupFS across all four class slices
+// (review 0013 principle 1). A missing class slice directory is skipped; other read errors fail closed.
+func listLeaseSliceDirs(cgFS fs.FS) ([]string, error) {
+	if cgFS == nil {
+		return nil, errors.New("nil CgroupFS")
+	}
+	var out []string
+	for _, cls := range []enum.Class{enum.ClassInteractive, enum.ClassProd, enum.ClassWork, enum.ClassBg} {
+		parentDir := sliceRelPath("res-" + string(cls) + ".slice")
+		err := readDirNamesStream(cgFS, parentDir, func(name string) bool {
+			if _, _, isLease := parseLeaseSliceName(name); isLease {
+				out = append(out, name)
+			}
+			return true
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("read %s: %w", parentDir, err)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // statCgroupIdentity reads the cgroup directory's identity (kernfs dev/ino on Linux) (R6-3, R6-15).

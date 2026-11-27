@@ -19,9 +19,10 @@ import (
 )
 
 type sliceObservation struct {
-	pop   slicePopulation
-	cgID  cgroupIdentity
-	usage sliceUsage
+	pop        slicePopulation
+	cgID       cgroupIdentity
+	usage      sliceUsage
+	confirmGen uint64
 }
 
 type hostReadRequest struct {
@@ -230,11 +231,14 @@ func (d *Daemon) enqueueStopSlice(req cleanupReq) {
 }
 
 func (d *Daemon) observeSliceForRelease(sliceName string) sliceObservation {
+	// Capture the per-slice confirm fence BEFORE reading CgroupFS (review 0013 principle 3).
+	confirmGen := d.sliceConfirmGen(sliceName)
 	pop, _ := readSlicePopulation(d.opts.CgroupFS, sliceName)
 	cgID, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 	obs := sliceObservation{
-		pop:  pop,
-		cgID: cgID,
+		pop:        pop,
+		cgID:       cgID,
+		confirmGen: confirmGen,
 	}
 	if pop == popEmpty {
 		obs.usage = readSliceUsage(d.opts.CgroupFS, sliceName)
@@ -1052,20 +1056,40 @@ func (d *Daemon) runPhaseBOnce() bool {
 		}
 	}
 
-	// Read currently charged leases read-only outside the writer.
+	// Enumerate lease cgroup directories on the host as a second candidate source alongside ListUnits
+	// and durable DB rows (review 0013 principle 1).
+	hostLeaseDirs, err := listLeaseSliceDirs(d.opts.CgroupFS)
+	if err != nil {
+		return false
+	}
+
+	// Read active leases, persisted orphans, and persisted preparations read-only outside the writer.
 	var chargedLeases []store.Lease
+	var queuedLeases []store.Lease
+	var persistedOrphans []store.OrphanSlice
+	var persistedPreps []store.SlicePreparation
 	if err := d.opts.Store.Read(d.lifeCtx, func(tx store.Tx) error {
-		active, err := store.NewQueries(tx).ListActiveLeases(d.lifeCtx)
+		q := store.NewQueries(tx)
+		active, err := q.ListActiveLeases(d.lifeCtx)
 		if err != nil {
 			return err
 		}
 		for _, l := range active {
 			st := contractv1.LeaseState(l.State)
-			if st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining {
+			switch st {
+			case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
 				chargedLeases = append(chargedLeases, l)
+			case contractv1.LeaseStateQueued:
+				queuedLeases = append(queuedLeases, l)
+			default:
 			}
 		}
-		return nil
+		persistedOrphans, err = q.ListOrphanSlices(d.lifeCtx)
+		if err != nil {
+			return err
+		}
+		persistedPreps, err = q.ListSlicePreparations(d.lifeCtx)
+		return err
 	}); err != nil {
 		return false
 	}
@@ -1231,9 +1255,27 @@ func (d *Daemon) runPhaseBOnce() bool {
 		}
 	}
 
-	// Unleased lease slices: empty -> stop; populated or unknown -> orphan_slice, never stop (R6-1, ADR-0001 §8).
-	var unleasedNames []string
+	// Unleased lease slices: build candidate set from all three sources — DB rows (leases, orphans,
+	// preparations), host cgroup directories, and ListUnits (review 0013 principle 1).
+	// Empty -> stop; populated or unknown -> orphan_slice, never stop (R6-1, ADR-0001 §8).
+	candidateSet := make(map[string]bool, len(listedLeaseSlices)+len(hostLeaseDirs)+len(persistedOrphans)+len(persistedPreps)+len(queuedLeases))
 	for name := range listedLeaseSlices {
+		candidateSet[name] = true
+	}
+	for _, name := range hostLeaseDirs {
+		candidateSet[name] = true
+	}
+	for _, o := range persistedOrphans {
+		candidateSet[o.Unit] = true
+	}
+	for _, p := range persistedPreps {
+		candidateSet[p.Unit] = true
+	}
+	for _, l := range queuedLeases {
+		candidateSet[leaseSliceName(enum.Class(l.Class), l.ID)] = true
+	}
+	var unleasedNames []string
+	for name := range candidateSet {
 		if !chargedSlices[name] {
 			unleasedNames = append(unleasedNames, name)
 		}
@@ -1244,9 +1286,11 @@ func (d *Daemon) runPhaseBOnce() bool {
 		if stopped {
 			res.slicesStopped++
 		}
-		if obs != nil && obs.pop != popAbsent {
+		if obs != nil {
 			res.orphans = append(res.orphans, *obs)
-			res.slicesOrphaned++
+			if obs.pop != popAbsent {
+				res.slicesOrphaned++
+			}
 		}
 	}
 
@@ -1616,10 +1660,15 @@ func (d *Daemon) runLiveReconcileOnce() {
 		}
 	}
 
-	// A previously observed orphan can be missing from ListUnits while its
+	// A previously observed orphan or host cgroup directory can be missing from ListUnits while its
 	// cgroup is still present. Confirm it through the same cleanup path.
 	for _, orphan := range snap.unleasedSlices {
 		listedLeaseSlices[string(orphan.Unit)] = true
+	}
+	if hostDirs, derr := listLeaseSliceDirs(d.opts.CgroupFS); derr == nil {
+		for _, name := range hostDirs {
+			listedLeaseSlices[name] = true
+		}
 	}
 	var unleasedNames []string
 	for name := range listedLeaseSlices {

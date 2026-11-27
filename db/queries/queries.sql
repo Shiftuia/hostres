@@ -39,6 +39,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
+       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE id = ?;
@@ -49,6 +50,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
+       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE session_id = ? AND request_id = ?;
@@ -59,6 +61,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
+       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE state IN ('queued', 'granted', 'draining')
@@ -110,3 +113,47 @@ RETURNING seq;
 SELECT seq, key, value, actor, reason_code, note, at_ms
 FROM switches_current
 ORDER BY key ASC;
+
+-- name: ListOrphanSlices :many
+SELECT unit, lease_id, first_seen_at_ms, populated, charged
+FROM orphan_slices
+ORDER BY unit ASC;
+
+-- name: UpsertOrphanSlice :exec
+INSERT INTO orphan_slices (unit, lease_id, first_seen_at_ms, populated, charged)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (unit) DO UPDATE SET
+    lease_id = excluded.lease_id,
+    populated = excluded.populated,
+    charged = excluded.charged;
+
+-- name: UpdateOrphanSlicePopulated :exec
+UPDATE orphan_slices
+SET populated = ?
+WHERE unit = ?;
+
+-- name: DeleteOrphanSlice :exec
+DELETE FROM orphan_slices
+WHERE unit = ?;
+
+-- name: ClearOrphanSlices :exec
+DELETE FROM orphan_slices;
+
+-- name: ListSlicePreparations :many
+SELECT unit, lease_id, started_boot_ms
+FROM slice_preparations
+ORDER BY unit ASC;
+
+-- name: UpsertSlicePreparation :exec
+INSERT INTO slice_preparations (unit, lease_id, started_boot_ms)
+VALUES (?, ?, ?)
+ON CONFLICT (unit) DO UPDATE SET
+    lease_id = excluded.lease_id,
+    started_boot_ms = excluded.started_boot_ms;
+
+-- name: DeleteSlicePreparation :exec
+DELETE FROM slice_preparations
+WHERE unit = ?;
+
+-- name: ClearSlicePreparations :exec
+DELETE FROM slice_preparations;

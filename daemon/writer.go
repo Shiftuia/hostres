@@ -448,6 +448,7 @@ type writerReq struct {
 	closeObs       map[string]sliceObservation
 	hasRevokeUsage bool
 	revokeUsage    sliceUsage
+	finalReadRound bool
 
 	// Payload fields per command.
 	sessionOpen       contractv1.SessionOpen
@@ -508,6 +509,7 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 	const maxHostReadRounds = 8
 	for round := 0; round < maxHostReadRounds; round++ {
 		req.ctx = ctx
+		req.finalReadRound = round == maxHostReadRounds-1
 		req.resp = make(chan writerResp, 1)
 		select {
 		case d.cmdCh <- req:
@@ -691,8 +693,15 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 		var sessionsRenewed, sessionsEnded, leasesEnded int
 
 		if reset {
-			// Reset (new boot or manager restarted): GPU lock delay treated as elapsed (R4-1).
+			// Reset (new boot or manager restarted): GPU lock delay treated as elapsed (R4-1);
+			// all persisted cgroup orphans and preparations are gone.
 			ws.gpuLockDelayUntilBoot = 0
+			if err := q.ClearOrphanSlices(ctx); err != nil {
+				return err
+			}
+			if err := q.ClearSlicePreparations(ctx); err != nil {
+				return err
+			}
 
 			for _, s := range activeSessions {
 				if _, err := tx.ExecContext(ctx, `
@@ -856,6 +865,27 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 						heldWall := max(int64(0), nowWallMs-l.GrantedAtMs.Int64)
 						ws.leaseGrantedBoot[l.ID] = max(int64(0), nowBootMs-heldWall)
 					}
+					// Review 0013 principle 2: restore persisted cgroup recovery facts from DB.
+					if d.cfg.Mode == contractv1.ModeCgroup {
+						if l.CountersLost != 0 {
+							ws.leaseCountersLost[l.ID] = true
+						}
+						if l.CgroupDev.Valid && l.CgroupIno.Valid {
+							ws.leaseCgroupID[l.ID] = cgroupIdentity{
+								valid:    true,
+								hasInode: true,
+								dev:      uint64(l.CgroupDev.Int64),
+								ino:      uint64(l.CgroupIno.Int64),
+								path:     sliceRelPath(leaseSliceName(enum.Class(l.Class), l.ID)),
+							}
+						}
+						if l.MemHighBaseline.Valid && l.MemMaxBaseline.Valid {
+							ws.leaseMemBaseline[l.ID] = sliceMemEvents{
+								high: l.MemHighBaseline.Int64,
+								max:  l.MemMaxBaseline.Int64,
+							}
+						}
+					}
 					if deadSessionIDs[l.SessionID] && contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
 						if d.cfg.Mode == contractv1.ModeCgroup {
 							obs := peerProbe.leaseState[l.ID]
@@ -922,6 +952,35 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 						Published: pub,
 					})
 				default:
+				}
+			}
+
+			// Review 0013 principle 1: restore persisted orphan slices and their capacity charges on same boot.
+			if d.cfg.Mode == contractv1.ModeCgroup {
+				persistedOrphans, err := q.ListOrphanSlices(ctx)
+				if err != nil {
+					return err
+				}
+				for _, o := range persistedOrphans {
+					ws.unleasedSlices[o.Unit] = contractv1.UnleasedSlice{
+						Unit:      contractv1.UnitName(o.Unit),
+						Populated: o.Populated != 0,
+						FirstSeen: tsFromMs(o.FirstSeenAtMs),
+					}
+					if o.Charged != 0 && o.LeaseID.Valid {
+						ol, lerr := q.GetLeaseByID(ctx, o.LeaseID.String)
+						if lerr != nil && !errors.Is(lerr, sql.ErrNoRows) {
+							return lerr
+						}
+						if lerr == nil {
+							ws.orphanCharges[o.Unit] = orphanCharge{
+								leaseID:   ol.ID,
+								seq:       ol.Seq,
+								sliceName: o.Unit,
+								need:      needFromLease(ol),
+							}
+						}
+					}
 				}
 			}
 
@@ -1327,7 +1386,7 @@ func (d *Daemon) hasDueWork(nowBootMs, nowWallMs int64) bool {
 	return nowBootMs-d.ws.lastGCBootMs >= gcIntervalMs
 }
 
-func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueReads dueHostReads, allowGPUScan bool) (*hostReadRequest, error) {
+func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueReads dueHostReads, allowGPUScan bool, finalReadRound bool) (*hostReadRequest, error) {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
@@ -1402,12 +1461,18 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 				return nil, err
 			}
 			for _, l := range grantedToCheck {
-				if _, ok := dueReads.expLeases[l.ID]; !ok {
+				sn := leaseSliceName(enum.Class(l.Class), l.ID)
+				obs, ok := dueReads.expLeases[l.ID]
+				stale := ok && (obs.pop == popEmpty || obs.pop == popAbsent) && obs.confirmGen != d.sliceConfirmGen(sn)
+				if !ok || (stale && !finalReadRound) {
 					nr := ensureNeedReq()
 					if nr.expLeaseSlices == nil {
 						nr.expLeaseSlices = make(map[string]string)
 					}
-					nr.expLeaseSlices[l.ID] = leaseSliceName(enum.Class(l.Class), l.ID)
+					nr.expLeaseSlices[l.ID] = sn
+				} else if stale {
+					obs.pop = popPopulated
+					dueReads.expLeases[l.ID] = obs
 				}
 			}
 		}
@@ -1831,7 +1896,7 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 	var needRead *hostReadRequest
 	var err error
 	if !skipDueForBackoff {
-		needRead, err = d.runDueWorkIfNeeded(req.ctx, req.mem, req.dueReads, allowGPU)
+		needRead, err = d.runDueWorkIfNeeded(req.ctx, req.mem, req.dueReads, allowGPU, req.finalReadRound)
 	}
 	if needRead != nil {
 		return writerResp{needRead: needRead}
@@ -2069,11 +2134,18 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 		}
 		var missing map[string]string
 		for _, l := range grantedLeases {
-			if _, ok := req.closeObs[l.ID]; !ok {
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			obs, ok := req.closeObs[l.ID]
+			// Review 0013 principle 3: any confirm (including replay) invalidates an earlier empty/absent observation.
+			stale := ok && (obs.pop == popEmpty || obs.pop == popAbsent) && obs.confirmGen != d.sliceConfirmGen(sn)
+			if !ok || (stale && !req.finalReadRound) {
 				if missing == nil {
 					missing = make(map[string]string)
 				}
-				missing[l.ID] = leaseSliceName(enum.Class(l.Class), l.ID)
+				missing[l.ID] = sn
+			} else if stale {
+				obs.pop = popPopulated
+				req.closeObs[l.ID] = obs
 			}
 		}
 		if len(missing) > 0 {
@@ -2541,14 +2613,20 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 	}
 
 	// In cgroup mode, request slice observation from caller worker outside writer (R6-1, R6-14, pinned rule 6).
+	// Review 0013 principle 3: reject empty/absent observations invalidated by a confirm (including replays).
 	var sliceName string
 	if d.cfg.Mode == contractv1.ModeCgroup && contractv1.LeaseState(leaseRow.State) == contractv1.LeaseStateGranted {
 		sliceName = leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-		if !req.hasReleaseObs {
+		stale := req.hasReleaseObs && (req.releaseObs.pop == popEmpty || req.releaseObs.pop == popAbsent) &&
+			req.releaseObs.confirmGen != d.sliceConfirmGen(sliceName)
+		if !req.hasReleaseObs || (stale && !req.finalReadRound) {
 			nr := &hostReadRequest{
 				releaseSliceName: sliceName,
 			}
 			return writerResp{needRead: nr}
+		}
+		if stale {
+			req.releaseObs.pop = popPopulated
 		}
 	}
 
@@ -2753,7 +2831,11 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 		}
 
 		if alreadyConfirmedView != nil {
-			// Repeated confirm on an already-confirmed, placed, verified granted lease: no-op, commits nothing.
+			// Repeated confirm on an already-confirmed, placed, verified granted lease: commits nothing,
+			// but still fences any outstanding terminal observation of this slice (review 0013 principle 3).
+			if d.cfg.Mode == contractv1.ModeCgroup {
+				d.bumpSliceConfirmGen(leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID))
+			}
 			return writerResp{status: http.StatusOK, body: *alreadyConfirmedView}
 		}
 
@@ -2782,6 +2864,9 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 		if err != nil {
 			d.recordWriteErr(req.ctx, err)
 			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to confirm lease"}}
+		}
+		if d.cfg.Mode == contractv1.ModeCgroup {
+			d.bumpSliceConfirmGen(leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID))
 		}
 		d.snap.Store(committedSnap)
 		d.setDBWritable(true)
@@ -3403,6 +3488,15 @@ func (d *Daemon) runPassTxWithFailed(
 			StartedMs: nowBootMs,
 		}
 		delete(ws.leaseRetryAt, dec.Prepare)
+		if l, ok := leaseByID[dec.Prepare]; ok {
+			if err := q.UpsertSlicePreparation(ctx, store.UpsertSlicePreparationParams{
+				Unit:          leaseSliceName(enum.Class(l.Class), l.ID),
+				LeaseID:       l.ID,
+				StartedBootMs: nowBootMs,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 
 	ws.lastPassNextMs = dec.NextMs
@@ -3591,7 +3685,8 @@ func runRetentionGCTx(ctx context.Context, tx store.Tx, cutoffMs int64, ws *writ
 	if err != nil {
 		return err
 	}
-	const expired = `SELECT id FROM leases WHERE ended_at_ms <= ? AND seq NOT IN (SELECT value FROM json_each(?))`
+	const expired = `SELECT id FROM leases WHERE ended_at_ms <= ? AND seq NOT IN (SELECT value FROM json_each(?))
+		AND id NOT IN (SELECT lease_id FROM orphan_slices WHERE lease_id IS NOT NULL UNION SELECT lease_id FROM slice_preparations)`
 	for _, stmt := range []string{
 		`DELETE FROM lease_waits WHERE lease_id IN (` + expired + `)`,
 		`DELETE FROM usage_receipts WHERE lease_id IN (` + expired + `)`,
@@ -3808,6 +3903,7 @@ func listSessionActiveLeasesTx(ctx context.Context, tx store.Tx, sid string) ([]
 		       enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
 		       wait_mark_boot_ms, published_reasons_json, final_wait_json,
 		       verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
+		       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline,
 		       zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 		FROM leases
 		WHERE session_id = ? AND state IN ('queued', 'granted', 'draining')
@@ -3826,6 +3922,7 @@ func listSessionActiveLeasesTx(ctx context.Context, tx store.Tx, sid string) ([]
 			&l.GrantedAtMs, &l.GrantedBootMs, &l.ConfirmedAtMs, &l.EndedAtMs, &l.Rev,
 			&l.WaitMarkBootMs, &l.PublishedReasonsJson, &l.FinalWaitJson,
 			&l.VerifiedEpoch, &l.Mode, &l.CpuWeight, &l.MemHighMib, &l.MemMaxMib,
+			&l.CountersLost, &l.CgroupDev, &l.CgroupIno, &l.MemHighBaseline, &l.MemMaxBaseline,
 			&l.ZombieAlertedAtMs, &l.HoldOverdueAlertedAtMs, &l.WaitLongAlertedAtMs, &l.MemThrottleAlertedAtMs,
 		); err != nil {
 			return nil, err

@@ -98,6 +98,12 @@ CREATE TABLE leases (
     cpu_weight          INTEGER CHECK (cpu_weight IS NULL OR cpu_weight BETWEEN 1 AND 10000),
     mem_high_mib        INTEGER CHECK (mem_high_mib IS NULL OR mem_high_mib >= 1),
     mem_max_mib         INTEGER CHECK (mem_max_mib IS NULL OR mem_max_mib >= mem_high_mib),
+    -- persisted cgroup recovery state (ADR-0005): survives restarts
+    counters_lost       INTEGER NOT NULL DEFAULT 0 CHECK (counters_lost IN (0, 1)),
+    cgroup_dev          INTEGER CHECK (cgroup_dev IS NULL OR cgroup_dev >= 0),
+    cgroup_ino          INTEGER CHECK (cgroup_ino IS NULL OR cgroup_ino >= 0),
+    mem_high_baseline   INTEGER CHECK (mem_high_baseline IS NULL OR mem_high_baseline >= 0),
+    mem_max_baseline    INTEGER CHECK (mem_max_baseline IS NULL OR mem_max_baseline >= 0),
     -- "exactly once" alert markers (only their nullness is checked)
     zombie_alerted_at_ms        INTEGER,
     hold_overdue_alerted_at_ms  INTEGER,
@@ -111,6 +117,11 @@ CREATE TABLE leases (
     CHECK ((state IN ('queued', 'granted', 'draining')) = (ended_at_ms IS NULL)),
     CHECK ((state = 'queued') = (wait_mark_boot_ms IS NOT NULL)),
     CHECK (verified_epoch IS NULL OR mode = 'cgroup'),
+    CHECK (counters_lost = 0 OR mode = 'cgroup'),
+    CHECK (cgroup_dev IS NULL OR mode = 'cgroup'),
+    CHECK ((cgroup_dev IS NULL) = (cgroup_ino IS NULL)),
+    CHECK (mem_high_baseline IS NULL OR mode = 'cgroup'),
+    CHECK ((mem_high_baseline IS NULL) = (mem_max_baseline IS NULL)),
     CHECK (state NOT IN ('granted', 'draining') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('released', 'expired') OR (granted_at_ms IS NOT NULL AND mode IS NOT NULL)),
     CHECK (state NOT IN ('queued', 'rejected', 'cancelled', 'timed_out') OR (granted_at_ms IS NULL AND mode IS NULL)),
@@ -234,8 +245,28 @@ CREATE VIEW switches_current AS
 SELECT s.* FROM switches s
 WHERE s.seq = (SELECT max(seq) FROM switches WHERE key = s.key);
 
+-- Persisted cgroup orphan slices (ADR-0005): survive same-boot restarts and block mode changes while charged.
+CREATE TABLE orphan_slices (
+    unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),
+    lease_id            TEXT    REFERENCES leases (id),
+    first_seen_at_ms    INTEGER NOT NULL,
+    populated           INTEGER NOT NULL CHECK (populated IN (0, 1)),
+    charged             INTEGER NOT NULL CHECK (charged IN (0, 1)),
+    CHECK (charged = 0 OR lease_id IS NOT NULL)
+) STRICT;
+
+-- Persisted in-flight grant preparations and cleanup holds (ADR-0005): inspected by phase B on same-boot restart
+-- and block mode changes until cleared.
+CREATE TABLE slice_preparations (
+    unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),
+    lease_id            TEXT    NOT NULL REFERENCES leases (id),
+    started_boot_ms     INTEGER NOT NULL CHECK (started_boot_ms >= 0)
+) STRICT;
+
 -- +goose Down
 
+DROP TABLE slice_preparations;
+DROP TABLE orphan_slices;
 DROP VIEW switches_current;
 DROP TABLE switches;
 DROP TRIGGER events_append_only;

@@ -27,6 +27,44 @@ func (q *Queries) AddLeaseWait(ctx context.Context, arg AddLeaseWaitParams) erro
 	return err
 }
 
+const clearOrphanSlices = `-- name: ClearOrphanSlices :exec
+DELETE FROM orphan_slices
+`
+
+func (q *Queries) ClearOrphanSlices(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, clearOrphanSlices)
+	return err
+}
+
+const clearSlicePreparations = `-- name: ClearSlicePreparations :exec
+DELETE FROM slice_preparations
+`
+
+func (q *Queries) ClearSlicePreparations(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, clearSlicePreparations)
+	return err
+}
+
+const deleteOrphanSlice = `-- name: DeleteOrphanSlice :exec
+DELETE FROM orphan_slices
+WHERE unit = ?
+`
+
+func (q *Queries) DeleteOrphanSlice(ctx context.Context, unit string) error {
+	_, err := q.db.ExecContext(ctx, deleteOrphanSlice, unit)
+	return err
+}
+
+const deleteSlicePreparation = `-- name: DeleteSlicePreparation :exec
+DELETE FROM slice_preparations
+WHERE unit = ?
+`
+
+func (q *Queries) DeleteSlicePreparation(ctx context.Context, unit string) error {
+	_, err := q.db.ExecContext(ctx, deleteSlicePreparation, unit)
+	return err
+}
+
 const getLatestDaemonStart = `-- name: GetLatestDaemonStart :one
 SELECT epoch, instance_id, host_id, boot_id, manager_pid, manager_start_ticks,
        mode, reset_cause, contract_minor, contract_patch, started_at_ms, reclaim_done_at_ms,
@@ -63,6 +101,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
+       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE id = ?
@@ -102,6 +141,11 @@ func (q *Queries) GetLeaseByID(ctx context.Context, id string) (Lease, error) {
 		&i.CpuWeight,
 		&i.MemHighMib,
 		&i.MemMaxMib,
+		&i.CountersLost,
+		&i.CgroupDev,
+		&i.CgroupIno,
+		&i.MemHighBaseline,
+		&i.MemMaxBaseline,
 		&i.ZombieAlertedAtMs,
 		&i.HoldOverdueAlertedAtMs,
 		&i.WaitLongAlertedAtMs,
@@ -116,6 +160,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
+       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE session_id = ? AND request_id = ?
@@ -160,6 +205,11 @@ func (q *Queries) GetLeaseBySessionRequest(ctx context.Context, arg GetLeaseBySe
 		&i.CpuWeight,
 		&i.MemHighMib,
 		&i.MemMaxMib,
+		&i.CountersLost,
+		&i.CgroupDev,
+		&i.CgroupIno,
+		&i.MemHighBaseline,
+		&i.MemMaxBaseline,
 		&i.ZombieAlertedAtMs,
 		&i.HoldOverdueAlertedAtMs,
 		&i.WaitLongAlertedAtMs,
@@ -468,6 +518,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
+       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE state IN ('queued', 'granted', 'draining')
@@ -514,6 +565,11 @@ func (q *Queries) ListActiveLeases(ctx context.Context) ([]Lease, error) {
 			&i.CpuWeight,
 			&i.MemHighMib,
 			&i.MemMaxMib,
+			&i.CountersLost,
+			&i.CgroupDev,
+			&i.CgroupIno,
+			&i.MemHighBaseline,
+			&i.MemMaxBaseline,
 			&i.ZombieAlertedAtMs,
 			&i.HoldOverdueAlertedAtMs,
 			&i.WaitLongAlertedAtMs,
@@ -638,4 +694,131 @@ func (q *Queries) ListLeaseWaits(ctx context.Context, leaseID string) ([]LeaseWa
 		return nil, err
 	}
 	return items, nil
+}
+
+const listOrphanSlices = `-- name: ListOrphanSlices :many
+SELECT unit, lease_id, first_seen_at_ms, populated, charged
+FROM orphan_slices
+ORDER BY unit ASC
+`
+
+func (q *Queries) ListOrphanSlices(ctx context.Context) ([]OrphanSlice, error) {
+	rows, err := q.db.QueryContext(ctx, listOrphanSlices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OrphanSlice{}
+	for rows.Next() {
+		var i OrphanSlice
+		if err := rows.Scan(
+			&i.Unit,
+			&i.LeaseID,
+			&i.FirstSeenAtMs,
+			&i.Populated,
+			&i.Charged,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSlicePreparations = `-- name: ListSlicePreparations :many
+SELECT unit, lease_id, started_boot_ms
+FROM slice_preparations
+ORDER BY unit ASC
+`
+
+func (q *Queries) ListSlicePreparations(ctx context.Context) ([]SlicePreparation, error) {
+	rows, err := q.db.QueryContext(ctx, listSlicePreparations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SlicePreparation{}
+	for rows.Next() {
+		var i SlicePreparation
+		if err := rows.Scan(&i.Unit, &i.LeaseID, &i.StartedBootMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateOrphanSlicePopulated = `-- name: UpdateOrphanSlicePopulated :exec
+UPDATE orphan_slices
+SET populated = ?
+WHERE unit = ?
+`
+
+type UpdateOrphanSlicePopulatedParams struct {
+	Populated int64
+	Unit      string
+}
+
+func (q *Queries) UpdateOrphanSlicePopulated(ctx context.Context, arg UpdateOrphanSlicePopulatedParams) error {
+	_, err := q.db.ExecContext(ctx, updateOrphanSlicePopulated, arg.Populated, arg.Unit)
+	return err
+}
+
+const upsertOrphanSlice = `-- name: UpsertOrphanSlice :exec
+INSERT INTO orphan_slices (unit, lease_id, first_seen_at_ms, populated, charged)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (unit) DO UPDATE SET
+    lease_id = excluded.lease_id,
+    populated = excluded.populated,
+    charged = excluded.charged
+`
+
+type UpsertOrphanSliceParams struct {
+	Unit          string
+	LeaseID       sql.NullString
+	FirstSeenAtMs int64
+	Populated     int64
+	Charged       int64
+}
+
+func (q *Queries) UpsertOrphanSlice(ctx context.Context, arg UpsertOrphanSliceParams) error {
+	_, err := q.db.ExecContext(ctx, upsertOrphanSlice,
+		arg.Unit,
+		arg.LeaseID,
+		arg.FirstSeenAtMs,
+		arg.Populated,
+		arg.Charged,
+	)
+	return err
+}
+
+const upsertSlicePreparation = `-- name: UpsertSlicePreparation :exec
+INSERT INTO slice_preparations (unit, lease_id, started_boot_ms)
+VALUES (?, ?, ?)
+ON CONFLICT (unit) DO UPDATE SET
+    lease_id = excluded.lease_id,
+    started_boot_ms = excluded.started_boot_ms
+`
+
+type UpsertSlicePreparationParams struct {
+	Unit          string
+	LeaseID       string
+	StartedBootMs int64
+}
+
+func (q *Queries) UpsertSlicePreparation(ctx context.Context, arg UpsertSlicePreparationParams) error {
+	_, err := q.db.ExecContext(ctx, upsertSlicePreparation, arg.Unit, arg.LeaseID, arg.StartedBootMs)
+	return err
 }
