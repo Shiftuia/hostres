@@ -47,10 +47,15 @@ func DefaultConfig() Config {
 
 // Options injects external ports and dependencies into the daemon (ADR-0001 §15).
 type Options struct {
-	Store  *store.Store
-	Clock  clock.Clock
-	ProcFS fs.FS
-	DevFS  fs.FS
+	Store      *store.Store
+	Clock      clock.Clock
+	ProcFS     fs.FS
+	DevFS      fs.FS
+	Systemd    Systemd       // the user manager over D-Bus (go-systemd in production)
+	CgroupFS   fs.FS         // the user manager's cgroup directory (…/user@<uid>.service)
+	CgroupRoot string        // that directory's path as /proc/<pid>/cgroup names it
+	Watcher    CgroupWatcher // inotify on CgroupFS
+	PidWatcher PidWatcher    // pidfds of peer-bound sessions
 }
 
 func validateConfig(cfg Config) error {

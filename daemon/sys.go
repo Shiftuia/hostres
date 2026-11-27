@@ -23,11 +23,15 @@ import (
 const maxTokenFileBytes = 4096
 
 type hostFacts struct {
-	bootID      string
-	memTotalMiB int64
-	memAvailMiB int64
-	hasGPU      bool
-	renderMinor *int
+	bootID            string
+	memTotalMiB       int64
+	memAvailMiB       int64
+	hasGPU            bool
+	renderMinor       *int
+	hasManager        bool
+	managerPID        int64
+	managerStartTicks int64
+	modePrereqsOK     bool
 }
 
 type memSnapshot struct {

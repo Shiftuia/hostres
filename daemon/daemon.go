@@ -69,7 +69,9 @@ type Daemon struct {
 	clientSrv *http.Server
 	adminSrv  *http.Server
 
-	cmdCh chan writerReq
+	cmdCh              chan writerReq
+	reconcileTriggerCh chan struct{}
+	stopSliceCh        chan string
 
 	// snap is an immutable committed snapshot swapped atomically by the writer after each commit (R4-6).
 	snap atomic.Pointer[readSnapshot]
@@ -78,11 +80,13 @@ type Daemon struct {
 	notifyMu sync.RWMutex
 	notifyCh chan struct{}
 
-	// healthMu protects out-of-band failure flags (DB write errors, recovered panics, startup failures).
-	healthMu    sync.RWMutex
-	dbWritable  bool
-	panicReason string
-	startupErr  string
+	// healthMu protects out-of-band failure flags (DB write errors, recovered panics, startup failures, D-Bus reachability).
+	healthMu           sync.RWMutex
+	dbWritable         bool
+	panicReason        string
+	startupErr         string
+	dbusReachable      bool
+	classSlicesPresent bool
 
 	// ws is owned exclusively by the writer goroutine (and Phase A before it starts).
 	ws writerState
@@ -116,16 +120,18 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 	}
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		cfg:        cfg,
-		opts:       opts,
-		ownUID:     os.Getuid(),
-		lifeCtx:    lifeCtx,
-		lifeCancel: lifeCancel,
-		stopCh:     make(chan struct{}),
-		writerDone: make(chan struct{}),
-		cmdCh:      make(chan writerReq, 64),
-		notifyCh:   make(chan struct{}),
-		dbWritable: true,
+		cfg:                cfg,
+		opts:               opts,
+		ownUID:             os.Getuid(),
+		lifeCtx:            lifeCtx,
+		lifeCancel:         lifeCancel,
+		stopCh:             make(chan struct{}),
+		writerDone:         make(chan struct{}),
+		cmdCh:              make(chan writerReq, 64),
+		reconcileTriggerCh: make(chan struct{}, 1),
+		stopSliceCh:        make(chan string, 256),
+		notifyCh:           make(chan struct{}),
+		dbWritable:         true,
 	}
 	return d, nil
 }
@@ -198,7 +204,7 @@ func (d *Daemon) getSSEPageSize() int {
 	return defaultSSEPageSize
 }
 
-func readHostFacts(ctx context.Context, procFS, devFS fs.FS) (hostFacts, error) {
+func readHostFacts(ctx context.Context, mode contractv1.Mode, procFS, devFS, cgFS fs.FS) (hostFacts, error) {
 	type result struct {
 		facts hostFacts
 		err   error
@@ -216,15 +222,25 @@ func readHostFacts(ctx context.Context, procFS, devFS fs.FS) (hostFacts, error) 
 			return
 		}
 		hasGPU, renderMinor := readGPU(devFS)
-		ch <- result{
-			facts: hostFacts{
-				bootID:      bootID,
-				memTotalMiB: mem.totalMiB,
-				memAvailMiB: mem.availMiB,
-				hasGPU:      hasGPU,
-				renderMinor: renderMinor,
-			},
+		facts := hostFacts{
+			bootID:      bootID,
+			memTotalMiB: mem.totalMiB,
+			memAvailMiB: mem.availMiB,
+			hasGPU:      hasGPU,
+			renderMinor: renderMinor,
 		}
+		if mode == contractv1.ModeCgroup {
+			mgrPID, mgrTicks, err := readManagerIdentity(cgFS, procFS)
+			if err != nil {
+				ch <- result{err: err}
+				return
+			}
+			facts.hasManager = true
+			facts.managerPID = mgrPID
+			facts.managerStartTicks = mgrTicks
+			facts.modePrereqsOK = readModePrerequisites(cgFS)
+		}
+		ch <- result{facts: facts}
 	}()
 	select {
 	case res := <-ch:
@@ -234,14 +250,93 @@ func readHostFacts(ctx context.Context, procFS, devFS fs.FS) (hostFacts, error) 
 	}
 }
 
+type peerProbeResult struct {
+	deadSessions map[string]bool
+	leaseState   map[string]preReadSliceState
+}
+
+type preReadSliceState struct {
+	exists    bool
+	populated bool
+	usage     sliceUsage
+}
+
+func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error) {
+	res := peerProbeResult{
+		deadSessions: make(map[string]bool),
+		leaseState:   make(map[string]preReadSliceState),
+	}
+	var peerSessions []store.Session
+	var leasesBySess map[string][]store.Lease
+	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
+		active, err := listActiveSessionsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, s := range active {
+			if s.BindPeer != 0 {
+				peerSessions = append(peerSessions, s)
+			}
+		}
+		if len(peerSessions) > 0 && d.cfg.Mode == contractv1.ModeCgroup {
+			leasesBySess = make(map[string][]store.Lease, len(peerSessions))
+			for _, s := range peerSessions {
+				ls, err := listSessionActiveLeasesTx(ctx, tx, s.ID)
+				if err != nil {
+					return err
+				}
+				leasesBySess[s.ID] = ls
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return res, err
+	}
+	if d.opts.PidWatcher == nil {
+		return res, nil
+	}
+	for _, s := range peerSessions {
+		if !s.PeerPid.Valid || !s.PeerStartTicks.Valid {
+			res.deadSessions[s.ID] = true
+			continue
+		}
+		if _, err := d.opts.PidWatcher.Open(int(s.PeerPid.Int64), s.PeerStartTicks.Int64); err != nil {
+			res.deadSessions[s.ID] = true
+			if d.cfg.Mode == contractv1.ModeCgroup {
+				for _, l := range leasesBySess[s.ID] {
+					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
+						sn := leaseSliceName(contractv1.Class(l.Class), l.ID)
+						ex, pop, rerr := readSlicePopulated(d.opts.CgroupFS, sn)
+						st := preReadSliceState{exists: ex, populated: pop}
+						if rerr == nil && ex && !pop {
+							st.usage = readSliceUsage(d.opts.CgroupFS, sn)
+						}
+						res.leaseState[l.ID] = st
+					}
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
 // Start acquires the state lock, migrates the store, starts listening on both unix sockets,
-// runs reclaim phase A, and starts the single writer loop.
+// runs reclaim phase A, and starts the single writer loop (and cgroup phase B worker in cgroup mode).
 func (d *Daemon) Start(ctx context.Context) error {
 	if d.opts.Store == nil {
 		return errors.New("daemon: store is required")
 	}
-	if d.cfg.Mode != contractv1.ModeSlots {
-		return fmt.Errorf("daemon: mode %q is not implemented in step 3", d.cfg.Mode)
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		if d.opts.Systemd == nil {
+			return errors.New("daemon: Systemd port is required in cgroup mode")
+		}
+		if d.opts.CgroupFS == nil || d.opts.CgroupRoot == "" {
+			return errors.New("daemon: CgroupFS and CgroupRoot are required in cgroup mode")
+		}
+		if d.opts.Watcher == nil {
+			return errors.New("daemon: CgroupWatcher is required in cgroup mode")
+		}
 	}
 
 	d.startMu.Lock()
@@ -320,8 +415,8 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Read host facts from ProcFS/DevFS outside any write transaction, interruptibly (ADR-0001 §8, R4-4, R4-20).
-	facts, err := readHostFacts(startCtx, d.opts.ProcFS, d.opts.DevFS)
+	// Read host facts from ProcFS/DevFS/CgroupFS outside any write transaction, interruptibly (ADR-0001 §8, R4-4, R4-20).
+	facts, err := readHostFacts(startCtx, d.cfg.Mode, d.opts.ProcFS, d.opts.DevFS, d.opts.CgroupFS)
 	if err != nil {
 		d.setStartupFailure(err.Error())
 		cleanup()
@@ -332,7 +427,19 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	if err := d.runPhaseA(startCtx, facts); err != nil {
+	// Probe active peer-bound sessions via PidWatcher outside any write transaction (ADR-0001 §8, S-15 step 7).
+	peerProbe, err := d.probePeerSessions(startCtx)
+	if err != nil {
+		d.setStartupFailure(err.Error())
+		cleanup()
+		return fmt.Errorf("daemon: probe peer sessions: %w", err)
+	}
+	if err := startCtx.Err(); err != nil {
+		cleanup()
+		return err
+	}
+
+	if err := d.runPhaseA(startCtx, facts, peerProbe); err != nil {
 		d.setStartupFailure(err.Error())
 		cleanup()
 		return fmt.Errorf("daemon: phase A: %w", err)
@@ -348,6 +455,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 		defer d.wg.Done()
 		d.writerLoop()
 	}()
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		d.wg.Add(1)
+		go func() {
+			defer d.wg.Done()
+			d.cgroupWorkerLoop()
+		}()
+	}
 	d.phaseADone.Store(true)
 	return nil
 }
@@ -497,4 +611,11 @@ func (d *Daemon) hasPanicFailure() bool {
 	has := d.panicReason != ""
 	d.healthMu.RUnlock()
 	return has
+}
+
+func (d *Daemon) setCgroupHealth(dbusOK, classSlicesOK bool) {
+	d.healthMu.Lock()
+	d.dbusReachable = dbusOK
+	d.classSlicesPresent = classSlicesOK
+	d.healthMu.Unlock()
 }

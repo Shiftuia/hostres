@@ -31,6 +31,12 @@ var allSwitchKeys = []contractv1.SwitchKey{
 	contractv1.SwitchKeyPauseBg,
 }
 
+type policyCgroupInput struct {
+	recovering bool
+	preparing  *policy.Preparation
+	retryAt    map[string]int64
+}
+
 // readSnapshot is an immutable snapshot published atomically by the writer after each commit (R4-6).
 // Readers load one pointer and never mutate any field or map inside it.
 type readSnapshot struct {
@@ -43,6 +49,17 @@ type readSnapshot struct {
 	gpuLockDelayUntilBoot int64
 	hasRebased            bool
 	lastRebaseBootMs      int64
+
+	recovering         bool
+	preparing          *policy.Preparation
+	retryAt            map[string]int64
+	modePrereqsOK      bool
+	classSlicesPresent bool
+	dbusReachable      bool
+	gpuScanOK          bool
+	gpuScan            contractv1.StatusCapacityGPUScan
+	unleasedSlices     []contractv1.UnleasedSlice
+	sliceRemovalGen    map[string]uint64
 
 	cpuCapacity    int
 	paused         map[enum.Class]bool
@@ -60,6 +77,17 @@ type readSnapshot struct {
 	clockAnchorWallMs int64
 	clockAnchorBootMs int64
 	nextDueBootMs     int64
+}
+
+func (s *readSnapshot) cgroupInput() policyCgroupInput {
+	if s == nil {
+		return policyCgroupInput{}
+	}
+	return policyCgroupInput{
+		recovering: s.recovering,
+		preparing:  s.preparing,
+		retryAt:    s.retryAt,
+	}
 }
 
 func (s *readSnapshot) hasDueWork(nowBootMs, nowWallMs int64) bool {
@@ -446,13 +474,9 @@ func leaseRequestFromRow(l store.Lease) contractv1.LeaseRequest {
 func (d *Daemon) buildGrant(l store.Lease) *contractv1.Grant {
 	threads := max(int(l.CpuTokens), 1)
 	threadsStr := strconv.Itoa(threads)
-	return &contractv1.Grant{
-		Mode:       enum.Mode(l.Mode.String),
-		Slice:      nil,
-		CPUWeight:  nil,
-		MemHighMiB: nil,
-		MemMaxMiB:  nil,
-		Threads:    threads,
+	g := &contractv1.Grant{
+		Mode:    enum.Mode(l.Mode.String),
+		Threads: threads,
 		Env: contractv1.GrantEnv{
 			HOSTRESLEASE:       contractv1.UUID(l.ID),
 			HOSTRESCPU:         strconv.FormatInt(l.CpuTokens, 10),
@@ -465,6 +489,24 @@ func (d *Daemon) buildGrant(l store.Lease) *contractv1.Grant {
 			NUMEXPRMAXTHREADS:  threadsStr,
 		},
 	}
+	if enum.Mode(l.Mode.String) == enum.ModeCgroup {
+		slice := contractv1.UnitName(leaseSliceName(enum.Class(l.Class), l.ID))
+		g.Slice = string(slice)
+		g.Env.HOSTRESSLICE = &slice
+		if l.CpuWeight.Valid {
+			cw := int(l.CpuWeight.Int64)
+			g.CPUWeight = &cw
+		}
+		if l.MemHighMib.Valid {
+			mh := int(l.MemHighMib.Int64)
+			g.MemHighMiB = &mh
+		}
+		if l.MemMaxMib.Valid {
+			mm := int(l.MemMaxMib.Int64)
+			g.MemMaxMiB = &mm
+		}
+	}
+	return g
 }
 
 func usageSummaryFromRow(u store.UsageReceipt) *contractv1.UsageSummary {
@@ -594,6 +636,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
 	gpuLockDelayBoot int64,
+	cg policyCgroupInput,
 ) policy.Snapshot {
 	snap := policy.Snapshot{
 		Mode:                    d.cfg.Mode,
@@ -604,7 +647,9 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		HasGPU:                  hasGPU,
 		InteractiveMaxPerTenant: d.cfg.InteractiveMaxPerTenant,
 		Paused:                  paused,
+		Recovering:              cg.recovering,
 		GPULockDelayUntilMs:     gpuLockDelayBoot,
+		Preparing:               cg.preparing,
 	}
 
 	for _, l := range activeLeases {
@@ -639,6 +684,10 @@ func (d *Daemon) buildPolicySnapshotFromData(
 			if folded == nil {
 				folded = make(map[enum.WaitReason]int64)
 			}
+			var retryAt int64
+			if cg.retryAt != nil {
+				retryAt = cg.retryAt[l.ID]
+			}
 			snap.Queued = append(snap.Queued, policy.Queued{
 				ID:           l.ID,
 				Seq:          l.Seq,
@@ -647,6 +696,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 				Folded:       folded,
 				MarkMs:       l.WaitMarkBootMs.Int64,
 				Published:    published[l.ID],
+				RetryAtMs:    retryAt,
 				MaxHoldS:     maxHold,
 			})
 		default:
@@ -665,6 +715,7 @@ func (d *Daemon) buildPolicySnapshotTx(
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
 	gpuLockDelayBoot *int64,
+	cg policyCgroupInput,
 ) (policy.Snapshot, []store.Lease, map[string]map[enum.WaitReason]int64, []contractv1.SwitchRecord, int64, error) {
 	cpuCap, paused, switchRecs, err := loadSwitchState(ctx, tx)
 	if err != nil {
@@ -709,7 +760,7 @@ func (d *Daemon) buildPolicySnapshotTx(
 		}
 	}
 
-	snap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, pubMap, lockDelay)
+	snap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, pubMap, lockDelay, cg)
 	return snap, activeLeases, waitsByLease, switchRecs, lockDelay, nil
 }
 
@@ -746,6 +797,7 @@ func (d *Daemon) buildLeaseViewTx(
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
 	gpuLockDelayBoot *int64,
+	cg policyCgroupInput,
 ) (contractv1.LeaseView, error) {
 	if sessionHolder == "" {
 		sessRow, err := store.NewQueries(tx).GetSession(ctx, l.SessionID)
@@ -786,7 +838,7 @@ func (d *Daemon) buildLeaseViewTx(
 			w := *liveWait
 			view.Wait = &w
 		} else {
-			snap, _, _, _, _, err := d.buildPolicySnapshotTx(ctx, tx, mem, hasGPU, grantedBoot, published, gpuLockDelayBoot)
+			snap, _, _, _, _, err := d.buildPolicySnapshotTx(ctx, tx, mem, hasGPU, grantedBoot, published, gpuLockDelayBoot, cg)
 			if err != nil {
 				return contractv1.LeaseView{}, err
 			}
@@ -854,7 +906,7 @@ func (d *Daemon) buildLeaseViewTx(
 // buildStatus builds GET /v1/status from ONE consistent source (R4-6, R4-7):
 // when healthy, from the immutable atomic readSnapshot published by the writer;
 // after a recovered panic, from a single SQLite snapshot with zero runtime maps so corrupt rows cannot emit a schema-invalid 200.
-func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot) (contractv1.Status, error) {
+func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot, psi *hostPSI) (contractv1.Status, error) {
 	nowWall := d.opts.Clock.Wall()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
@@ -862,6 +914,7 @@ func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot) (contractv1.S
 	if snap == nil {
 		return contractv1.Status{}, errProjectionUnavailable
 	}
+	cgIn := snap.cgroupInput()
 
 	if !d.hasPanicFailure() {
 		return d.buildStatusFromData(
@@ -878,6 +931,10 @@ func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot) (contractv1.S
 			snap.activeWaits,
 			snap.grantedBoot,
 			snap.published,
+			cgIn,
+			snap.gpuScan,
+			snap.unleasedSlices,
+			psi,
 			mem,
 			nowBootMs,
 			nowWall,
@@ -887,7 +944,7 @@ func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot) (contractv1.S
 	// Degraded/panicked path: inspect current SQLite state in ONE read transaction so corrupt state surfaces as 503 (R4-7).
 	var status contractv1.Status
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
-		pSnap, activeLeases, waitsByLease, switchRecs, lockDelay, err := d.buildPolicySnapshotTx(ctx, tx, mem, snap.hasGPU, nil, nil, nil)
+		pSnap, activeLeases, waitsByLease, switchRecs, lockDelay, err := d.buildPolicySnapshotTx(ctx, tx, mem, snap.hasGPU, nil, nil, nil, cgIn)
 		if err != nil {
 			return err
 		}
@@ -917,6 +974,10 @@ func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot) (contractv1.S
 			waitsByLease,
 			gbMap,
 			pubMap,
+			cgIn,
+			snap.gpuScan,
+			snap.unleasedSlices,
+			psi,
 			mem,
 			nowBootMs,
 			nowWall,
@@ -939,11 +1000,15 @@ func (d *Daemon) buildStatusFromData(
 	waitsByLease map[string]map[enum.WaitReason]int64,
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
+	cg policyCgroupInput,
+	gpuScan contractv1.StatusCapacityGPUScan,
+	unleasedSlices []contractv1.UnleasedSlice,
+	psi *hostPSI,
 	mem memSnapshot,
 	nowBootMs int64,
 	nowWall time.Time,
 ) (contractv1.Status, error) {
-	pSnap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, published, gpuLockBoot)
+	pSnap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, published, gpuLockBoot, cg)
 
 	var chargedCPU int
 	var chargedMem int64
@@ -1053,6 +1118,23 @@ func (d *Daemon) buildStatusFromData(
 		lockDelayUntil = tsFromMs(nowWall.UnixMilli() + (gpuLockBoot - nowBootMs))
 	}
 
+	if gpuScan.ScanScope == "" {
+		gpuScan.ScanScope = contractv1.StatusCapacityGPUScanScanScopeUnavailable
+	}
+	if gpuScan.Unleased == nil {
+		gpuScan.Unleased = []contractv1.UnleasedGPUHolder{}
+	}
+	if unleasedSlices == nil {
+		unleasedSlices = []contractv1.UnleasedSlice{}
+	}
+	var psiAny any
+	if d.cfg.Mode == contractv1.ModeCgroup && psi != nil {
+		psiAny = map[string]int{
+			"cpu_some_avg10_bp": psi.cpuSomeAvg10BP,
+			"mem_some_avg10_bp": psi.memSomeAvg10BP,
+		}
+	}
+
 	budget := mem.totalMiB - d.cfg.MemReserveMiB
 	return contractv1.Status{
 		HostID:          contractv1.HostID(d.cfg.HostID),
@@ -1061,7 +1143,7 @@ func (d *Daemon) buildStatusFromData(
 		BootID:          contractv1.BootID(bootID),
 		ContractVersion: contractVer(),
 		Now:             contractv1.FormatTimestamp(nowWall),
-		Recovering:      false,
+		Recovering:      cg.recovering,
 		Capacity: contractv1.StatusCapacity{
 			CPU: contractv1.StatusCapacityCPU{
 				CapacityTokens: pSnap.CPUCapacity,
@@ -1081,17 +1163,13 @@ func (d *Daemon) buildStatusFromData(
 				RenderMinor:    renderMinor,
 				HolderLeaseID:  gpuHolder,
 				LockDelayUntil: lockDelayUntil,
-				Scan: contractv1.StatusCapacityGPUScan{
-					ScanScope: contractv1.StatusCapacityGPUScanScanScopeUnavailable,
-					ScannedAt: nil,
-					Unleased:  []contractv1.UnleasedGPUHolder{},
-				},
+				Scan:           gpuScan,
 			},
 		},
 		Switches:       switchRecs,
 		Leases:         leaseViews,
-		UnleasedSlices: []contractv1.UnleasedSlice{},
-		PSI:            nil,
+		UnleasedSlices: unleasedSlices,
+		PSI:            psiAny,
 	}, nil
 }
 
@@ -1285,15 +1363,25 @@ func (d *Daemon) buildHealth() contractv1.Health {
 	d.healthMu.RLock()
 	dbOK := d.dbWritable && d.panicReason == "" && d.startupErr == ""
 	startupFailed := d.startupErr != ""
+	dbusOK := d.dbusReachable
+	classSlicesOK := d.classSlicesPresent
 	d.healthMu.RUnlock()
 
 	var instanceID string
 	var startedAtMs int64
 	clockOK := true
+	recovering := snap == nil && !startupFailed
+	modePrereqsOK := true
+	hasGPU := false
+	gpuScanOK := true
 	if snap != nil {
 		instanceID = snap.instanceID
 		startedAtMs = snap.startedAtMs
 		clockOK = !snap.hasRebased || (nowBootMs-snap.lastRebaseBootMs) >= 10*60*1000
+		recovering = snap.recovering
+		modePrereqsOK = snap.modePrereqsOK
+		hasGPU = snap.hasGPU
+		gpuScanOK = snap.gpuScanOK
 	}
 
 	dbRes := contractv1.HealthChecksElemResultOk
@@ -1301,7 +1389,7 @@ func (d *Daemon) buildHealth() contractv1.Health {
 		dbRes = contractv1.HealthChecksElemResultFailed
 	}
 	recRes := contractv1.HealthChecksElemResultOk
-	if startupFailed || snap == nil {
+	if startupFailed || snap == nil || recovering {
 		recRes = contractv1.HealthChecksElemResultFailed
 	}
 	clockRes := contractv1.HealthChecksElemResultOk
@@ -1309,10 +1397,48 @@ func (d *Daemon) buildHealth() contractv1.Health {
 		clockRes = contractv1.HealthChecksElemResultFailed
 	}
 
+	dbusRes := contractv1.HealthChecksElemResultNotApplicable
+	prereqRes := contractv1.HealthChecksElemResultNotApplicable
+	classSlicesRes := contractv1.HealthChecksElemResultNotApplicable
+	gpuScanRes := contractv1.HealthChecksElemResultNotApplicable
+	degraded := !clockOK
+
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		if dbusOK {
+			dbusRes = contractv1.HealthChecksElemResultOk
+		} else {
+			dbusRes = contractv1.HealthChecksElemResultFailed
+			degraded = true
+		}
+		if modePrereqsOK {
+			prereqRes = contractv1.HealthChecksElemResultOk
+		} else {
+			prereqRes = contractv1.HealthChecksElemResultFailed
+			degraded = true
+		}
+		if classSlicesOK {
+			classSlicesRes = contractv1.HealthChecksElemResultOk
+		} else {
+			classSlicesRes = contractv1.HealthChecksElemResultFailed
+			degraded = true
+		}
+		if hasGPU {
+			if gpuScanOK {
+				gpuScanRes = contractv1.HealthChecksElemResultOk
+			} else {
+				gpuScanRes = contractv1.HealthChecksElemResultFailed
+				degraded = true
+			}
+		}
+		if recovering {
+			degraded = true
+		}
+	}
+
 	status := contractv1.HealthStatusOk
 	if !dbOK || startupFailed || snap == nil {
 		status = contractv1.HealthStatusFailing
-	} else if !clockOK {
+	} else if degraded {
 		status = contractv1.HealthStatusDegraded
 	}
 
@@ -1322,14 +1448,14 @@ func (d *Daemon) buildHealth() contractv1.Health {
 		HostID:          contractv1.HostID(d.cfg.HostID),
 		Mode:            d.cfg.Mode,
 		InstanceID:      contractv1.UUID(instanceID),
-		Recovering:      snap == nil && !startupFailed,
+		Recovering:      recovering,
 		StartedAt:       tsFromMs(startedAtMs),
 		Checks: []contractv1.HealthChecksElem{
 			{Check: contractv1.HealthChecksElemCheckDbWritable, Result: dbRes},
-			{Check: contractv1.HealthChecksElemCheckDbusReachable, Result: contractv1.HealthChecksElemResultNotApplicable},
-			{Check: contractv1.HealthChecksElemCheckModePrerequisites, Result: contractv1.HealthChecksElemResultNotApplicable},
-			{Check: contractv1.HealthChecksElemCheckClassSlicesPresent, Result: contractv1.HealthChecksElemResultNotApplicable},
-			{Check: contractv1.HealthChecksElemCheckGPUScan, Result: contractv1.HealthChecksElemResultNotApplicable},
+			{Check: contractv1.HealthChecksElemCheckDbusReachable, Result: dbusRes},
+			{Check: contractv1.HealthChecksElemCheckModePrerequisites, Result: prereqRes},
+			{Check: contractv1.HealthChecksElemCheckClassSlicesPresent, Result: classSlicesRes},
+			{Check: contractv1.HealthChecksElemCheckGPUScan, Result: gpuScanRes},
 			{Check: contractv1.HealthChecksElemCheckRecoveryDone, Result: recRes},
 			{Check: contractv1.HealthChecksElemCheckClockMonotonic, Result: clockRes},
 		},

@@ -214,7 +214,8 @@ func (d *Daemon) readMemForCmd() (memSnapshot, *apiError) {
 }
 
 // syncDueWorkForRead avoids touching the writer on normal reads when nothing is due on the immutable snapshot,
-// while honoring pinned acceptance rule 1 (deaf-clock deadlines / backward wall steps) when work is already due (R4-6).
+// while honoring pinned acceptance rule 1 (deaf-clock deadlines / backward wall steps) and step-4 pinned rule 4
+// (cgroup watcher events delivered before a call are handled before that call is answered).
 func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError) {
 	mem, apiErr := d.readMemForCmd()
 	if apiErr != nil {
@@ -226,12 +227,15 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	nowWallMs := d.opts.Clock.Wall().UnixMilli()
-	if snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs) {
+	needCgroupSync := d.cfg.Mode == contractv1.ModeCgroup && d.opts.Watcher != nil
+	if !needCgroupSync && (snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs)) {
 		return mem, nil
 	}
-	// Respect the writer's due-work retry backoff so reads do not hammer a failing store.
-	if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && nowBootMs < retryAt {
-		return mem, nil
+	// Respect the writer's due-work retry backoff when no watcher events are pending.
+	if !needCgroupSync {
+		if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && nowBootMs < retryAt {
+			return mem, nil
+		}
 	}
 	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork, mem: mem})
 	if res.apiErr != nil {
@@ -545,6 +549,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 
 	snap := d.snap.Load()
 	hasGPU := snap != nil && snap.hasGPU
+	cgIn := snap.cgroupInput()
 	nowWall := d.opts.Clock.Wall()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
@@ -563,7 +568,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		if err != nil {
 			return err
 		}
-		view, err = d.buildLeaseViewTx(r.Context(), tx, row, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil)
+		view, err = d.buildLeaseViewTx(r.Context(), tx, row, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil, cgIn)
 		return err
 	})
 	if err != nil {
@@ -658,6 +663,7 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		}
 		snap := d.snap.Load()
 		hasGPU := snap != nil && snap.hasGPU
+		cgIn := snap.cgroupInput()
 		nowWall := d.opts.Clock.Wall()
 		nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
@@ -677,7 +683,7 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 				readErr = &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeNotOwner, message: "lease belongs to another session"}
 				return nil
 			}
-			view, err = d.buildLeaseViewTx(r.Context(), tx, l, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil)
+			view, err = d.buildLeaseViewTx(r.Context(), tx, l, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil, cgIn)
 			return err
 		})
 		if err != nil {
@@ -786,11 +792,19 @@ func (d *Daemon) httpConfirmLease(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	cred, _ := peerCredFromRequest(r)
+	callerCgroup := ""
+	if d.cfg.Mode == contractv1.ModeCgroup && cred.pid > 0 {
+		// Read caller cgroup from ProcFS outside any write transaction (ADR-0001 §7.2, §15).
+		if cg, err := readCallerCgroup(d.opts.ProcFS, cred.pid); err == nil {
+			callerCgroup = cg
+		}
+	}
 	res := d.sendWriter(r.Context(), writerReq{
-		kind:    cmdConfirmLease,
-		mem:     mem,
-		leaseID: id,
-		peerPID: cred.pid,
+		kind:         cmdConfirmLease,
+		mem:          mem,
+		leaseID:      id,
+		peerPID:      cred.pid,
+		callerCgroup: callerCgroup,
 	})
 	if res.apiErr != nil {
 		writeAPIError(w, res.apiErr)
@@ -856,7 +870,11 @@ func (d *Daemon) httpStatus(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, apiErr)
 		return
 	}
-	st, err := d.buildStatus(r.Context(), mem)
+	var psi *hostPSI
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		psi = readHostPSI(d.opts.ProcFS)
+	}
+	st, err := d.buildStatus(r.Context(), mem, psi)
 	if err != nil {
 		if errors.Is(err, errProjectionUnavailable) {
 			// R4-7: after a recovered panic, an uncomputable status answers 503 internal/failing, never a schema-invalid 200.
