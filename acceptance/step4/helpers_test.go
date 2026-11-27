@@ -59,13 +59,13 @@ var statusOfCode = map[string]int{
 }
 
 type harness struct {
-	t        *testing.T
-	clk      *fakeClock
-	cfg      daemon.Config
-	stateDir string
-	sockDir  string
-	dbPath   string
-	gpu      bool
+	t         *testing.T
+	clk       *fakeClock
+	cfg       daemon.Config
+	stateDir  string
+	sockDir   string
+	dbPath    string
+	gpu       bool
 	host      *fakeHost
 	st        *store.Store
 	d         *daemon.Daemon
@@ -642,19 +642,27 @@ func (h *harness) doExpectCrash(sock sockKind, method, path, secret, reqSchema s
 		return // connection closed / reset as daemon stopped serving
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if err := validateCrashResponse(resp); err != nil {
+		h.t.Fatalf("%s %s after failed commit: %v", method, path, err)
+	}
+}
+
+func validateCrashResponse(resp *http.Response) error {
+	if resp.StatusCode != http.StatusInternalServerError {
+		return fmt.Errorf("HTTP %d, want 500 internal or transport error (D-093)", resp.StatusCode)
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return
+		return nil // a crash can also interrupt the body after HTTP 500 headers
 	}
-	if resp.StatusCode != http.StatusInternalServerError {
-		h.t.Fatalf("%s %s after failed commit: HTTP %d %s, want 500 internal or transport error (D-093)", method, path, resp.StatusCode, raw)
+	decoded, err := contractv1.Decode("error.schema.json", raw)
+	if err != nil {
+		return fmt.Errorf("HTTP 500 does not validate against error.schema.json: %w\n%s", err, raw)
 	}
-	if _, err := contractv1.Decode("error.schema.json", raw); err != nil {
-		h.t.Fatalf("%s %s: HTTP 500 does not validate against error.schema.json: %v\n%s", method, path, err, raw)
+	if code := decoded.(*contractv1.ErrorReply).Code; code != contractv1.ErrorCodeInternal {
+		return fmt.Errorf("HTTP 500 code %v, want internal", code)
 	}
-	if obj := decodeObj(h.t, raw); obj["code"] != "internal" {
-		h.t.Fatalf("%s %s: HTTP 500 code %v, want internal", method, path, obj["code"])
-	}
+	return nil
 }
 
 func (h *harness) releaseExpectCrash(s sess, id, outcome string) {

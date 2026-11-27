@@ -196,3 +196,17 @@ Inputs: `plan/f2-04f-crash-only.md`, `docs/reviews/0012-f2-step4-verify-sol.md`,
   - `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` (review 0012 finding 6).
 - Every other test in `acceptance/step4` (including `TestTryOnceUnderCleanupHold`, `TestUnstoppableCleanup`, `TestMemEventsBaselineSurvivesRescan`, and all S-1/S-2/S-3/S-8/S-9/S-13/S-15/coverage/exec tests) passes.
 - `make check` stops at `go test`, so `scripts/check-contracts.py` did not run inside `make check`; ran `python3 -I scripts/check-contracts.py .` separately (passed).
+
+## Amendment 4g, review 0013
+
+The following tests fail with the acceptance amendments applied to `185d836`.
+
+| Test | Failure on `185d836` |
+| --- | --- |
+| `TestPhaseBFindsSlicesOmittedFromListUnits` | `charged_GPU_orphan` grants a second exclusive lease, and `cgroup_directory_without_a_database_row` leaves the empty slice behind. |
+| `TestSlotsRestartRefusesSurvivingCgroupOrphan` | The same-boot mode change succeeds and grants a second exclusive lease. |
+| `TestRecreatedSliceCountersStayLostAfterRestart` | The receipt measures only the replacement slice and reports `measured=true`. |
+| `TestThrottleGrowthSurvivesRestart` | Both `growth_during_downtime` and `failed_alert_commit` record the increased `high` counter in the receipt but emit zero warnings. |
+| `TestConfirmInvalidatesStaleTerminalObservation` | Release and session close both end the original lease while its payload is live. Each fails with a first confirm and with a replay. |
+
+`TestS4FailedGrantCommit` compares the fake's successful `StopUnit` completion with the next `StartTransientUnit` entry. `TestCrashResponseRejectsTruncatedSuccess` verifies that the release and revoke helper rejects HTTP 200 even when reading the body would fail. Both checks pass with the amendments applied to `185d836`.

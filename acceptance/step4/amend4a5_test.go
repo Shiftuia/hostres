@@ -440,41 +440,42 @@ func TestCrashOnlyFailedCommit(t *testing.T) {
 	})
 }
 
+func (h *harness) makeGPUOrphan(v sess) string {
+	t := h.t
+	t.Helper()
+	inspectGate := make(chan struct{})
+	h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate})
+	mark, before := h.host.mark(), h.maxEventSeq()
+	// Try-once so L ends timed_out immediately on failure: after restart or failed cleanup StopUnit,
+	// nothing re-prepares L, so only recovered/retained orphan accounting can keep its capacity charged.
+	sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "exclusive", "wait_timeout_s", 0))
+	_, start := h.startedPrep(mark, v, "L", "work")
+	h.host.placeUnit(start.unit, "stray.scope")
+	h.clk.Advance(8 * time.Second)
+	h.host.awaitCall(t, start.seq, "GetUnitProperties", start.unit, false)
+	h.clk.Advance(2 * time.Second)
+	r := recv(t, sub, "submit L")
+	wantState(t, r.obj, "timed_out", "wait_timeout")
+	close(inspectGate)
+	h.host.setPlan(start.unit, jobPlan{})
+	h.waitEvent(before, "orphan_slice for "+start.unit, func(e map[string]any) bool {
+		return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == start.unit
+	})
+	if c := h.chargedTokens(); c != 4 {
+		t.Fatalf("charged tokens %d before restart, want 4 for populated orphan", c)
+	}
+	return start.unit
+}
+
 // TestOrphanKeepsCapacityCharge: pins review 0012 blocker 1. A failed GPU+CPU preparation whose slice becomes a
 // populated orphan keeps its declared capacity charge across a same-boot restart AND across failed StopUnit
 // retries in live reconcile until cleanup confirms the slice is gone.
 // Spec: docs/reviews/0012-f2-step4-verify-sol.md blocker 1, plan/f2-04f-crash-only.md; README pinned rule 19.
 func TestOrphanKeepsCapacityCharge(t *testing.T) {
-	makeGPUOrphan := func(t *testing.T, h *harness, v sess) (string, string) {
-		t.Helper()
-		inspectGate := make(chan struct{})
-		h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate})
-		mark, before := h.host.mark(), h.maxEventSeq()
-		// Try-once so L ends timed_out immediately on failure: after restart or failed cleanup StopUnit,
-		// nothing re-prepares L, so only recovered/retained orphan accounting can keep its capacity charged.
-		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "exclusive", "wait_timeout_s", 0))
-		L, start := h.startedPrep(mark, v, "L", "work")
-		h.host.placeUnit(start.unit, "stray.scope")
-		h.clk.Advance(8 * time.Second)
-		h.host.awaitCall(t, start.seq, "GetUnitProperties", start.unit, false)
-		h.clk.Advance(2 * time.Second)
-		r := recv(t, sub, "submit L")
-		wantState(t, r.obj, "timed_out", "wait_timeout")
-		close(inspectGate)
-		h.host.setPlan(start.unit, jobPlan{})
-		h.waitEvent(before, "orphan_slice for "+start.unit, func(e map[string]any) bool {
-			return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == start.unit
-		})
-		if c := h.chargedTokens(); c != 4 {
-			t.Fatalf("charged tokens %d before restart, want 4 for populated orphan", c)
-		}
-		return L, start.unit
-	}
-
 	t.Run("after a same-boot restart", func(t *testing.T) {
 		h := newHarness(t)
 		g, v := h.open("video-studio", 600), h.open("variants", 600)
-		_, slice := makeGPUOrphan(t, h, v)
+		slice := h.makeGPUOrphan(v)
 
 		h.restart(time.Second)
 
@@ -514,7 +515,7 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 	t.Run("while empty orphan StopUnit fails during live reconcile", func(t *testing.T) {
 		h := newHarness(t)
 		g, v := h.open("video-studio", 600), h.open("variants", 600)
-		_, slice := makeGPUOrphan(t, h, v)
+		slice := h.makeGPUOrphan(v)
 		g2 := h.submitOK(g, leaseReq("G2", "prod", 1, 0, "exclusive"))
 		G2 := str(t, g2, "lease_id")
 		wantState(t, g2, "queued", "")

@@ -83,15 +83,16 @@ type fakeUnit struct {
 	cpuWeight, memHigh, memMax uint64
 }
 
-// sdCall is one call of the fake Systemd, recorded when it starts; done and err are set when it returns.
+// sdCall records the ledger positions when a fake Systemd call starts and returns.
 type sdCall struct {
-	op    string // StartTransientUnit, StopUnit, SetUnitProperties, GetUnitProperties, ListUnits
-	unit  string
-	at    time.Duration // boot clock at the call
-	seq   uint64
-	props map[string]any
-	done  bool
-	err   error
+	op      string // StartTransientUnit, StopUnit, SetUnitProperties, GetUnitProperties, ListUnits
+	unit    string
+	at      time.Duration // boot clock at the call
+	seq     uint64
+	props   map[string]any
+	done    bool
+	doneSeq uint64
+	err     error
 }
 
 // usage is what a slice's cgroup files report for the receipt (ADR-0001 §13).
@@ -113,14 +114,15 @@ type fakeHost struct {
 	violations []string // port calls made inside a write transaction
 
 	// Systemd
-	units    map[string]*fakeUnit
-	down     bool // every call fails with errDBusDown
-	failStop bool
-	failSet  bool
-	plans    map[string]jobPlan // by unit name
-	next     []jobPlan          // for the next lease-slice starts that have no plan by name, in order
-	jobSeq   int
-	calls    []*sdCall
+	units        map[string]*fakeUnit
+	omitFromList map[string]bool // ListUnits can omit a unit whose cgroup still exists
+	down         bool            // every call fails with errDBusDown
+	failStop     bool
+	failSet      bool
+	plans        map[string]jobPlan // by unit name
+	next         []jobPlan          // for the next lease-slice starts that have no plan by name, in order
+	jobSeq       int
+	calls        []*sdCall
 
 	// CgroupFS (paths relative to the user manager's cgroup directory)
 	cg         map[string][]byte
@@ -128,6 +130,7 @@ type fakeHost struct {
 	unreadable map[string]bool
 	cgReads    []cgRead
 	watcher    *fakeWatcher // the running daemon's
+	readGate   *cgroupReadGate
 
 	// ProcFS
 	proc       map[string][]byte
@@ -146,6 +149,12 @@ type cgRead struct {
 	seq  uint64
 }
 
+type cgroupReadGate struct {
+	path    string
+	entered chan struct{}
+	resume  chan struct{}
+}
+
 func newFakeHost(t *testing.T, clk *fakeClock) *fakeHost {
 	f := &fakeHost{t: t, clk: clk, dead: make(chan struct{}), changed: make(chan struct{}),
 		units: map[string]*fakeUnit{}, plans: map[string]jobPlan{}, cg: map[string][]byte{}, dirs: map[string]bool{},
@@ -158,6 +167,7 @@ func newFakeHost(t *testing.T, clk *fakeClock) *fakeHost {
 // test process as the caller in app.slice.
 func (f *fakeHost) bootLocked(bootID string) {
 	f.units = map[string]*fakeUnit{}
+	f.omitFromList = map[string]bool{}
 	f.cg, f.dirs = map[string][]byte{}, map[string]bool{}
 	f.dirs["init.scope"], f.dirs["app.slice"] = true, true
 	f.cg["init.scope/cgroup.procs"] = []byte(strconv.Itoa(mgrPID) + "\n")
@@ -501,6 +511,21 @@ func (f *fakeHost) setUnreadable(slice, file string) {
 	f.unreadable[slicePath(slice)+"/"+file] = true
 }
 
+func (f *fakeHost) omitUnitFromList(slice string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.omitFromList[slice] = true
+}
+
+// gateCgroupRead pauses the next open of path without blocking other host reads or changes.
+func (f *fakeHost) gateCgroupRead(path string) *cgroupReadGate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gate := &cgroupReadGate{path: path, entered: make(chan struct{}), resume: make(chan struct{})}
+	f.readGate = gate
+	return gate
+}
+
 // setCaller sets the cgroup that /proc/<test pid>/cgroup reports. Every request the test process sends,
 // hostres exec's confirm included, comes from that pid (SO_PEERCRED), so this is where "the caller" sits.
 func (f *fakeHost) setCaller(cgroup string) {
@@ -721,7 +746,8 @@ func (s fakeSystemd) begin(ctx context.Context, op, unit string, props []daemon.
 func (s fakeSystemd) end(c *sdCall, err error) {
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
-	c.done, c.err = true, err
+	s.f.seq++
+	c.done, c.doneSeq, c.err = true, s.f.seq, err
 	s.f.notifyLocked()
 }
 
@@ -975,7 +1001,9 @@ func (s fakeSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error)
 	f.mu.Lock()
 	names := make([]string, 0, len(f.units))
 	for n := range f.units {
-		names = append(names, n)
+		if !f.omitFromList[n] {
+			names = append(names, n)
+		}
 	}
 	f.mu.Unlock()
 	slices.Sort(names)
@@ -1008,7 +1036,21 @@ func (c cgroupFS) Open(name string) (fs.File, error) {
 	for p, d := range f.cg {
 		m[p] = &fstest.MapFile{Data: bytes.Clone(d), Mode: 0o444}
 	}
+	gate := f.readGate
+	if gate != nil && gate.path == name {
+		f.readGate = nil
+		close(gate.entered)
+	} else {
+		gate = nil
+	}
 	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate.resume:
+		case <-f.dead:
+			return nil, fs.ErrClosed
+		}
+	}
 	return m.Open(name)
 }
 

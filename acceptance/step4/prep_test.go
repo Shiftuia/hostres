@@ -321,8 +321,19 @@ func TestS4FailedGrantCommit(t *testing.T) {
 	}
 
 	// (b) A fresh daemon on the same DB and host state reconciles the leftover slice in phase B and grants L.
+	restartMark := h.host.mark()
 	h.restartAfterCrash(time.Second)
 	lv := h.awaitState(v, L, "granted")
+	starts := h.host.callsSince(restartMark, "StartTransientUnit", start.unit)
+	if len(starts) == 0 {
+		t.Fatalf("no new StartTransientUnit for %s after restart", start.unit)
+	}
+	stops := h.host.callsSince(restartMark, "StopUnit", start.unit)
+	if !slices.ContainsFunc(stops, func(c sdCall) bool {
+		return c.done && c.err == nil && c.doneSeq < starts[0].seq
+	}) {
+		t.Fatalf("StopUnit(%s) did not complete successfully before the new StartTransientUnit", start.unit)
+	}
 	if num(t, lv, "grant", "cpu_weight") != 400 {
 		t.Fatalf("cpu_weight %v, want 400", get(lv, "grant", "cpu_weight"))
 	}
