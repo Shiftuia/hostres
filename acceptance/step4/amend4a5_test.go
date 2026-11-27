@@ -93,11 +93,11 @@ func failClosed(t *testing.T, h *harness, g, v sess, plan jobPlan, before func(s
 // stop. Spec: review 0011 R7-2, plan/f2-04e-fix.md; ADR-0001 §3 (never kill), §7.1, §8 (orphan rule); FR-62;
 // README pinned rules 18, 19.
 func TestUnstoppableCleanup(t *testing.T) {
-	// holdReleased: N2 (1 token, fits) is prepared and granted without the clock moving, and L's slice stays
-	// charged through the orphan path (W 6 + L 4 + N2 1).
+	// The prod probe precedes L's CPU reservation. It can use one of the two free tokens
+	// as soon as the hold releases, while the orphan still accounts for L's four tokens.
 	holdReleased := func(t *testing.T, h *harness, g sess, slice string) {
 		t.Helper()
-		h.acquire(g, leaseReq("N2", "work", 1, 0, "none"))
+		h.acquire(g, leaseReq("N2", "prod", 1, 0, "none"))
 		if c := h.chargedTokens(); c != 11 {
 			t.Fatalf("charged tokens %d, want 11: the orphan keeps L's 4 tokens charged (W 6 + L 4 + N2 1)", c)
 		}
@@ -117,10 +117,15 @@ func TestUnstoppableCleanup(t *testing.T) {
 			}
 		}
 	}
-	orphanEvent := func(h *harness, before int64, slice string) map[string]any {
-		return h.waitEvent(before, "orphan_slice for "+slice, func(e map[string]any) bool {
+	orphanEvent := func(t *testing.T, h *harness, before int64, slice string) map[string]any {
+		t.Helper()
+		o := h.waitEvent(before, "orphan_slice for "+slice, func(e map[string]any) bool {
 			return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == slice
 		})
+		if o["severity"] != "warning" {
+			t.Fatalf("orphan_slice severity %v, want warning", o["severity"])
+		}
+		return o
 	}
 
 	t.Run("the slice is populated", func(t *testing.T) {
@@ -130,9 +135,9 @@ func TestUnstoppableCleanup(t *testing.T) {
 		_, slice, mark := failClosed(t, h, g, v, jobPlan{}, func(slice string) {
 			h.host.placeUnit(slice, "stray.scope") // systemd-run --slice=<L's slice> by a same-uid process
 		})
-		o := orphanEvent(h, before, slice)
-		if o["severity"] != "warning" || get(o, "payload", "populated") != true {
-			t.Fatalf("orphan_slice %s, want a warning with populated true", dump(o))
+		o := orphanEvent(t, h, before, slice)
+		if get(o, "payload", "populated") != true {
+			t.Fatalf("orphan_slice %s, want populated true", dump(o))
 		}
 		holdReleased(t, h, g, slice)
 		noSuccessfulStop(t, h, mark, slice) // the fake also fails the test on any StopUnit of a populated slice
@@ -145,13 +150,16 @@ func TestUnstoppableCleanup(t *testing.T) {
 		_, slice, mark := failClosed(t, h, g, v, jobPlan{}, func(slice string) {
 			h.host.setUnreadable(slice, "cgroup.events")
 		})
-		orphanEvent(h, before, slice)
+		orphanEvent(t, h, before, slice)
 		holdReleased(t, h, g, slice)
 		noSuccessfulStop(t, h, mark, slice)
-		h.waitEvent(before, "an enforcement_error (alert) for the slice whose emptiness cannot be read", func(e map[string]any) bool {
+		ee := h.waitEvent(before, "an enforcement_error (alert) for the slice whose emptiness cannot be read", func(e map[string]any) bool {
 			return e["kind"] == "enforcement_error" && get(e, "payload", "unit") == slice &&
 				(get(e, "payload", "operation") == "read_cgroup" || get(e, "payload", "operation") == "stop_unit")
 		})
+		if ee["severity"] != "alert" {
+			t.Fatalf("enforcement_error severity %v, want alert", ee["severity"])
+		}
 	})
 
 	t.Run("StopUnit keeps failing", func(t *testing.T) {
@@ -159,7 +167,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 		g, v := h.open("video-studio", 600), h.open("variants", 600)
 		before := h.maxEventSeq()
 		h.host.setFailStop(true)
-		_, slice, mark := failClosed(t, h, g, v, jobPlan{}, nil)
+		L, slice, mark := failClosed(t, h, g, v, jobPlan{}, nil)
 		h.host.awaitNthCall(t, mark, "StopUnit", slice, 1)
 		for i := 2; i <= 4; i++ { // the cleanup retries every 5 s; the hold stays while it fails
 			h.clk.Advance(5 * time.Second)
@@ -171,10 +179,11 @@ func TestUnstoppableCleanup(t *testing.T) {
 		if ee["severity"] != "alert" {
 			t.Fatalf("enforcement_error severity %v, want alert", ee["severity"])
 		}
-		n2 := h.submitOK(g, leaseReq("N2", "work", 1, 0, "none"))
+		n2 := h.submitOK(g, leaseReq("N2", "prod", 1, 0, "none"))
 		N2 := str(t, n2, "lease_id")
 		wantState(t, n2, "queued", "") // no other preparation while the cleanup is unconfirmed
-		noForeignEnforcementWait(t, h, str(t, h.lookup(v, "L").obj, "lease_id"))
+		wantReason(t, primary(t, n2), "grant_preparing", "", 0, L)
+		noForeignEnforcementWait(t, h, L)
 		h.host.setFailStop(false)
 		h.clk.Advance(5 * time.Second)
 		h.host.awaitStopped(t, mark, slice)

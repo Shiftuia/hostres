@@ -106,8 +106,8 @@ Every fake port method fails the test when it runs **inside a store write transa
 18. **The cleanup hold is the failed preparation still in flight** (review 0011 T-1, R7-2). While a failed preparation's cleanup `StopUnit` is unconfirmed:
     - its need stays charged (`status.capacity`);
     - no other preparation starts;
-    - a request that fits waits `grant_preparing` (blocked_by the held lease);
-    - a request that does not fit waits on its resource (`cpu_capacity` …).
+    - a request that fits and needs no kind reserved by an earlier request waits `grant_preparing` (blocked_by the held lease);
+    - a request that does not fit waits on its resource (`cpu_capacity` …). If an earlier request reserves a kind it needs, `reserved_for_earlier` takes precedence (ADR-0001 §5.4).
 
     The hold is **not** a global `EnforcementDown`: no other lease waits `enforcement_unavailable` because of it. The hold outlives a lease that ended meanwhile (a try-once ends `timed_out` at once) and is released, with its charge, when the cleanup confirms.
 19. **A cleanup that cannot stop the slice** (R7-2, decided in `plan/f2-04e-fix.md`).

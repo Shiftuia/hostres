@@ -240,16 +240,18 @@ func TestS3LostDBusReply(t *testing.T) {
 		if c := h.chargedTokens(); c != 10 {
 			t.Fatalf("charged tokens %d during the cleanup hold, want 10 (W 6 + L 4)", c)
 		}
-		n := h.submitOK(g, leaseReq("N", "work", 4, 0, "none")) // 2 tokens free: does not fit
-		N := str(t, n, "lease_id")
-		wantState(t, n, "queued", "")
-		wantReason(t, primary(t, n), "cpu_capacity", "cpu", 2)
-		n2 := h.submitOK(g, leaseReq("N2", "work", 1, 0, "none")) // fits, but no preparation may start
+		// Both probes precede L (work) in the pass. Submit the fitting probe first so neither
+		// sees an earlier CPU reservation (§5.4). N and L each need 4 tokens and only 2 are free.
+		n2 := h.submitOK(g, leaseReq("N2", "prod", 1, 0, "none"))
 		N2 := str(t, n2, "lease_id")
 		wantState(t, n2, "queued", "")
 		wantReason(t, primary(t, n2), "grant_preparing", "", 0, L)
+		n := h.submitOK(g, leaseReq("N", "prod", 4, 0, "none"))
+		N := str(t, n, "lease_id")
+		wantState(t, n, "queued", "")
+		wantReason(t, primary(t, n), "cpu_capacity", "cpu", 2)
 		for _, id := range []string{N, N2} {
-			if cs := h.host.callsSince(mark, "StartTransientUnit", leaseSlice("work", id)); len(cs) != 0 {
+			if cs := h.host.callsSince(mark, "StartTransientUnit", leaseSlice("prod", id)); len(cs) != 0 {
 				t.Fatal("a preparation started before the failed preparation's cleanup was confirmed")
 			}
 		}
