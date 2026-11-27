@@ -84,17 +84,33 @@ func TestNoGoFileImportsRegexp(t *testing.T) {
 	t.Logf("checked %d Go files", files)
 }
 
-// typedStringConstants returns, for each named type in package contractv1, the set of string constant values
-// declared with that type (`const X T = "v"` or `const X = T("v")`). Test files are ignored.
+// leafDir is the validator-free enum package that contractv1 aliases (amendment 2c; review 0007 "leaf package").
+const leafDir = "contractv1/enum"
+
+const thisModule = "github.com/Shiftuia/hostres"
+
+// typedStringConstants returns, for each named type in package contractv1 or its leaf contractv1/enum, the set of
+// string constant values declared with that type (`const X T = "v"` or `const X = T("v")`). Keys are
+// "<dir>.<type>", so a contractv1 alias and its leaf type never merge. Test files are ignored.
 func typedStringConstants(t *testing.T) map[string]map[string]bool {
 	t.Helper()
-	dir := filepath.Join(repoRoot, "contractv1")
+	out := typedStringConstantsIn(t, "contractv1")
+	if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(leafDir))); err == nil {
+		maps.Copy(out, typedStringConstantsIn(t, leafDir))
+	}
+	return out
+}
+
+// goFilesIn parses the non-test .go files directly in a repo directory (slash path).
+func goFilesIn(t *testing.T, rel string) map[string]*ast.File {
+	t.Helper()
+	dir := filepath.Join(repoRoot, filepath.FromSlash(rel))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("read %s: %v", dir, err)
 	}
 	fset := token.NewFileSet()
-	out := map[string]map[string]bool{}
+	out := map[string]*ast.File{}
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -102,8 +118,17 @@ func typedStringConstants(t *testing.T) map[string]map[string]bool {
 		}
 		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
-			t.Fatalf("parse contractv1/%s: %v", name, err)
+			t.Fatalf("parse %s/%s: %v", rel, name, err)
 		}
+		out[name] = f
+	}
+	return out
+}
+
+func typedStringConstantsIn(t *testing.T, rel string) map[string]map[string]bool {
+	t.Helper()
+	out := map[string]map[string]bool{}
+	for _, f := range goFilesIn(t, rel) {
 		for _, decl := range f.Decls {
 			gd, isGen := decl.(*ast.GenDecl)
 			if !isGen || gd.Tok != token.CONST {
@@ -137,10 +162,11 @@ func typedStringConstants(t *testing.T) map[string]map[string]bool {
 					if err != nil {
 						continue
 					}
-					if out[typ] == nil {
-						out[typ] = map[string]bool{}
+					key := rel + "." + typ
+					if out[key] == nil {
+						out[key] = map[string]bool{}
 					}
-					out[typ][s] = true
+					out[key][s] = true
 				}
 			}
 		}
@@ -198,8 +224,9 @@ func reachableStringEnums(t *testing.T) map[string]string {
 
 // TestSchemaEnumsAreTypedConstants: for every string enum a message can carry (24 today: the enums of
 // common.schema.json that messages use, event kind, and the inline enums of health, release-receipt, status and
-// switch-record), package contractv1 declares a named type whose string constants are exactly the enum values.
-// Any type name is accepted. Spec: brief f2-01a item 4 (`exhaustive` on enums needs typed enums); NFR-11.
+// switch-record), package contractv1 or its leaf contractv1/enum declares a named type whose string constants are
+// exactly the enum values. Any type name is accepted. Spec: brief f2-01a item 4 (`exhaustive` on enums needs typed
+// enums); NFR-11; brief f2-02c item 8 (the shared enums move to the leaf).
 func TestSchemaEnumsAreTypedConstants(t *testing.T) {
 	enums := reachableStringEnums(t)
 	if len(enums) == 0 {
@@ -217,6 +244,106 @@ func TestSchemaEnumsAreTypedConstants(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("no type in contractv1 has exactly the string constants %v (enum at %s)", want, enums[values])
+		}
+	}
+}
+
+// sharedEnums are the common.schema.json enums that package policy uses (Class, Tenant, Mode, Resource,
+// WaitReason, EndReason in Go). They live in the leaf contractv1/enum.
+var sharedEnums = []string{"class", "tenant", "mode", "resource", "wait_reason", "end_reason"}
+
+// TestSharedEnumsLiveInLeafPackage: the enums that package policy shares with the contract are declared in the
+// validator-free leaf package contractv1/enum, and contractv1 aliases them.
+//   - contractv1/enum has non-test Go files. They import nothing from this module, nothing whose path names
+//     jsonschema, and no os, io, net or regexp package (step 2's TestPolicyDepsArePure checks the whole closure).
+//   - For each of class, tenant, mode, resource, wait_reason and end_reason in common.schema.json $defs, the leaf
+//     declares a named type whose string constants are exactly the enum values.
+//   - contractv1 declares a type alias (`type X = enum.T`) for each of those leaf types, so contractv1.Class and
+//     the leaf type are one type and callers of contractv1 keep compiling.
+//
+// Spec: brief f2-02c item 8 (binding decision of review 0007); NFR-15; NFR-11.
+func TestSharedEnumsLiveInLeafPackage(t *testing.T) {
+	if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(leafDir))); err != nil {
+		t.Fatalf("no package %s: %v (the shared enums move to a validator-free leaf, review 0007)", leafDir, err)
+	}
+	leafFiles := goFilesIn(t, leafDir)
+	if len(leafFiles) == 0 {
+		t.Fatalf("no non-test Go file in %s", leafDir)
+	}
+	for name, f := range leafFiles {
+		for _, imp := range f.Imports {
+			p, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				continue
+			}
+			bad := strings.Contains(p, "jsonschema")
+			for _, std := range []string{thisModule, "os", "io", "net", "regexp"} {
+				bad = bad || p == std || strings.HasPrefix(p, std+"/")
+			}
+			if bad {
+				t.Errorf("%s/%s imports %s; the leaf must stay free of the module, validators and IO", leafDir, name, p)
+			}
+		}
+	}
+
+	common := object(dig(loadSchemas(t)["common.schema.json"], "$defs"))
+	leafConsts := typedStringConstantsIn(t, leafDir)
+	var leafTypes []string
+	for _, def := range sharedEnums {
+		want, ok := stringList(dig(common, def, "enum"))
+		if !ok || len(want) == 0 {
+			t.Errorf("common.schema.json $defs/%s has no string enum", def)
+			continue
+		}
+		typ := ""
+		for _, key := range slices.Sorted(maps.Keys(leafConsts)) {
+			if set := leafConsts[key]; len(set) == len(want) && allIn(want, set) {
+				typ = strings.TrimPrefix(key, leafDir+".")
+				break
+			}
+		}
+		if typ == "" {
+			t.Errorf("%s declares no type whose string constants are exactly $defs/%s %v", leafDir, def, want)
+			continue
+		}
+		leafTypes = append(leafTypes, typ)
+	}
+
+	aliased := map[string]bool{}
+	for _, f := range goFilesIn(t, "contractv1") {
+		local := ""
+		for _, imp := range f.Imports {
+			if p, err := strconv.Unquote(imp.Path.Value); err == nil && p == contractPkg+"/enum" {
+				local = "enum"
+				if imp.Name != nil {
+					local = imp.Name.Name
+				}
+			}
+		}
+		if local == "" {
+			continue
+		}
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok || !ts.Assign.IsValid() {
+					continue
+				}
+				if sel, ok := ts.Type.(*ast.SelectorExpr); ok {
+					if id, ok := sel.X.(*ast.Ident); ok && id.Name == local {
+						aliased[sel.Sel.Name] = true
+					}
+				}
+			}
+		}
+	}
+	for _, typ := range leafTypes {
+		if !aliased[typ] {
+			t.Errorf("contractv1 has no alias `type X = enum.%s`; contractv1 must alias the leaf types", typ)
 		}
 	}
 }
