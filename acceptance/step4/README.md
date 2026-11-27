@@ -59,7 +59,7 @@ func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
 - **Implicit slice creation.** A client unit started with `Slice=` (faro, `systemd-run`) re-creates a missing slice with defaults: `CPUWeight 100`, no memory limits.
 - **CgroupFS.** Slices nest by dash (`res-work-L<hex>.slice` is `res.slice/res-work.slice/res-work-L<hex>.slice`). Each has `cgroup.events` (`populated 0|1`), `cpu.stat`, `memory.peak`, `memory.current`, `memory.events`, `cpu.pressure`, `memory.pressure`. `init.scope/cgroup.procs` holds the user manager's pid; `cgroup.controllers` and `cgroup.subtree_control` at the root list `cpu memory pids` (delegation).
 - **ProcFS.** `sys/kernel/random/boot_id`, `meminfo`, `pressure/{cpu,memory}`, `<pid>/stat` (start ticks = field 22) and `<pid>/cgroup` (`0::<path>`) for the manager and the test process. A GPU holder adds `<pid>/comm`, `<pid>/fd/<n>` symlinks (`fs.ReadLinkFS`) to `/dev/dri/renderD128` and `/dev/null`, and amdgpu `<pid>/fdinfo/<n>`. Another uid's process answers EACCES under `fd` and `fdinfo`. A manager restart changes the pid or start ticks in `init.scope/cgroup.procs` and `<pid>/stat`, and every unit and slice is gone.
-- **Watcher.** `Add` takes a file or a directory of CgroupFS. A change of a watched `cgroup.events` sends an event; removing a directory sends `Removed` for every watch at or under it.
+- **Watcher.** `Add` takes a file or a directory of CgroupFS. A change of a watched `cgroup.events` sends an event; removing a directory sends `Removed` for every watch at or under it. The watcher also implements the optional overflow signal the implementation reads, `Rescan() <-chan struct{}`: a receive means watch events were lost (`IN_Q_OVERFLOW`), and the daemon re-reads every watched slice (R7-3).
 
 ### Seam rule (§15, S-15 step 7)
 Every fake port method fails the test when it runs **inside a store write transaction**. The hook needs no production seam: `store.(*Store).Write` runs its callback synchronously, so the fake looks for that frame on its own goroutine's stack (`runtime.Callers`; `TestSeamRuleHook` proves it). The implementation must call ports only outside `Write` callbacks, and must not wait inside a callback on a goroutine that calls them; S-3 step 3 (heartbeats and releases commit while a D-Bus call hangs) catches the second form.
@@ -103,6 +103,30 @@ Every fake port method fails the test when it runs **inside a store write transa
 15. **Orphans.** The phase-B rule and the 10-min live rule report a populated lease slice with no charged lease once as `orphan_slice` (warning), list it in `status.unleased_slices` while it exists, and stop it once it is empty.
 16. **Overdue alerts.** `lease_zombie` and `hold_overdue` carry `since` = the start of the drain or hold, or that start plus the threshold (both accepted), and `overdue_s ≥ 0`. Neither changes the lease view (`rev` included).
 17. **A failed try-once preparation** (review 0010 R6-13) ends the lease `timed_out` with `end_reason` `wait_timeout` and last wait reason `enforcement_unavailable`. That is the contract as written; there is no new `end_reason`. The lease is never prepared again: its retry mark is consumed.
+18. **The cleanup hold is the failed preparation still in flight** (review 0011 T-1, R7-2). While a failed preparation's cleanup `StopUnit` is unconfirmed:
+    - its need stays charged (`status.capacity`);
+    - no other preparation starts;
+    - a request that fits waits `grant_preparing` (blocked_by the held lease);
+    - a request that does not fit waits on its resource (`cpu_capacity` …).
+
+    The hold is **not** a global `EnforcementDown`: no other lease waits `enforcement_unavailable` because of it. The hold outlives a lease that ended meanwhile (a try-once ends `timed_out` at once) and is released, with its charge, when the cleanup confirms.
+19. **A cleanup that cannot stop the slice** (R7-2, decided in `plan/f2-04e-fix.md`).
+    - A preparation reads the slice's population even when its inspection failed.
+    - If the slice is populated, or its `cgroup.events` is unreadable, the daemon:
+      - releases the hold, so other preparations go on;
+      - reports `orphan_slice` (warning) and lists the slice in `status.unleased_slices`;
+      - keeps the slice's capacity charged through the orphan path while it exists;
+      - never stops it.
+    - An unreadable slice also raises an `enforcement_error` (alert) naming it (`read_cgroup` or `stop_unit`).
+    - A `StopUnit` that keeps failing keeps the hold, retries every 5 s, and raises an `enforcement_error` `{operation: stop_unit}` (alert) by the third failed retry at the latest.
+20. **No writer-side state outlives a failed commit** (R7-1, the 4e principle).
+    - A commit that fails when a preparation or its cleanup finishes (due work included) must not drop the completion. `preparing`, the cleanup hold and their flags are either committed with the state or rolled back.
+    - Once the store recovers, without a restart:
+      - the lease is prepared again and granted;
+      - the hold is released;
+      - other requests are prepared.
+    - Recovery must not depend on a timer armed at the moment of the failure: T-3 runs on a deaf clock up to the failure (the writer re-arms its timer on every command).
+21. **memory.events baseline** (R7-3). Reconcile, phase B and the rescan after a notifier overflow set a lease's baseline only when it has none. Otherwise their sample goes through the growth check, so growth that the lost events hid raises the one `lease_mem_throttled`.
 
 ## Deterministic time
 The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go` is carried over unchanged).
@@ -134,6 +158,19 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestPhaseBSliceRule` | coverage_test.go | **phase B**, **`orphan_slice`**; §8; FR-62, FR-85 |
 | `TestLiveReconcileOrphans` | coverage_test.go | **`orphan_slice`** (live rule); §7.1, §8; FR-62 |
 | `TestManagerRestartReset` (new pid; same pid, new start ticks) | coverage_test.go | **manager-restart reset**; §8 phase A (H-15), §13; FR-61, FR-87 |
+| `TestUnstoppableCleanup` (populated, unreadable, StopUnit keeps failing) | amend4a5_test.go | review 0011 T-2, R7-2; §3, §7.1, §8; FR-62; pinned rules 18, 19 |
+| `TestDueWorkFailsAtPrepFinish` (at preparation finish, at cleanup finish) | amend4a5_test.go | review 0011 T-3, R7-1; §7.1, §9; pinned rule 20 |
+| `TestTryOnceUnderCleanupHold` (try-once fails closed under a hold; a preparation waits for its slice's stop) | amend4a5_test.go | review 0011 T-4; §5.4, §7.1; R6-5; pinned rules 9, 17, 18 |
+| `TestMemEventsBaselineSurvivesRescan` | amend4a5_test.go | review 0011 R7-3 (R6-17); §8; FR-89; pinned rules 14, 21 |
+
+### Tests that fail until the 4e implementation follows (amendment 4a5)
+| test | fails because |
+|---|---|
+| `TestS3LostDBusReply/3f…` | T-1: the hold sets a global `EnforcementDown`, so N waits `enforcement_unavailable` instead of `cpu_capacity` (rule 18) |
+| `TestUnstoppableCleanup/the_slice_is_populated`, `…/cgroup.events_is_unreadable` | R7-2: the hold never releases and no `orphan_slice` is reported (rule 19) |
+| `TestUnstoppableCleanup/StopUnit_keeps_failing` | R7-2: no alert while the cleanup keeps failing (rule 19) |
+| `TestDueWorkFailsAtPrepFinish/at_preparation_finish`, `…/at_cleanup_finish` | R7-1: the failed due-work commit drops the completion, and `preparing` or the hold stays set (rule 20) |
+| `TestMemEventsBaselineSurvivesRescan` | R7-3: the rescan overwrites the baseline, so no alert (rule 21) |
 
 ## ADR-0001 §16 row 4 → tests (AC-2)
 | §16 row 4 item | tests |

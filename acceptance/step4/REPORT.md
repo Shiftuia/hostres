@@ -121,3 +121,39 @@ Each of them waits for the 60 s liveness bound. `make check` stops at `go test`,
 - The failure: health is already `ok` when the test reads it after the failed grant commit.
 - Likely cause: the post-failure live reconcile (`daemon/writer_cgroup.go`, `handleApplyLiveReconcile`) commits a `Write` even when it changes nothing, and then calls `setDBWritable(true)`. That is a no-op commit, against step-3 pinned rule 2 ("a call that changes nothing commits nothing"; no spontaneous writes). It races with the test's health read.
 - See the questions.
+
+## Amendment 4a5: review 0011 gaps T-1…T-5, R7-1…R7-3 pinned
+Inputs: `docs/reviews/0011-f2-step4-fix-verification.md` and `plan/f2-04e-fix.md`. The principle: no writer-side state may outlive a failed commit. The R7-2 decision: release the hold, report `orphan_slice`, keep the capacity charged, alert. Only `acceptance/step4/` changed.
+
+**Changes.**
+- **T-1, 3f (`prep_test.go`).** W now holds 6 tokens. During the cleanup hold:
+  - `charged_tokens` is 10;
+  - N (4 tokens, does not fit) waits `cpu_capacity`, short_by 2;
+  - N2 (1 token, fits) waits `grant_preparing`, blocked_by [L], and is not prepared;
+  - no other lease waits `enforcement_unavailable`.
+
+  N and N2 are granted after the cleanup. Pinned rule 18.
+- **T-2, `TestUnstoppableCleanup` (R7-2, pinned rule 19).**
+  - The slice is populated by a stray `systemd-run --slice` unit, or its `cgroup.events` is unreadable. Either way: `orphan_slice` is reported, the hold is released (N2 is granted), the orphan keeps L's 4 tokens charged (11 = W 6 + L 4 + N2 1), and the slice is never stopped. The unreadable case also raises an `enforcement_error` alert.
+  - `StopUnit` keeps failing: the hold stays through 3 retries, an `enforcement_error {stop_unit}` alert is raised, and once the stop succeeds the hold releases.
+- **T-3, `TestDueWorkFailsAtPrepFinish` (R7-1, pinned rule 20).**
+  - The set-up: a deaf clock, a session past its TTL as the pending due item, and `FailNextCommit` armed just before a preparation finishes, or just before a failed preparation's cleanup finishes.
+  - Once the store recovers: the session expiry commits, health is `ok`, L is granted, and another request is prepared (the slot, or the hold, did not survive).
+- **T-4, `TestTryOnceUnderCleanupHold`.**
+  - A try-once whose preparation fails closed ends `timed_out(wait_timeout)` at once. Its hold still charges and blocks, and is released with its charge (7 = W 6 + N2 1).
+  - A preparation never starts its slice while that slice's stop is in flight (R6-5). One more 5 s retry is allowed after the stop, because a late removal event of the old slice can fail the first attempt; that is R7-7, a minor, not pinned.
+- **R7-3, `TestMemEventsBaselineSurvivesRescan` (pinned rule 21).** `memory.events` grows unseen, then the notifier signals an overflow. The rescan raises exactly one `lease_mem_throttled`; a second lease's alert marks the end of the second rescan.
+- **Fakes.**
+  - The watcher implements the implementation's optional `Rescan() <-chan struct{}` overflow signal, now pinned in the README.
+  - The fake host gains `setFailSet`, `growMemEventsUnseen` and `overflow`.
+  - The fake clock gains `hear()`, which undoes `setDeaf`.
+- The review's own T-5 (no-op reconcile commits nothing) is not added. The brief's list maps T-5 to R7-3.
+
+**`go clean -testcache && make check`.**
+- Lint reported 0 issues. acceptance/step1–3 and every non-acceptance package were ok.
+- `acceptance/step4` fails only in the tests that wait for the 4e implementation. These are listed in the README table "Tests that fail until the 4e implementation follows":
+  - `TestS3LostDBusReply/3f` (T-1);
+  - the 3 subtests of `TestUnstoppableCleanup` (R7-2);
+  - the 2 subtests of `TestDueWorkFailsAtPrepFinish` (R7-1);
+  - `TestMemEventsBaselineSurvivesRescan` (R7-3).
+- `TestTryOnceUnderCleanupHold` and the rest of step 4 pass.

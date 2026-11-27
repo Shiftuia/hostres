@@ -208,7 +208,7 @@ func TestS3LostDBusReply(t *testing.T) {
 	t.Run("3f inspection cannot finish in the bound: fail closed", func(t *testing.T) {
 		h := newHarness(t)
 		g := h.open("video-studio", 600)
-		h.acquire(g, leaseReq("W", "work", 8, 0, "none"))
+		h.acquire(g, leaseReq("W", "work", 6, 0, "none"))
 		v := h.open("variants", 600)
 		inspectGate, stopGate := make(chan struct{}), make(chan struct{})
 		h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate, stopGate: stopGate})
@@ -233,16 +233,31 @@ func TestS3LostDBusReply(t *testing.T) {
 		close(inspectGate)
 		h.host.awaitCall(t, start.seq, "StopUnit", start.unit, false) // the cleanup, held by the fake
 
-		mark = h.host.mark() // while the cleanup is pending, L's 4 tokens stay charged: N does not fit
-		n := h.submitOK(g, leaseReq("N", "work", 4, 0, "none"))
+		// T-1 (review 0011, README pinned rule 18): the hold is L's preparation still in flight. L's 4 tokens
+		// stay charged, and no other preparation starts. It is not a global EnforcementDown: a request that
+		// does not fit waits on cpu, and one that fits waits grant_preparing behind L.
+		mark = h.host.mark()
+		if c := h.chargedTokens(); c != 10 {
+			t.Fatalf("charged tokens %d during the cleanup hold, want 10 (W 6 + L 4)", c)
+		}
+		n := h.submitOK(g, leaseReq("N", "work", 4, 0, "none")) // 2 tokens free: does not fit
 		N := str(t, n, "lease_id")
 		wantState(t, n, "queued", "")
-		if cs := h.host.callsSince(mark, "StartTransientUnit", leaseSlice("work", N)); len(cs) != 0 {
-			t.Fatal("a preparation started before the failed preparation's cleanup was confirmed")
+		wantReason(t, primary(t, n), "cpu_capacity", "cpu", 2)
+		n2 := h.submitOK(g, leaseReq("N2", "work", 1, 0, "none")) // fits, but no preparation may start
+		N2 := str(t, n2, "lease_id")
+		wantState(t, n2, "queued", "")
+		wantReason(t, primary(t, n2), "grant_preparing", "", 0, L)
+		for _, id := range []string{N, N2} {
+			if cs := h.host.callsSince(mark, "StartTransientUnit", leaseSlice("work", id)); len(cs) != 0 {
+				t.Fatal("a preparation started before the failed preparation's cleanup was confirmed")
+			}
 		}
+		noForeignEnforcementWait(t, h, L)
 		close(stopGate)
 		h.host.awaitStopped(t, start.seq, start.unit)
 		h.awaitState(g, N, "granted") // capacity released once the cleanup confirmed; L waits out its 5 s retry
+		h.awaitState(g, N2, "granted")
 	})
 
 	// 3g (review 0010 R6-13, README pinned rule 17): a try-once request whose own preparation fails ends

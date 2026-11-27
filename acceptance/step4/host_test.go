@@ -544,6 +544,34 @@ func (f *fakeHost) setPid(pid int, ticks int64) {
 	f.proc[strconv.Itoa(pid)+"/stat"] = []byte(statLine(pid, "hostres", ticks))
 }
 
+func (f *fakeHost) setFailSet(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failSet = v
+}
+
+// growMemEventsUnseen is memory.events growing while the notifier loses the event (an inotify queue overflow):
+// the files change and no watch fires. overflow() then tells the daemon that events were lost.
+func (f *fakeHost) growMemEventsUnseen(slice string, high, max, oomKill, currentBytes int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dir := slicePath(slice)
+	f.cg[dir+"/memory.events"] = fmt.Appendf(nil, "low 0\nhigh %d\nmax %d\noom %d\noom_kill %d\noom_group_kill 0\n", high, max, oomKill, oomKill)
+	f.cg[dir+"/memory.current"] = fmt.Appendf(nil, "%d\n", currentBytes)
+	f.notifyLocked()
+}
+
+// overflow signals the running daemon's notifier Rescan channel: IN_Q_OVERFLOW, events were lost.
+func (f *fakeHost) overflow() {
+	f.mu.Lock()
+	w := f.watcher
+	f.mu.Unlock()
+	select {
+	case w.rescan <- struct{}{}:
+	default: // one pending signal is enough
+	}
+}
+
 func (f *fakeHost) setFailStop(v bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -970,9 +998,10 @@ func (c cgroupFS) Open(name string) (fs.File, error) {
 // fakeWatcher is the inotify notifier on CgroupFS. A watched file that changes gives an event; a removed
 // directory gives a Removed event for every watched path under it, and those watches end.
 type fakeWatcher struct {
-	f     *fakeHost
-	ch    chan daemon.CgroupEvent
-	paths map[string]bool // guarded by f.mu
+	f      *fakeHost
+	ch     chan daemon.CgroupEvent
+	rescan chan struct{}   // the optional overflow signal (README "Watcher"); buffered 1
+	paths  map[string]bool // guarded by f.mu
 }
 
 var _ daemon.CgroupWatcher = (*fakeWatcher)(nil)
@@ -981,7 +1010,7 @@ var _ daemon.CgroupWatcher = (*fakeWatcher)(nil)
 func (f *fakeHost) newWatcher() *fakeWatcher {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	w := &fakeWatcher{f: f, ch: make(chan daemon.CgroupEvent, 4096), paths: map[string]bool{}}
+	w := &fakeWatcher{f: f, ch: make(chan daemon.CgroupEvent, 4096), rescan: make(chan struct{}, 1), paths: map[string]bool{}}
 	f.watcher = w
 	return w
 }
@@ -1006,6 +1035,9 @@ func (w *fakeWatcher) Remove(path string) error {
 }
 
 func (w *fakeWatcher) Events() <-chan daemon.CgroupEvent { return w.ch }
+
+// Rescan is the optional overflow signal (README "Watcher"): a receive means watch events were lost.
+func (w *fakeWatcher) Rescan() <-chan struct{} { return w.rescan }
 
 func (w *fakeWatcher) sendLocked(ev daemon.CgroupEvent) {
 	select {
