@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -73,12 +74,13 @@ type Store struct {
 	nextCommitErr error
 }
 
-func sqliteDSN(path string, readOnly bool) string {
-	u := url.URL{Scheme: "file", Path: path}
+func sqliteDSN(absPath string, readOnly bool) string {
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(absPath)}
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(1)")
 	if readOnly {
+		q.Add("mode", "ro")
 		q.Add("_pragma", "query_only(1)")
 	} else {
 		q.Add("_pragma", "journal_mode(WAL)")
@@ -88,12 +90,17 @@ func sqliteDSN(path string, readOnly bool) string {
 	return u.String()
 }
 
-// Open opens or creates the SQLite database at path in WAL mode without running migrations.
+// Open opens or creates the SQLite database at path (absolute or relative to cwd) in WAL mode
+// without running migrations.
 func Open(ctx context.Context, path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("store: database path must not be empty")
 	}
-	writeDB, err := sql.Open("sqlite", sqliteDSN(path, false))
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: resolve path: %w", err)
+	}
+	writeDB, err := sql.Open("sqlite", sqliteDSN(absPath, false))
 	if err != nil {
 		return nil, fmt.Errorf("store: open writer: %w", err)
 	}
@@ -114,7 +121,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("store: journal_mode = %q, want wal", journalMode)
 	}
 
-	readDB, err := sql.Open("sqlite", sqliteDSN(path, true))
+	readDB, err := sql.Open("sqlite", sqliteDSN(absPath, true))
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("store: open reader: %w", err)
@@ -193,7 +200,9 @@ func (s *Store) SchemaVersion(ctx context.Context) (int64, error) {
 	return s.provider.GetDBVersion(ctx)
 }
 
-// FailNextCommit arms a one-shot commit failure for the next Write call (ADR-0001 §15).
+// FailNextCommit arms a one-shot commit failure for the next Write to start (ADR-0001 §15, R3-9).
+// A Write claims any pending fault when it starts; that claimed fault is consumed by that Write
+// even if its callback returns an error (in which case nothing commits either way).
 func (s *Store) FailNextCommit(err error) {
 	s.failMu.Lock()
 	s.nextCommitErr = err
@@ -204,6 +213,11 @@ func (s *Store) FailNextCommit(err error) {
 func (s *Store) Write(ctx context.Context, fn func(tx Tx) error) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+
+	s.failMu.Lock()
+	injected := s.nextCommitErr
+	s.nextCommitErr = nil
+	s.failMu.Unlock()
 
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -220,10 +234,6 @@ func (s *Store) Write(ctx context.Context, fn func(tx Tx) error) error {
 		return err
 	}
 
-	s.failMu.Lock()
-	injected := s.nextCommitErr
-	s.nextCommitErr = nil
-	s.failMu.Unlock()
 	if injected != nil {
 		return fmt.Errorf("store: commit failed: %w", injected)
 	}

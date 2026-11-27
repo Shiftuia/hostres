@@ -25,11 +25,6 @@ type ChargedLeaseState string
 const ChargedLeaseStateDraining ChargedLeaseState = "draining"
 const ChargedLeaseStateGranted ChargedLeaseState = "granted"
 
-type Class string
-
-const ClassBg Class = "bg"
-const ClassInteractive Class = "interactive"
-
 type ClassMetrics struct {
 	// Now.
 	Charged int `json:"charged"`
@@ -43,9 +38,6 @@ type ClassMetrics struct {
 	// Wait timeouts since the start.
 	TimedOut int `json:"timed_out"`
 }
-
-const ClassProd Class = "prod"
-const ClassWork Class = "work"
 
 type ClockPayload struct {
 	// Divergence that triggered the re-base (signed).
@@ -101,18 +93,6 @@ type DaemonPayloadResetCause string
 const DaemonPayloadResetCauseManagerRestarted DaemonPayloadResetCause = "manager_restarted"
 const DaemonPayloadResetCauseNewBoot DaemonPayloadResetCause = "new_boot"
 const DaemonPayloadResetCauseNone DaemonPayloadResetCause = "none"
-
-type EndReason string
-
-const EndReasonClassNotAllowed EndReason = "class_not_allowed"
-const EndReasonClientCancel EndReason = "client_cancel"
-const EndReasonClientRelease EndReason = "client_release"
-const EndReasonHostReboot EndReason = "host_reboot"
-const EndReasonInfeasible EndReason = "infeasible"
-const EndReasonOperatorRevoke EndReason = "operator_revoke"
-const EndReasonSessionClosed EndReason = "session_closed"
-const EndReasonSessionExpired EndReason = "session_expired"
-const EndReasonWaitTimeout EndReason = "wait_timeout"
 
 // unix:///abs/path/to/socket or http://host:port (Ф6).
 type Endpoint string
@@ -706,11 +686,6 @@ type MetricsClasses struct {
 	Work ClassMetrics `json:"work"`
 }
 
-type Mode string
-
-const ModeCgroup Mode = "cgroup"
-const ModeSlots Mode = "slots"
-
 // Display-only operator note. Never parsed, never used in a decision.
 type Note string
 
@@ -823,12 +798,6 @@ type ReleaseRequest struct {
 // session is a new, unrelated request; the daemon never links the two. Opaque:
 // compared whole, never parsed, never used in a unit name or path.
 type RequestID string
-
-type Resource string
-
-const ResourceCPU Resource = "cpu"
-const ResourceGPU Resource = "gpu"
-const ResourceMem Resource = "mem"
 
 // Operator ends a queued or draining lease without killing anything. A populated
 // slice of a revoked lease is then reported as unleased. Any other state answers
@@ -1150,13 +1119,6 @@ type SwitchSet struct {
 	Value int `json:"value"`
 }
 
-type Tenant string
-
-const TenantAdhoc Tenant = "adhoc"
-const TenantFaro Tenant = "faro"
-const TenantVariants Tenant = "variants"
-const TenantVideoStudio Tenant = "video-studio"
-
 type TerminalLeaseState string
 
 const TerminalLeaseStateCancelled TerminalLeaseState = "cancelled"
@@ -1372,20 +1334,6 @@ type WaitMsByReason struct {
 	// ReservedForEarlier corresponds to the JSON schema field "reserved_for_earlier".
 	ReservedForEarlier *int `json:"reserved_for_earlier,omitzero"`
 }
-
-type WaitReason string
-
-const WaitReasonCPUCapacity WaitReason = "cpu_capacity"
-const WaitReasonClassPaused WaitReason = "class_paused"
-const WaitReasonDaemonRecovering WaitReason = "daemon_recovering"
-const WaitReasonEnforcementUnavailable WaitReason = "enforcement_unavailable"
-const WaitReasonGPUHeld WaitReason = "gpu_held"
-const WaitReasonGPULockDelay WaitReason = "gpu_lock_delay"
-const WaitReasonGrantPreparing WaitReason = "grant_preparing"
-const WaitReasonInteractiveTenantLimit WaitReason = "interactive_tenant_limit"
-const WaitReasonMemCapacity WaitReason = "mem_capacity"
-const WaitReasonMemLiveFloor WaitReason = "mem_live_floor"
-const WaitReasonReservedForEarlier WaitReason = "reserved_for_earlier"
 
 // Computed from live state after each scheduler pass. Every field is always
 // present (nullable where noted), so a client passes it through without

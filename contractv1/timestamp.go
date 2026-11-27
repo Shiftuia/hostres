@@ -19,7 +19,7 @@ func (t Timestamp) String() string { return string(t) }
 func (t Timestamp) Time() (time.Time, error) {
 	s := string(t)
 	if !isDateTime(s) {
-		return time.Time{}, fmt.Errorf("invalid date-time %q", truncateValue(s))
+		return time.Time{}, boundError(fmt.Errorf("invalid date-time %q", truncateValue(s)))
 	}
 	if len(s) > 20 && s[19] == '.' {
 		end := len(s) - 1

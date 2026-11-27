@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -246,5 +247,68 @@ func TestSqlcQueriesRoundTrip(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Read: %v", err)
+	}
+}
+
+func TestFailNextCommitConsumedByCallbackError(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "fault.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.MigrateUp(ctx); err != nil {
+		t.Fatalf("MigrateUp: %v", err)
+	}
+
+	injected := errors.New("injected commit failure")
+	cbErr := errors.New("callback error")
+	s.FailNextCommit(injected)
+
+	err = s.Write(ctx, func(tx store.Tx) error {
+		if _, err := store.NewQueries(tx).InsertSwitch(ctx, store.InsertSwitchParams{
+			Key:        "pause_bg",
+			Value:      1,
+			Actor:      "cli",
+			ReasonCode: "test",
+			AtMs:       1000,
+		}); err != nil {
+			return err
+		}
+		return cbErr
+	})
+	if !errors.Is(err, cbErr) {
+		t.Fatalf("Write with callback error = %v, want %v", err, cbErr)
+	}
+
+	// Claimed fault was consumed by the errored Write; the next Write must commit normally (R3-9).
+	if err := s.Write(ctx, func(tx store.Tx) error {
+		_, err := store.NewQueries(tx).InsertSwitch(ctx, store.InsertSwitchParams{
+			Key:        "pause_work",
+			Value:      1,
+			Actor:      "cli",
+			ReasonCode: "test",
+			AtMs:       2000,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("subsequent Write failed: %v (claimed fault leaked after callback error)", err)
+	}
+
+	var keys []string
+	if err := s.Read(ctx, func(tx store.Tx) error {
+		sws, err := store.NewQueries(tx).ListCurrentSwitches(ctx)
+		if err != nil {
+			return err
+		}
+		for _, sw := range sws {
+			keys = append(keys, sw.Key)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != "pause_work" {
+		t.Fatalf("switches = %v, want [pause_work]", keys)
 	}
 }

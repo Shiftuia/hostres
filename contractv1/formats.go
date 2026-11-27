@@ -2,6 +2,7 @@ package contractv1
 
 import (
 	"errors"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -122,13 +123,11 @@ func isIPLiteral(inner string) bool {
 		}
 		return true
 	}
-	for i := range len(inner) {
-		c := inner[i]
-		if !isASCIIHex(c) && c != ':' && c != '.' {
-			return false
-		}
+	if strings.IndexByte(inner, '%') >= 0 {
+		return false
 	}
-	return true
+	addr, err := netip.ParseAddr(inner)
+	return err == nil && addr.Is6() && addr.Zone() == ""
 }
 
 // isURI checks RFC 3986 URI syntax structurally (scheme, //authority with digits-only port

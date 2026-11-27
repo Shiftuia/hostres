@@ -217,6 +217,45 @@ func TestRegressions(t *testing.T) {
 		}
 	})
 
+	t.Run("R3-11 256-byte error ceiling holds for escaped NULs and ellipsis", func(t *testing.T) {
+		nulKey := strings.Repeat(`\u0000`, 64)
+		dupNul := []byte(`{"` + nulKey + `":1,"` + nulKey + `":2}`)
+		if _, err := contractv1.Decode("heartbeat-request.schema.json", dupNul); err == nil {
+			t.Fatal("accepted duplicate 64-NUL key")
+		} else if len(err.Error()) > 256 {
+			t.Errorf("duplicate 64-NUL key error length = %d > 256: %q", len(err.Error()), err.Error())
+		}
+
+		// Long validation pointer (>256 bytes before truncation) must be <= 256 including "...".
+		deep := strings.Repeat(`{"a":`, 40) + `1` + strings.Repeat(`}`, 40)
+		if _, err := contractv1.Decode("heartbeat-request.schema.json", []byte(deep)); err == nil {
+			t.Fatal("accepted deeply nested unknown object")
+		} else if len(err.Error()) > 256 {
+			t.Errorf("deep validation error length = %d > 256: %q", len(err.Error()), err.Error())
+		}
+
+		// Long event payload path (>256 bytes after truncation of individual 64-byte segments)
+		// must still bound the total message to <= 256 bytes including "..." and preserve ValidationError.
+		ev := loadFixture(t, "event/lease-granted.json")
+		longPath := `{"` + strings.Repeat("p", 80) + `":{"` + strings.Repeat("q", 80) + `":{"` + strings.Repeat("r", 80) + `":{"` + strings.Repeat("s", 80) + `":1}}}}`
+		badEv := bytes.Replace(ev, []byte(`"payload": {`), []byte(`"payload": {"extra": `+longPath+`,`), 1)
+		if _, err := contractv1.Decode("event.schema.json", badEv); err == nil {
+			t.Fatal("accepted event with unknown nested payload")
+		} else {
+			if len(err.Error()) > 256 {
+				t.Errorf("long-path validation error length = %d > 256: %q", len(err.Error()), err.Error())
+			}
+			var ve *jsonschema.ValidationError
+			if !errors.As(err, &ve) {
+				t.Errorf("errors.As(*jsonschema.ValidationError) failed: %v", err)
+			}
+		}
+
+		if _, err := contractv1.Timestamp(strings.Repeat("\x00", 64)).Time(); err == nil || len(err.Error()) > 256 {
+			t.Errorf("Timestamp.Time 64-NUL error length > 256 or nil: %v", err)
+		}
+	})
+
 	t.Run("R2-4 invalid UTF-8 and lone surrogates rejected", func(t *testing.T) {
 		for _, bad := range [][]byte{
 			[]byte("{\"tenant\":\"adhoc\",\"holder\":\"\xff\xfe\"}"),

@@ -7,6 +7,7 @@
     "http://example.com:80/a/b?k=v&x=1#frag",
     "http://[::1]:8080/v1/health",
     "http://[2001:db8::1]/status",
+    "http://[v1.fe80:a]/x",
     "http://user@example.com:443/path",
     "https://host.local:/empty-port",
     "urn:isbn:0451450523"
@@ -30,6 +31,8 @@
     "http://a:1:2/p",
     "http://user@h@x/p",
     "http://example.com/a#b#c",
-    "http://example.com/path[0]"
+    "http://example.com/path[0]",
+    "http://[face]/x",
+    "http://[:::]/x"
   ]
 }

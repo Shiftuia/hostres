@@ -26,7 +26,7 @@ SCHEMA_ROOT_TYPES := \
 .PHONY: contracts queries check
 
 contracts:
-	@mkdir -p contractv1
+	@mkdir -p contractv1 contractv1/enum
 	go tool go-jsonschema \
 		-p contractv1 \
 		--tags json \
@@ -42,6 +42,7 @@ contracts:
 		$(SCHEMA_ROOT_TYPES) \
 		-o contractv1/types_gen.go \
 		$(CONTRACT_SCHEMAS)
+	go run ./internal/contractgen
 
 queries:
 	go tool sqlc generate
