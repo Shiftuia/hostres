@@ -8,6 +8,9 @@ package acceptance_test
 //   - a lease needs a kind when its amount is > 0 (GPU: exclusive); kinds it does not need are never checked;
 //   - paused classes are skipped by the walk and reserve nothing; every other queued interactive request
 //     reserves every kind it needs (FR-32), and a request that does not fit reserves the kinds it does not fit on;
+//     a request in its 5 s retry follows the same rule: it is not eligible, and it reserves only what that rule
+//     says (amendment 2c, R3-1);
+//   - the GPU fits only on a host that has one (amendment 2c, R3-4);
 //   - the lease in preparation counts as charged in every pass (§7.1 step 1).
 
 import (
@@ -53,7 +56,7 @@ func (p *postState) fitsKind(n policy.Need, k contractv1.Resource) bool {
 		return n.MemMiB <= p.s.MemBudgetMiB-p.mem && p.availLow-n.MemMiB >= p.s.MemLiveFloorMiB
 	case contractv1.ResourceGPU:
 		lockDelay := p.s.Mode == contractv1.ModeSlots && p.now < p.s.GPULockDelayUntilMs
-		return len(p.gpuHolders) == 0 && !lockDelay
+		return p.s.HasGPU && len(p.gpuHolders) == 0 && !lockDelay
 	}
 	return false
 }
@@ -72,8 +75,8 @@ func (p *postState) tenantLimited(n policy.Need) bool {
 }
 
 // reservedBefore returns the kinds reserved by requests ordered before q that did not leave with a grant or a pick:
-// interactive requests reserve every kind they need, requests in their 5 s retry wait too (over-approximation),
-// others the kinds they do not fit on. Paused classes reserve nothing.
+// interactive requests reserve every kind they need, others the kinds they do not fit on. A request in its 5 s
+// retry wait is no exception (R3-1). Paused classes reserve nothing.
 func (p *postState) reservedBefore(order []policy.Queued, q policy.Queued) map[contractv1.Resource][]string {
 	out := map[contractv1.Resource][]string{}
 	for _, x := range order {
@@ -86,7 +89,7 @@ func (p *postState) reservedBefore(order []policy.Queued, q policy.Queued) map[c
 		if p.s.Paused[x.Need.Class] {
 			continue
 		}
-		all := x.Need.Class == contractv1.ClassInteractive || p.now < x.RetryAtMs
+		all := x.Need.Class == contractv1.ClassInteractive
 		for _, k := range kinds {
 			if needsKind(x.Need, k) && (all || !p.fitsKind(x.Need, k)) {
 				out[k] = append(out[k], x.ID)
@@ -208,6 +211,10 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		if now < byID[d.Prepare].RetryAtMs {
 			fail("picked %s before its retry time %d (§7.1 step 4: next attempt after 5 s)", d.Prepare, byID[d.Prepare].RetryAtMs)
 		}
+		if pq := byID[d.Prepare]; pq.WaitTimeoutS != nil && *pq.WaitTimeoutS == 0 && pq.RetryAtMs != 0 {
+			fail("picked try-once %s again after its own preparation failed (S-8d, R3-2: a try-once lease is never "+
+				"prepared twice)", d.Prepare)
+		}
 	}
 	p.prepID = prePrep
 	if d.Prepare != "" {
@@ -281,6 +288,9 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 	if freshGPU > 0 && len(p.gpuHolders) != 1 {
 		fail("GPU granted while held: holders after the pass %v (FR-50: at most one GPU holder)", p.gpuHolders)
 	}
+	if freshGPU > 0 && !s.HasGPU {
+		fail("GPU granted or picked on a host without a GPU (§5.2 fit; R3-4)")
+	}
 	for _, q := range p.fresh {
 		if s.Paused[q.Need.Class] {
 			fail("granted or picked %s of paused class %s (FR-70)", q.ID, q.Need.Class)
@@ -307,6 +317,10 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		if waited >= limit && seen[q.ID] != "TimedOut" {
 			fail("%s has waited %d ms ≥ %d ms and is not timed out (%s)", q.ID, waited, limit, seen[q.ID])
 		}
+		if *q.WaitTimeoutS == 0 && q.RetryAtMs != 0 && seen[q.ID] != "TimedOut" {
+			fail("try-once %s failed its own preparation (retry at %d) and is not timed out (%s); its own preparation "+
+				"decided it, whether or not the retry time has passed (S-8d, R3-2)", q.ID, q.RetryAtMs, seen[q.ID])
+		}
 	}
 	for _, x := range d.TimedOut {
 		q := byID[x.LeaseID]
@@ -321,7 +335,29 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		if len(x.Wait) == 0 {
 			fail("timed-out %s keeps no wait status (FR-14: it keeps its last wait)", q.ID)
 		} else {
-			checkReasons(t, now, "kept wait of "+q.ID, x.Wait, p.seqOf)
+			checkReasons(t, now, "kept wait of "+q.ID, x.Wait, p.seqOf, q.Published)
+		}
+		// R3-5: a deadline timeout keeps the blocker it had when the timeout was decided, which is before this
+		// pass's grants and pick; a lease granted or picked in this pass is never its holder-type blocker (every
+		// reason but reserved_for_earlier, whose blocker is an earlier queued request). A try-once request ended
+		// before 10 s is decided by the walk, after the grants ordered before it.
+		limit := int64(*q.WaitTimeoutS) * 1000
+		if *q.WaitTimeoutS == 0 {
+			limit = tryOnceBoundMs
+		}
+		for _, r := range x.Wait {
+			if waited < limit {
+				break
+			}
+			if r.Reason == contractv1.WaitReasonReservedForEarlier {
+				continue
+			}
+			for _, id := range r.BlockedBy {
+				if slices.ContainsFunc(p.fresh, func(f policy.Queued) bool { return f.ID == id }) {
+					fail("timed-out %s keeps %s blocked_by %s, which was granted or picked in this same pass; the "+
+						"timeout is decided before the grants (R3-5)", q.ID, r.Reason, id)
+				}
+			}
 		}
 		switch t0 := *q.WaitTimeoutS; {
 		case t0 > 0 && waited < int64(t0)*1000:
@@ -344,7 +380,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 	for _, wt := range d.Waits {
 		q := byID[wt.LeaseID]
 		ownPrep := q.ID == p.prepID
-		checkReasons(t, now, "wait of "+q.ID, wt.Reasons, p.seqOf)
+		checkReasons(t, now, "wait of "+q.ID, wt.Reasons, p.seqOf, nil)
 		if wt.Changed != (digest(wt.Reasons) != digest(q.Published)) {
 			fail("%s: Changed = %v, but the digest went from %q to %q (FR-36)", q.ID, wt.Changed, digest(q.Published), digest(wt.Reasons))
 		}
@@ -386,8 +422,14 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 					fail("%s: reserved_for_earlier on %s, but no earlier request reserves that kind (§5.4)", q.ID, resName(r.Resource))
 				}
 			case contractv1.WaitReasonGPUHeld:
-				if !q.Need.GPU || len(p.gpuHolders) != 1 || !slices.Equal(r.BlockedBy, p.gpuHolders) {
-					fail("%s: gpu_held blocked_by %v, GPU holders after the pass %v", q.ID, r.BlockedBy, p.gpuHolders)
+				absent := !s.HasGPU && len(p.gpuHolders) == 0 && len(r.BlockedBy) == 0 // R3-4: no device, no holder
+				if !q.Need.GPU || (!absent && (len(p.gpuHolders) != 1 || !slices.Equal(r.BlockedBy, p.gpuHolders))) {
+					fail("%s: gpu_held blocked_by %v, GPU holders after the pass %v, host has a GPU = %v", q.ID,
+						r.BlockedBy, p.gpuHolders, s.HasGPU)
+				}
+				if want, known := p.gpuEta(); known && !sameN(r.EtaMs, want) {
+					fail("%s: gpu_held eta = %s, want the holder's grant + max_hold_s = %s (pinned rule 8; R3-6)", q.ID,
+						showN(r.EtaMs), showN(want))
 				}
 			case contractv1.WaitReasonGPULockDelay:
 				if !q.Need.GPU || s.Mode != contractv1.ModeSlots || now >= s.GPULockDelayUntilMs {
@@ -468,9 +510,9 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 	}
 
 	// 8. Work conservation (FR-33): nothing that the oracle sees as grantable is left waiting, unless a preparation is
-	// in flight or was picked now (cgroup), or a 5 s retry wait leaves the choice open.
-	retryOpen := slices.ContainsFunc(s.Queued, func(q policy.Queued) bool { return now < q.RetryAtMs })
-	if s.Mode == contractv1.ModeSlots || (p.prepID == "" && !retryOpen) {
+	// in flight or was picked now (cgroup). This holds in every pass, also while a request is in its 5 s retry
+	// (R3-1): that request is not eligible, and it reserves only what pinned rule 4 says.
+	if s.Mode == contractv1.ModeSlots || p.prepID == "" {
 		for _, wt := range d.Waits {
 			q := byID[wt.LeaseID]
 			if q.ID == p.prepID {
@@ -520,6 +562,43 @@ func resName(r *contractv1.Resource) string {
 	return string(*r)
 }
 
+// gpuEta is the eta that gpu_held must carry: the holder's grant + max_hold_s, null without an estimate (pinned
+// rule 8). A holder granted in this pass (slots mode) was granted now and takes max_hold_s from its queued row
+// (R3-6). known = false when there is no single granted holder (none, or the lease in preparation).
+func (p *postState) gpuEta() (*int64, bool) {
+	if len(p.gpuHolders) != 1 {
+		return nil, false
+	}
+	id := p.gpuHolders[0]
+	for _, c := range p.s.Charged {
+		if c.ID == id {
+			if c.MaxHoldS == nil {
+				return nil, true
+			}
+			return ptr(c.GrantedMs + int64(*c.MaxHoldS)*1000), true
+		}
+	}
+	if id == p.prepID {
+		return nil, false
+	}
+	for _, f := range p.fresh {
+		if f.ID != id {
+			continue
+		}
+		mh, ok := queuedMaxHold(f)
+		if !ok {
+			return nil, false // policy.Queued has no MaxHoldS yet: TestSlotsGrantGivesAHoldEstimate reports that
+		}
+		if mh == nil {
+			return nil, true
+		}
+		return ptr(p.now + int64(*mh)*1000), true
+	}
+	return nil, false
+}
+
+func sameN(a, b *int64) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
+
 func idsOf(qs []policy.Queued) []string {
 	var out []string
 	for _, q := range qs {
@@ -530,8 +609,10 @@ func idsOf(qs []policy.Queued) []string {
 
 // checkReasons: never empty; precedence order; (reason, resource) unique; resource null exactly for the
 // resource-less reasons and fixed for capacity reasons; short_by null with a null resource and ≥ 1 otherwise;
-// blocked_by unique, known, sorted by holder seq (ADR-0001 §5.4; wait-status.schema.json; FR-35).
-func checkReasons(t testing.TB, now int64, what string, rs []policy.Reason, seqOf map[string]int64) {
+// blocked_by unique, known, sorted by holder seq (ADR-0001 §5.4; wait-status.schema.json; FR-35). A kept wait
+// (history = the lease's published reasons) may name a holder that is gone when the same reason named it in the
+// published wait (R3-5: historical ids in a terminal wait need not be in the active snapshot).
+func checkReasons(t testing.TB, now int64, what string, rs []policy.Reason, seqOf map[string]int64, history []policy.Reason) {
 	t.Helper()
 	fail := func(format string, args ...any) {
 		t.Helper()
@@ -585,10 +666,15 @@ func checkReasons(t testing.TB, now int64, what string, rs []policy.Reason, seqO
 		}
 		for j, id := range r.BlockedBy {
 			if _, ok := seqOf[id]; !ok {
-				fail("%s blocked_by names unknown lease %s", r.Reason, id)
+				historical := slices.ContainsFunc(history, func(h policy.Reason) bool {
+					return h.Reason == r.Reason && slices.Contains(h.BlockedBy, id)
+				})
+				if !historical {
+					fail("%s blocked_by names unknown lease %s", r.Reason, id)
+				}
 				continue
 			}
-			if j > 0 && seqOf[r.BlockedBy[j-1]] >= seqOf[id] {
+			if _, prevKnown := seqOf[r.BlockedBy[max(j-1, 0)]]; j > 0 && prevKnown && seqOf[r.BlockedBy[j-1]] >= seqOf[id] {
 				fail("%s blocked_by %v is not sorted by holder seq (or repeats an id)", r.Reason, r.BlockedBy)
 			}
 		}

@@ -251,8 +251,13 @@ func TestPolicyCadenceIndependent(t *testing.T) {
 				t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 					script := randomScript(1_000+seed, 80)
 					base := runScript(t, mode, script, nil)
+					if t.Failed() {
+						return // a failing pass stops runScript early; comparing a cut-short run reports only noise
+					}
 					more := runScript(t, mode, script, rand.New(rand.NewPCG(seed, 77)))
-					compareOutcomes(t, base, more)
+					if !t.Failed() {
+						compareOutcomes(t, base, more)
+					}
 				})
 				if t.Failed() {
 					return

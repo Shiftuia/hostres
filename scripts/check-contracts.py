@@ -14,6 +14,7 @@ Usage: python3 -I scripts/check-contracts.py [-v] [repo_root]
 Needs the `jsonschema` (>= 4.18) and `referencing` packages.
 """
 import datetime
+import ipaddress
 import json
 import pathlib
 import string
@@ -103,7 +104,13 @@ def is_ip_literal(inner):
         if dot < 2 or dot == len(inner) - 1:
             return False
         return set(inner[1:dot]) <= HEX_ANY and set(inner[dot + 1 :]) <= IPVFUTURE_CHARS
-    return all(ch in HEX_ANY or ch in (":", ".") for ch in inner)
+    if "%" in inner:
+        return False
+    try:
+        ipaddress.IPv6Address(inner)
+    except ValueError:
+        return False
+    return True
 
 
 def is_uri(value):

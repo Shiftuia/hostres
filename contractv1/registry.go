@@ -21,7 +21,7 @@ func makeBoundedDecoder[T any](schemaName string) boundedDecoder {
 	return func(data []byte, maxBytes int) (any, error) {
 		sch, ok := compiledSchemas[schemaName]
 		if !ok {
-			return nil, fmt.Errorf("unknown schema %q", truncateValue(schemaName))
+			return nil, boundError(fmt.Errorf("unknown schema %q", truncateValue(schemaName)))
 		}
 		v, err := decodeWithSchema[T](sch, data, maxBytes)
 		if err != nil {
@@ -67,7 +67,7 @@ func DecodeWithLimit(schema string, data []byte, maxBytes int) (any, error) {
 	if dec, ok := boundedDecoders[schema]; ok {
 		return dec(data, maxBytes)
 	}
-	return nil, fmt.Errorf("unknown schema %q", truncateValue(schema))
+	return nil, boundError(fmt.Errorf("unknown schema %q", truncateValue(schema)))
 }
 
 // DecodeReader strictly validates and decodes one hostres.v1 message from r using
@@ -82,11 +82,11 @@ func DecodeReader(schema string, r io.Reader) (any, error) {
 func DecodeReaderWithLimit(schema string, r io.Reader, maxBytes int) (any, error) {
 	dec, ok := boundedDecoders[schema]
 	if !ok {
-		return nil, fmt.Errorf("unknown schema %q", truncateValue(schema))
+		return nil, boundError(fmt.Errorf("unknown schema %q", truncateValue(schema)))
 	}
 	data, err := readBounded(r, clampMaxBytes(maxBytes))
 	if err != nil {
-		return nil, err
+		return nil, boundError(err)
 	}
 	return dec(data, maxBytes)
 }

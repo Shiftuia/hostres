@@ -97,15 +97,34 @@ func truncateBytes(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	n := maxLen
+	const ellipsis = "..."
+	if maxLen <= len(ellipsis) {
+		return ellipsis[:maxLen]
+	}
+	n := maxLen - len(ellipsis)
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
-	return s[:n] + "..."
+	return s[:n] + ellipsis
 }
 
 func truncateValue(s string) string {
 	return truncateBytes(s, maxErrorValueBytes)
+}
+
+func boundError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var bve *boundedValidationError
+	if errors.As(err, &bve) {
+		return err
+	}
+	msg := err.Error()
+	if len(msg) <= maxErrorTotalBytes {
+		return err
+	}
+	return errors.New(truncateBytes(msg, maxErrorTotalBytes))
 }
 
 // readBounded reads from r up to limit bytes without ever buffering past limit bytes.
@@ -605,7 +624,7 @@ func wrapValidationError(err error) error {
 func decodeWithSchema[T any](sch *jsonschema.Schema, data []byte, maxBytes int) (*T, error) {
 	obj, err := parseStrictObject(data, maxBytes)
 	if err != nil {
-		return nil, err
+		return nil, boundError(err)
 	}
 	if err := sch.Validate(obj); err != nil {
 		return nil, wrapValidationError(err)
@@ -613,7 +632,7 @@ func decodeWithSchema[T any](sch *jsonschema.Schema, data []byte, maxBytes int) 
 	applySchemaDefaults(sch, obj)
 	var out T
 	if err := populateValue(reflect.ValueOf(&out).Elem(), obj); err != nil {
-		return nil, err
+		return nil, boundError(err)
 	}
 	return &out, nil
 }

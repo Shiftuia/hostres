@@ -12,8 +12,8 @@ hostres stores all daemon state in one SQLite database with a single writer, goo
    - `busy_timeout=5000` (5 s) so transient reader/writer lock contention does not surface as `SQLITE_BUSY`;
    - `foreign_keys=ON` so every foreign key declared in `0001_init.sql` is enforced on every write;
    - `synchronous=NORMAL` (standard safe durability mode for WAL);
-   - `query_only=ON` on the read-only pool (`Read`), which rejects any write statement at SQLite level.
-3. **Single writer and fault seam:** `Store` opens one writer pool (`MaxOpenConns=1`) guarded by a mutex so `Write`, `MigrateUp`, and `MigrateDown` strictly serialize and never interleave, plus a separate `query_only` reader pool for `Read`. `FailNextCommit(err)` arms a one-shot commit failure that runs the transaction body, rolls back, and returns an error wrapping `err`.
+   - `mode=ro` plus `query_only=ON` on the read-only pool (`Read`), enforcing file-level read-only access even if a callback toggles `PRAGMA query_only=0`.
+3. **Single writer and fault seam:** `Open` resolves paths via `filepath.Abs` before building either DSN. `Store` opens one writer pool (`MaxOpenConns=1`) guarded by a mutex so `Write`, `MigrateUp`, and `MigrateDown` strictly serialize and never interleave, plus a separate `mode=ro` reader pool for `Read`. `FailNextCommit(err)` arms a one-shot commit failure claimed by the next `Write` to start (consumed even if its callback returns an error); if the callback succeeds, `Write` rolls back and returns an error wrapping `err`.
 4. **Migrations and queries:** `github.com/pressly/goose/v3` (`v3.30.2`) runs embedded migrations from `db/migrations` via `goose.NewProvider` (no global state). `sqlc` (`v1.31.1`, pinned as a `tool` in `go.mod`) generates typed queries under `store/` from `db/migrations` and `db/queries`, checked in `scripts/check.sh`.
 
 ## Alternatives considered

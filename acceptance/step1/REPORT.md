@@ -53,3 +53,28 @@ No existing test or row was removed or relaxed.
 - `go test -count=1 -v ./acceptance/...` lists 29 tests. 27 pass: the 26 tests that already existed, and `TestBrokerIdentitiesMustBeUUIDv7`, which passes because the `x-format` promotion already enforces v7. **2 fail**, both new: `TestBrokerIdentitiesAreUUIDv7` and `TestSchemasUseNoExtensionKeyword`.
 - As a trial, `$defs/uuid` was temporarily rewritten to `format: uuidv7` with no `x-format`. With that change `go test -short ./acceptance/...` passed in full, so the new tests can be met. The file was then restored with `git checkout`.
 - `make check` passes generate+diff, vet and lint (0 issues), then fails at `go test` on the two tests above only, as the brief expects.
+
+# Amendment: Ф2 step 2c (enum leaf, code review 0007)
+
+Brief: `plan/f2-02c-acceptance-amend.md`. Date: 2026-11-27. Review: `docs/reviews/0007-f2-step2-code-review.md`, section "Leaf package — yes" (a binding decision, with no R3-n number of its own). The R3-1…R3-9 findings change only `acceptance/step2/` (see its REPORT).
+
+## Why
+`go list -deps ./policy` contained jsonschema/v6, `os`, `io`, `net/url` and `regexp`, all through `contractv1`. The review moves the six shared enums (`Class`, `Tenant`, `Mode`, `Resource`, `WaitReason`, `EndReason`) into the validator-free leaf `contractv1/enum`, and `contractv1` aliases them. The step 1 enum-source check read only `contractv1/`, so it had to learn about the leaf.
+
+## Changed (only `acceptance/step1/`)
+- `typedStringConstants` reads `contractv1/` and, when it exists, `contractv1/enum/`. Types are keyed by directory, so an alias and its leaf type never merge. `TestSchemaEnumsAreTypedConstants` is otherwise unchanged: every reachable enum still needs a typed constant set, in either package.
+- **New:** `TestSharedEnumsLiveInLeafPackage` checks three things:
+  - the leaf exists and imports nothing from the module, nothing whose path names jsonschema, and no `os`, `io`, `net` or `regexp` package;
+  - it declares a type for each of `$defs` class, tenant, mode, resource, wait_reason and end_reason, with exactly the schema's values;
+  - `contractv1` has a `type X = enum.T` alias for each of those types.
+- `README.md`: the leaf section, a table row, and the amendment.
+
+No existing test was weakened.
+
+## Verified
+- On the current tree, `TestSharedEnumsLiveInLeafPackage` fails because `contractv1/enum` is missing. The other 29 step 1 tests pass.
+- As a trial, a throwaway script moved the six declarations from `types_gen.go` into `contractv1/enum/enum.go`, left aliases and re-exported constants behind, and pointed `policy` at the leaf. With that change:
+  - all of step 1 passed except `TestGeneratedCodeIsCurrent`, because `make contracts` regenerates the original `types_gen.go`;
+  - all of step 2 passed, including `TestPolicyIsPure` and `TestPolicyDepsArePure`, with step 2's reference policy and store fixes also in place.
+
+  The trial was then reverted with `git checkout` and the leaf removed. The implementation has to make `make contracts` itself produce the leaf and the aliases, and this is raised in the step result.

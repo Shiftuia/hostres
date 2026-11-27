@@ -46,7 +46,13 @@ var Decoders = map[string]func([]byte) (any, error){
   - everything else must match: `0`, `false`, `""` and `[]` are not "absent". So `wait_timeout_s: 0` (try once) must survive, and a required `blocked_by: []` must not be dropped.
 
 ### Typed enums (so `exhaustive` can check switches)
-For every string enum that a message can carry outside conditional rules, `contractv1` declares a named type whose string constants (`const X T = "v"` or `const X = T("v")`) are **exactly** the enum's values. The type name can be anything. There are 24 such enums today: actor, class, end_reason, error_code, gpu, lease_state, mode, outcome, reason_code, resource, session_end_reason, session_state, severity, switch_key, tenant and wait_reason (all from `common.schema.json`); event `kind`; health `status`, `checks[].check` and `checks[].result`; release-receipt `state` and `end_reason`; status `capacity.gpu.scan.scan_scope`; and switch-record `source`. The enums inside event payloads (`cause`, `reset_cause`, `operation`) are reached only through the `allOf` rules on `kind`, so they need not be typed. The decoders still reject unknown values there (`TestUnknownEnumValuesRejected` covers `payload/cause`).
+For every string enum that a message can carry outside conditional rules, `contractv1` (or its leaf `contractv1/enum`, see below) declares a named type whose string constants (`const X T = "v"` or `const X = T("v")`) are **exactly** the enum's values. The type name can be anything. There are 24 such enums today: actor, class, end_reason, error_code, gpu, lease_state, mode, outcome, reason_code, resource, session_end_reason, session_state, severity, switch_key, tenant and wait_reason (all from `common.schema.json`); event `kind`; health `status`, `checks[].check` and `checks[].result`; release-receipt `state` and `end_reason`; status `capacity.gpu.scan.scan_scope`; and switch-record `source`. The enums inside event payloads (`cause`, `reset_cause`, `operation`) are reached only through the `allOf` rules on `kind`, so they need not be typed. The decoders still reject unknown values there (`TestUnknownEnumValuesRejected` covers `payload/cause`).
+
+### The enum leaf package (amendment 2c)
+The enums that package `policy` shares with the contract live in the validator-free leaf `github.com/Shiftuia/hostres/contractv1/enum`: class, tenant, mode, resource, wait_reason and end_reason, the Go types `Class`, `Tenant`, `Mode`, `Resource`, `WaitReason` and `EndReason`. Any other enum `policy` comes to need joins them.
+- The leaf imports nothing from this module, nothing whose path names jsonschema, and no `os`, `io`, `net` or `regexp` package.
+- `contractv1` aliases each leaf type (`type Class = enum.Class`) and may re-export its constants, so `contractv1.ClassWork` keeps compiling.
+- `make contracts` must still reproduce `contractv1/` byte for byte, the leaf included (`TestGeneratedCodeIsCurrent`).
 
 ### Tooling
 - `Makefile` targets `contracts` (generate `contractv1`) and `check` (run `scripts/check.sh`).
@@ -80,6 +86,7 @@ For every string enum that a message can carry outside conditional rules, `contr
 | `TestDDLUsesNoPatternMatching` | schema_rules_test.go | NFR-17 |
 | `TestNoGoFileImportsRegexp` | source_test.go | NFR-17; brief (anti-regex check as a test) |
 | `TestSchemaEnumsAreTypedConstants` | source_test.go | brief item 4 (`exhaustive` on enums); NFR-11 |
+| `TestSharedEnumsLiveInLeafPackage` | source_test.go | review 0007 leaf package (amendment 2c); NFR-15 |
 | `TestGoModule` | tooling_test.go | brief item 1; §16 row 1 |
 | `TestMakeTargets` | tooling_test.go | brief items 2 and 4 |
 | `TestCheckScriptRunsStepsInOrder` | tooling_test.go | brief item 4 |
@@ -128,6 +135,11 @@ Every mutation row was checked against the schemas, using draft 2020-12 with the
   - `TestBrokerIdentitiesMustBeUUIDv7` pins the decoders (9 rows).
 
   No existing test was weakened. The two schema tests fail until `common.schema.json#/$defs/uuid` says `format: uuidv7` with no `x-format`.
+- **2c, enum leaf (brief `plan/f2-02c-acceptance-amend.md`).** Code review 0007 found that `policy` pulls in jsonschema/v6, `os`, `io`, `net/url` and `regexp` through `contractv1`. Its binding decision moves the shared enums to `contractv1/enum`. Changes:
+  - `TestSchemaEnumsAreTypedConstants` reads `contractv1` and the leaf;
+  - `TestSharedEnumsLiveInLeafPackage` pins the leaf, its imports, its six enums and the aliases in `contractv1`.
+
+  It fails until the leaf exists. The R3-n policy and store findings are in `acceptance/step2/`.
 
 ## Not covered here (later steps)
 - The cross-field invariants of `grant` (for example env `HOSTRES_SLICE` = `slice`, and the thread variables = `threads`). The schema leaves them to Go tests of the daemon's grant code (step 3 and step 4).

@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/contractv1/enum"
 )
 
 const (
@@ -14,10 +14,10 @@ const (
 	kindCount
 )
 
-var kindResource = [kindCount]contractv1.Resource{
-	kindCPU: contractv1.ResourceCPU,
-	kindMem: contractv1.ResourceMem,
-	kindGPU: contractv1.ResourceGPU,
+var kindResource = [kindCount]enum.Resource{
+	kindCPU: enum.ResourceCPU,
+	kindMem: enum.ResourceMem,
+	kindGPU: enum.ResourceGPU,
 }
 
 type holder struct {
@@ -34,14 +34,14 @@ type allocState struct {
 	mem        int64
 	avail      int64
 	gpuCount   int
-	interCount map[contractv1.Tenant]int
+	interCount map[enum.Tenant]int
 }
 
 func newAllocState(s Snapshot, charged []Charged, prePrep *Queued) *allocState {
 	st := &allocState{
 		holders:    make([]holder, 0, len(charged)+2),
 		avail:      s.MemAvailableMiB,
-		interCount: make(map[contractv1.Tenant]int),
+		interCount: make(map[enum.Tenant]int),
 	}
 	for _, c := range charged {
 		st.addHolder(holder{
@@ -53,7 +53,7 @@ func newAllocState(s Snapshot, charged []Charged, prePrep *Queued) *allocState {
 		}, false)
 	}
 	if prePrep != nil {
-		st.addQueued(*prePrep)
+		st.addPreparing(*prePrep)
 	}
 	return st
 }
@@ -68,16 +68,26 @@ func (st *allocState) addHolder(h holder, deductAvail bool) {
 	if h.need.GPU {
 		st.gpuCount++
 	}
-	if h.need.Class == contractv1.ClassInteractive {
+	if h.need.Class == enum.ClassInteractive {
 		st.interCount[h.need.Tenant]++
 	}
 }
 
-func (st *allocState) addQueued(q Queued) {
+func (st *allocState) addPreparing(q Queued) {
 	st.addHolder(holder{
 		id:   q.ID,
 		seq:  q.Seq,
 		need: q.Need,
+	}, true)
+}
+
+func (st *allocState) addGranted(q Queued, nowMs int64) {
+	st.addHolder(holder{
+		id:        q.ID,
+		seq:       q.Seq,
+		need:      q.Need,
+		grantedMs: nowMs,
+		maxHoldS:  q.MaxHoldS,
 	}, true)
 }
 
@@ -90,7 +100,10 @@ func (st *allocState) fitsMem(s Snapshot, n Need) bool {
 }
 
 func (st *allocState) fitsGPU(s Snapshot, nowMs int64) bool {
-	lockDelay := s.Mode == contractv1.ModeSlots && nowMs < s.GPULockDelayUntilMs
+	if !s.HasGPU {
+		return false
+	}
+	lockDelay := s.Mode == enum.ModeSlots && nowMs < s.GPULockDelayUntilMs
 	return st.gpuCount == 0 && !lockDelay
 }
 
@@ -113,6 +126,14 @@ func reserveAllKinds(reserved *[kindCount]bool, n Need) {
 			reserved[k] = true
 		}
 	}
+}
+
+func isTryOnce(q Queued) bool {
+	return q.WaitTimeoutS != nil && *q.WaitTimeoutS == 0
+}
+
+func isTryOncePrepFailed(q Queued) bool {
+	return isTryOnce(q) && q.RetryAtMs != 0
 }
 
 type seqID struct {
@@ -178,14 +199,6 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 	order := sortedQueued(s.Queued)
 	charged := sortedCharged(s.Charged)
 
-	seqOf := make(map[string]int64, len(charged)+len(order))
-	for _, c := range charged {
-		seqOf[c.ID] = c.Seq
-	}
-	for _, q := range order {
-		seqOf[q.ID] = q.Seq
-	}
-
 	prePrepID := ""
 	var prePrepStartedMs int64
 	var prePrepQueued *Queued
@@ -202,10 +215,18 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 
 	state := newAllocState(s, charged, prePrepQueued)
 
-	// Phase 1: evaluate due timeouts before picks (ADR-0001 §5.4, FR-14).
+	// Phase 1: evaluate due timeouts and failed try-once preparations before picks (ADR-0001 §5.4,
+	// FR-14, S-8d, R3-2, R3-5). Capture each Phase 1 timeout's kept wait against the pre-grant state
+	// so it never names a lease granted/picked later in this pass, and retains its published
+	// historical blocker if that blocker released on this exact tick.
 	timedOut := make(map[string]bool)
+	keptWait := make(map[string][]Reason)
 	for _, q := range order {
 		if q.ID == prePrepID || q.WaitTimeoutS == nil {
+			continue
+		}
+		if isTryOncePrepFailed(q) {
+			timedOut[q.ID] = true
 			continue
 		}
 		limit := int64(*q.WaitTimeoutS) * 1000
@@ -216,8 +237,25 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			timedOut[q.ID] = true
 		}
 	}
+	if len(timedOut) > 0 {
+		var preRes [kindCount][]seqID
+		for _, q := range order {
+			if q.ID == prePrepID {
+				continue
+			}
+			if timedOut[q.ID] {
+				rs := buildReasons(s, nowMs, state, prePrepID, prePrepStartedMs, preRes, q)
+				if len(rs) == 0 {
+					rs = fallbackReasons(q.Published)
+				}
+				keptWait[q.ID] = rs
+				continue
+			}
+			recordReservation(s, nowMs, state, &preRes, q)
+		}
+	}
 
-	// Phase 2: safe first-fit walk in queue order (ADR-0001 §5.4).
+	// Phase 2: safe first-fit walk in queue order (ADR-0001 §5.4, FR-32, FR-33, R3-1).
 	granted := make(map[string]bool)
 	pickedID := prePrepID
 	pickedStartedMs := prePrepStartedMs
@@ -228,8 +266,8 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			continue
 		}
 		paused := s.Paused[q.Need.Class]
-		enfDown := (s.Mode == contractv1.ModeCgroup && s.EnforcementDown) || nowMs < q.RetryAtMs
-		tenantLim := q.Need.Class == contractv1.ClassInteractive && state.interCount[q.Need.Tenant] >= s.InteractiveMaxPerTenant
+		enfDown := (s.Mode == enum.ModeCgroup && s.EnforcementDown) || nowMs < q.RetryAtMs
+		tenantLim := q.Need.Class == enum.ClassInteractive && state.interCount[q.Need.Tenant] >= s.InteractiveMaxPerTenant
 
 		fitCPU := state.fitsCPU(s, q.Need)
 		fitMem := state.fitsMem(s, q.Need)
@@ -244,27 +282,27 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 
 		if !hasOtherBlocker {
 			switch s.Mode {
-			case contractv1.ModeSlots:
+			case enum.ModeSlots:
 				granted[q.ID] = true
-				state.addQueued(q)
-			case contractv1.ModeCgroup:
+				state.addGranted(q, nowMs)
+			case enum.ModeCgroup:
 				if pickedID == "" {
 					pickedID = q.ID
 					pickedStartedMs = nowMs
-					state.addQueued(q)
-				} else if q.Need.Class == contractv1.ClassInteractive {
+					state.addPreparing(q)
+				} else if q.Need.Class == enum.ClassInteractive {
 					reserveAllKinds(&walkReserved, q.Need)
 				}
 			}
 			continue
 		}
 
-		if q.WaitTimeoutS != nil && *q.WaitTimeoutS == 0 {
+		if isTryOnce(q) {
 			timedOut[q.ID] = true
 			continue
 		}
 		if !paused {
-			if q.Need.Class == contractv1.ClassInteractive || nowMs < q.RetryAtMs {
+			if q.Need.Class == enum.ClassInteractive {
 				reserveAllKinds(&walkReserved, q.Need)
 			} else {
 				if q.Need.CPU > 0 && !fitCPU {
@@ -280,34 +318,11 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 		}
 	}
 
-	// Phase 2.5: ensure no remaining try-once lease has a non-grant_preparing reason on the post-state.
-	// This keeps Pass idempotent when a pick in cgroup mode causes an earlier queued lease to start
-	// reserving a kind against a later try-once lease.
-	for {
-		var postRes [kindCount][]seqID
-		addedTimeout := false
-		for _, q := range order {
-			if timedOut[q.ID] || granted[q.ID] || q.ID == pickedID {
-				continue
-			}
-			if q.WaitTimeoutS != nil && *q.WaitTimeoutS == 0 {
-				rs := buildNonGPReasons(s, nowMs, state, postRes, q)
-				if len(rs) > 0 {
-					timedOut[q.ID] = true
-					addedTimeout = true
-					break
-				}
-			}
-			recordPostReservation(s, nowMs, state, &postRes, q)
-		}
-		if !addedTimeout {
-			break
-		}
-	}
-
-	// Phase 3: compute final decisions and post-state wait statuses in queue order.
+	// Phase 3: single O(N) forward scan computing post-state wait statuses, post-state try-once
+	// timeouts (R3-12: reservations flow only forward, so skipping a timed-out entry's reservation
+	// keeps one pass linear and idempotent), and next timer wakeups in queue order.
 	var d Decisions
-	if s.Mode == contractv1.ModeCgroup && prePrepID == "" && pickedID != "" {
+	if s.Mode == enum.ModeCgroup && prePrepID == "" && pickedID != "" {
 		d.Prepare = pickedID
 	}
 
@@ -328,9 +343,12 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			continue
 		}
 		if timedOut[q.ID] {
-			rs := buildReasons(s, nowMs, state, pickedID, pickedStartedMs, postRes, q)
-			if len(rs) == 0 {
-				rs = fallbackReasons(q.Published, seqOf)
+			rs, ok := keptWait[q.ID]
+			if !ok {
+				rs = buildReasons(s, nowMs, state, pickedID, pickedStartedMs, postRes, q)
+				if len(rs) == 0 {
+					rs = fallbackReasons(q.Published)
+				}
 			}
 			d.TimedOut = append(d.TimedOut, Exit{
 				LeaseID: q.ID,
@@ -338,6 +356,16 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 				Wait:    rs,
 			})
 			continue
+		}
+		if q.ID != pickedID && isTryOnce(q) {
+			if rs := buildNonGPReasons(s, nowMs, state, postRes, q); len(rs) > 0 {
+				d.TimedOut = append(d.TimedOut, Exit{
+					LeaseID: q.ID,
+					Fold:    ExitFold(q, nowMs),
+					Wait:    rs,
+				})
+				continue
+			}
 		}
 
 		rs := buildReasons(s, nowMs, state, pickedID, pickedStartedMs, postRes, q)
@@ -364,10 +392,10 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			if nowMs < q.RetryAtMs {
 				schedule(q.RetryAtMs)
 			}
-			if q.Need.GPU && s.Mode == contractv1.ModeSlots && nowMs < s.GPULockDelayUntilMs {
+			if q.Need.GPU && s.Mode == enum.ModeSlots && nowMs < s.GPULockDelayUntilMs {
 				schedule(s.GPULockDelayUntilMs)
 			}
-			recordPostReservation(s, nowMs, state, &postRes, q)
+			recordReservation(s, nowMs, state, &postRes, q)
 		}
 	}
 
@@ -375,20 +403,20 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 	return d
 }
 
-func recordPostReservation(s Snapshot, nowMs int64, state *allocState, postRes *[kindCount][]seqID, q Queued) {
+func recordReservation(s Snapshot, nowMs int64, state *allocState, res *[kindCount][]seqID, q Queued) {
 	if s.Paused[q.Need.Class] {
 		return
 	}
-	all := q.Need.Class == contractv1.ClassInteractive || nowMs < q.RetryAtMs
+	all := q.Need.Class == enum.ClassInteractive
 	item := seqID{id: q.ID, seq: q.Seq}
 	if q.Need.CPU > 0 && (all || !state.fitsCPU(s, q.Need)) {
-		postRes[kindCPU] = append(postRes[kindCPU], item)
+		res[kindCPU] = append(res[kindCPU], item)
 	}
 	if q.Need.MemMiB > 0 && (all || !state.fitsMem(s, q.Need)) {
-		postRes[kindMem] = append(postRes[kindMem], item)
+		res[kindMem] = append(res[kindMem], item)
 	}
 	if q.Need.GPU && (all || !state.fitsGPU(s, nowMs)) {
-		postRes[kindGPU] = append(postRes[kindGPU], item)
+		res[kindGPU] = append(res[kindGPU], item)
 	}
 }
 
@@ -398,22 +426,22 @@ func buildReasons(
 	state *allocState,
 	pickedID string,
 	pickedStartedMs int64,
-	postRes [kindCount][]seqID,
+	res [kindCount][]seqID,
 	q Queued,
 ) []Reason {
 	if q.ID == pickedID {
 		eta := pickedStartedMs + prepareBoundMs
 		return []Reason{{
-			Reason:    contractv1.WaitReasonGrantPreparing,
+			Reason:    enum.WaitReasonGrantPreparing,
 			BlockedBy: []string{},
 			EtaMs:     &eta,
 		}}
 	}
-	rs := buildNonGPReasons(s, nowMs, state, postRes, q)
+	rs := buildNonGPReasons(s, nowMs, state, res, q)
 	if len(rs) == 0 && pickedID != "" {
 		eta := pickedStartedMs + prepareBoundMs
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonGrantPreparing,
+			Reason:    enum.WaitReasonGrantPreparing,
 			BlockedBy: []string{pickedID},
 			EtaMs:     &eta,
 		})
@@ -425,54 +453,54 @@ func buildNonGPReasons(
 	s Snapshot,
 	nowMs int64,
 	state *allocState,
-	postRes [kindCount][]seqID,
+	res [kindCount][]seqID,
 	q Queued,
 ) []Reason {
 	var rs []Reason
 
 	if s.Recovering {
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonDaemonRecovering,
+			Reason:    enum.WaitReasonDaemonRecovering,
 			BlockedBy: []string{},
 		})
 	}
-	if (s.Mode == contractv1.ModeCgroup && s.EnforcementDown) || nowMs < q.RetryAtMs {
+	if (s.Mode == enum.ModeCgroup && s.EnforcementDown) || nowMs < q.RetryAtMs || isTryOncePrepFailed(q) {
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonEnforcementUnavailable,
+			Reason:    enum.WaitReasonEnforcementUnavailable,
 			BlockedBy: []string{},
 		})
 	}
 	if s.Paused[q.Need.Class] {
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonClassPaused,
+			Reason:    enum.WaitReasonClassPaused,
 			BlockedBy: []string{},
 		})
 	}
-	if q.Need.Class == contractv1.ClassInteractive && state.interCount[q.Need.Tenant] >= s.InteractiveMaxPerTenant {
+	if q.Need.Class == enum.ClassInteractive && state.interCount[q.Need.Tenant] >= s.InteractiveMaxPerTenant {
 		var blockers []holder
 		for _, h := range state.holders {
-			if h.need.Class == contractv1.ClassInteractive && h.need.Tenant == q.Need.Tenant {
+			if h.need.Class == enum.ClassInteractive && h.need.Tenant == q.Need.Tenant {
 				blockers = append(blockers, h)
 			}
 		}
 		ids, eta := holderIDsAndEta(blockers)
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonInteractiveTenantLimit,
+			Reason:    enum.WaitReasonInteractiveTenantLimit,
 			BlockedBy: ids,
 			EtaMs:     eta,
 		})
 	}
 	for k := range kindCount {
-		if needsKind(q.Need, k) && len(postRes[k]) > 0 {
-			res := kindResource[k]
+		if needsKind(q.Need, k) && len(res[k]) > 0 {
+			r := kindResource[k]
 			rs = append(rs, Reason{
-				Reason:    contractv1.WaitReasonReservedForEarlier,
-				Resource:  &res,
-				BlockedBy: sortedIDs(postRes[k]),
+				Reason:    enum.WaitReasonReservedForEarlier,
+				Resource:  &r,
+				BlockedBy: sortedIDs(res[k]),
 			})
 		}
 	}
-	if q.Need.GPU && state.gpuCount > 0 {
+	if q.Need.GPU && (!s.HasGPU || state.gpuCount > 0) {
 		var blockers []holder
 		for _, h := range state.holders {
 			if h.need.GPU {
@@ -480,23 +508,23 @@ func buildNonGPReasons(
 			}
 		}
 		ids, eta := holderIDsAndEta(blockers)
-		res := contractv1.ResourceGPU
+		r := enum.ResourceGPU
 		short := int64(1)
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonGPUHeld,
-			Resource:  &res,
+			Reason:    enum.WaitReasonGPUHeld,
+			Resource:  &r,
 			ShortBy:   &short,
 			BlockedBy: ids,
 			EtaMs:     eta,
 		})
 	}
-	if q.Need.GPU && s.Mode == contractv1.ModeSlots && nowMs < s.GPULockDelayUntilMs {
-		res := contractv1.ResourceGPU
+	if q.Need.GPU && s.Mode == enum.ModeSlots && nowMs < s.GPULockDelayUntilMs {
+		r := enum.ResourceGPU
 		short := int64(1)
 		eta := s.GPULockDelayUntilMs
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonGPULockDelay,
-			Resource:  &res,
+			Reason:    enum.WaitReasonGPULockDelay,
+			Resource:  &r,
 			ShortBy:   &short,
 			BlockedBy: []string{},
 			EtaMs:     &eta,
@@ -510,11 +538,11 @@ func buildNonGPReasons(
 			}
 		}
 		ids, eta := holderIDsAndEta(blockers)
-		res := contractv1.ResourceCPU
+		r := enum.ResourceCPU
 		short := int64(q.Need.CPU - (s.CPUCapacity - state.cpu))
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonCPUCapacity,
-			Resource:  &res,
+			Reason:    enum.WaitReasonCPUCapacity,
+			Resource:  &r,
 			ShortBy:   &short,
 			BlockedBy: ids,
 			EtaMs:     eta,
@@ -528,11 +556,11 @@ func buildNonGPReasons(
 			}
 		}
 		ids, eta := holderIDsAndEta(blockers)
-		res := contractv1.ResourceMem
+		r := enum.ResourceMem
 		short := q.Need.MemMiB - (s.MemBudgetMiB - state.mem)
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonMemCapacity,
-			Resource:  &res,
+			Reason:    enum.WaitReasonMemCapacity,
+			Resource:  &r,
 			ShortBy:   &short,
 			BlockedBy: ids,
 			EtaMs:     eta,
@@ -546,11 +574,11 @@ func buildNonGPReasons(
 			}
 		}
 		ids, _ := holderIDsAndEta(blockers)
-		res := contractv1.ResourceMem
+		r := enum.ResourceMem
 		short := s.MemLiveFloorMiB - (state.avail - q.Need.MemMiB)
 		rs = append(rs, Reason{
-			Reason:    contractv1.WaitReasonMemLiveFloor,
-			Resource:  &res,
+			Reason:    enum.WaitReasonMemLiveFloor,
+			Resource:  &r,
 			ShortBy:   &short,
 			BlockedBy: ids,
 		})
@@ -559,12 +587,13 @@ func buildNonGPReasons(
 	return rs
 }
 
-// fallbackReasons preserves a lease's last published reasons when a due timeout fires at the exact
-// tick the prior blocker disappeared, pruning any blocked_by IDs no longer in the snapshot.
-func fallbackReasons(published []Reason, seqOf map[string]int64) []Reason {
+// fallbackReasons preserves a lease's last published reasons verbatim (including historical
+// blocked_by IDs that released on this exact tick) when a due timeout fires after its prior
+// blocker disappears (FR-14, R3-5).
+func fallbackReasons(published []Reason) []Reason {
 	if len(published) == 0 {
 		return []Reason{{
-			Reason:    contractv1.WaitReasonDaemonRecovering,
+			Reason:    enum.WaitReasonDaemonRecovering,
 			BlockedBy: []string{},
 		}}
 	}
@@ -583,13 +612,11 @@ func fallbackReasons(published []Reason, seqOf map[string]int64) []Reason {
 			v := *r.EtaMs
 			cp.EtaMs = &v
 		}
-		var known []seqID
-		for _, id := range r.BlockedBy {
-			if seq, ok := seqOf[id]; ok {
-				known = append(known, seqID{id: id, seq: seq})
-			}
+		if len(r.BlockedBy) == 0 {
+			cp.BlockedBy = []string{}
+		} else {
+			cp.BlockedBy = slices.Clone(r.BlockedBy)
 		}
-		cp.BlockedBy = sortedIDs(known)
 		out[i] = cp
 	}
 	return out

@@ -140,19 +140,67 @@ func (w *world) hold(id string, n policy.Need, maxHoldS *int) {
 	w.charge(policy.Charged{ID: id, Seq: w.seq, Need: n, GrantedMs: w.now, MaxHoldS: maxHoldS})
 }
 
-// submit enqueues a request that passes admission, then runs the pass of that tick (FR-34).
+// submit enqueues a request that passes admission, then runs the pass of that tick (FR-34). The enqueue and its
+// first pass use one boot-clock reading (README "What the implementation must provide", R3-7).
 func (w *world) submit(id string, n policy.Need, timeoutS *int) policy.Decisions {
+	w.t.Helper()
+	w.enqueue(id, n, timeoutS, nil)
+	return w.pass()
+}
+
+// enqueue adds an admitted request at the current clock without running a pass, so that several requests can
+// arrive in one tick; the caller runs the pass of that tick. maxHoldS goes into Queued.MaxHoldS (R3-6).
+func (w *world) enqueue(id string, n policy.Need, timeoutS, maxHoldS *int) {
 	w.t.Helper()
 	if r := policy.Admit(cloneSnapshot(w.s), n); r != nil {
 		w.t.Fatalf("t=%d: Admit(%s) = %s, want admitted", w.now, id, *r)
 	}
+	w.restore(id, n, timeoutS, maxHoldS)
+}
+
+// restore adds a queued request without admission: an already-admitted waiter that a same-boot restart finds in the
+// database, whatever the host looks like now (R3-4).
+func (w *world) restore(id string, n policy.Need, timeoutS, maxHoldS *int) {
+	w.t.Helper()
 	w.seq++
-	w.s.Queued = append(w.s.Queued, policy.Queued{
+	q := policy.Queued{
 		ID: id, Seq: w.seq, Need: n, WaitTimeoutS: timeoutS,
 		Folded: map[contractv1.WaitReason]int64{}, MarkMs: w.now,
-	})
+	}
+	if maxHoldS != nil && !setQueuedMaxHold(&q, maxHoldS) {
+		w.t.Fatalf("policy.Queued has no field MaxHoldS *int; a slots grant needs it for the gpu_held eta (R3-6)")
+	}
+	w.s.Queued = append(w.s.Queued, q)
 	w.enq[id] = w.now
-	return w.pass()
+}
+
+// queuedMaxHold reads policy.Queued.MaxHoldS (amendment 2c, R3-6) by reflection, so that this package compiles
+// before the field exists. ok = false when there is no field MaxHoldS of type *int.
+func queuedMaxHold(q policy.Queued) (*int, bool) {
+	f := reflect.ValueOf(q).FieldByName("MaxHoldS")
+	if !f.IsValid() || f.Type() != reflect.TypeFor[*int]() {
+		return nil, false
+	}
+	v, _ := f.Interface().(*int)
+	return v, true
+}
+
+func setQueuedMaxHold(q *policy.Queued, v *int) bool {
+	f := reflect.ValueOf(q).Elem().FieldByName("MaxHoldS")
+	if !f.IsValid() || f.Type() != reflect.TypeFor[*int]() || !f.CanSet() {
+		return false
+	}
+	f.Set(reflect.ValueOf(v))
+	return true
+}
+
+// chargedFrom is the charged row a queued lease becomes when it is granted now; it keeps its max_hold_s.
+func (w *world) chargedFrom(q policy.Queued) policy.Charged {
+	mh, _ := queuedMaxHold(q)
+	if mh != nil {
+		mh = ptr(*mh)
+	}
+	return policy.Charged{ID: q.ID, Seq: q.Seq, Need: q.Need, GrantedMs: w.now, MaxHoldS: mh}
 }
 
 // at moves the clock without running any pass (the daemon is down, or the test runs the next pass itself).
@@ -224,8 +272,22 @@ func exitIDs(xs []policy.Exit) []string {
 	return out
 }
 
+// checkFoldShape: a fold is never negative, and a fold that adds time always names its reason: the lease_waits
+// row needs one (R3-7). It is applied to every fold the policy returns, applied by the writer or not.
+func (w *world) checkFoldShape(where, id string, f policy.Fold) {
+	w.t.Helper()
+	if f.Ms < 0 {
+		w.t.Errorf("t=%d: %s fold of %s is %d ms < 0", w.now, where, id, f.Ms)
+	}
+	if f.Ms > 0 && f.Reason == "" {
+		w.t.Errorf("t=%d: %s fold of %s adds %d ms under an empty reason, which lease_waits cannot store (R3-7)",
+			w.now, where, id, f.Ms)
+	}
+}
+
 func (w *world) checkFoldRule(where, id string, q policy.Queued, f policy.Fold) {
 	w.t.Helper()
+	w.checkFoldShape(where, id, f)
 	if want := w.now - q.MarkMs; f.Ms != want {
 		w.t.Errorf("t=%d: %s fold of %s = %d ms, want now − mark = %d (ADR §5.4)", w.now, where, id, f.Ms, want)
 	}
@@ -273,9 +335,10 @@ func (w *world) apply(d policy.Decisions) {
 	for _, x := range d.Granted {
 		w.checkFoldRule("grant", x.LeaseID, *w.queued(x.LeaseID), x.Fold)
 		q := w.leave(x.LeaseID, "granted", x.Fold, nil)
-		w.charge(policy.Charged{ID: q.ID, Seq: q.Seq, Need: q.Need, GrantedMs: w.now})
+		w.charge(w.chargedFrom(q))
 	}
 	for _, wt := range d.Waits {
+		w.checkFoldShape("wait", wt.LeaseID, wt.Fold)
 		if !wt.Changed {
 			continue
 		}
@@ -286,6 +349,10 @@ func (w *world) apply(d policy.Decisions) {
 		q.Published = cloneReasons(wt.Reasons)
 	}
 	if d.Prepare != "" {
+		if q := w.queued(d.Prepare); w.picked[d.Prepare] && q.WaitTimeoutS != nil && *q.WaitTimeoutS == 0 {
+			w.t.Errorf("t=%d: try-once %s was picked for a second preparation (S-8d, R3-2: never prepared twice)",
+				w.now, d.Prepare)
+		}
 		w.s.Preparing = &policy.Preparation{LeaseID: d.Prepare, StartedMs: w.now}
 		w.picked[d.Prepare] = true
 	}
@@ -296,6 +363,14 @@ func (w *world) apply(d policy.Decisions) {
 // class not paused and fit (§7.1 step 4) and commits the grant with its exit fold; otherwise the request waits
 // enforcement_unavailable and its next attempt is after 5 s. A pass runs in the same tick (FR-34).
 func (w *world) prepDone(ok bool) policy.Decisions {
+	w.t.Helper()
+	w.prepEnd(ok)
+	return w.pass()
+}
+
+// prepEnd commits the end of the preparation in flight without running a pass: the writer stalls after the commit
+// and its next pass comes later (R3-2).
+func (w *world) prepEnd(ok bool) {
 	w.t.Helper()
 	if w.s.Preparing == nil {
 		w.t.Fatalf("t=%d: no preparation in flight", w.now)
@@ -308,13 +383,12 @@ func (w *world) prepDone(ok bool) policy.Decisions {
 		f := policy.ExitFold(cloneQueued(*q), w.now)
 		w.checkFoldRule("grant commit", id, *q, f)
 		moved := w.leave(id, "granted", f, nil)
-		w.charge(policy.Charged{ID: id, Seq: moved.Seq, Need: moved.Need, GrantedMs: w.now})
+		w.charge(w.chargedFrom(moved))
 	case ok:
 		// The recheck failed: no grant, the lease stays queued (§7.1 step 4).
 	default:
 		q.RetryAtMs = w.now + retryAfterMs
 	}
-	return w.pass()
 }
 
 func (w *world) recheckFits(q policy.Queued) bool {
@@ -381,6 +455,7 @@ func (w *world) restart(reset bool) policy.Decisions {
 	}
 	for _, r := range rs {
 		q := w.queued(r.LeaseID)
+		w.checkFoldShape("recover", r.LeaseID, r.Fold)
 		switch {
 		case reset:
 			if !r.Cancel || r.Fold.Ms != 0 {
@@ -475,6 +550,9 @@ func cloneQueued(q policy.Queued) policy.Queued {
 		out.Folded = maps.Clone(q.Folded)
 	}
 	out.Published = cloneReasons(q.Published)
+	if mh, ok := queuedMaxHold(q); ok && mh != nil {
+		setQueuedMaxHold(&out, ptr(*mh))
+	}
 	return out
 }
 
