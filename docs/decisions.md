@@ -8,6 +8,14 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-089 One check level; test-time budget is a warning; split only past 3 minutes
+- Date: 2026-11-27 · Decided by: Dima
+- Decision: `make check` runs everything (no fast/slow tiers for now). `scripts/check.sh` prints a WARNING (does not fail) when one package's tests exceed 60 s or the whole `make check` exceeds 3 min. `docs/status.md` records the `make check` wall time at every merge to main. When the total passes 3 min, revisit: long fuzzing, `realproc`/systemd/kill-matrix, `-race` and `-count=1` move to the pre-merge gate only, the regular run keeps fixed seeds; the merge gate always runs everything.
+- Why: two tiers now would risk coverage drifting between them while the suite is fast (hostres 38 s, faro 5 s on 2026-11-27). Rejected: a failing time budget (a slow test is a signal, not a defect) and splitting into several Go modules (packages already give parallelism and per-package test caching; modules add versioning and pin churn).
+- Source: chat with Dima, 2026-11-27
+- Status: pending implementation (the warning lands in the next step of this repo; the 3-minute split is a trigger, not scheduled)
+
+
 ### D-088 One 10 s preparation deadline with a 2 s inspection reserve
 - Date: 2026-11-27 · Decided by: orchestrator
 - Decision: start plus job wait are cancelled at 8 s and inspection runs in the remaining 2 s; if it cannot finish, the slice is unverified, a detached `StopUnit` cleans up, and capacity stays charged until it succeeds.
