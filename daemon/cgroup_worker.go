@@ -15,27 +15,21 @@ import (
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
-	"github.com/Shiftuia/hostres/policy"
 	"github.com/Shiftuia/hostres/store"
 )
 
 type sliceObservation struct {
-	pop      slicePopulation
-	cgID     cgroupIdentity
-	usage    sliceUsage
-	hasUsage bool
+	pop   slicePopulation
+	cgID  cgroupIdentity
+	usage sliceUsage
 }
 
 type hostReadRequest struct {
 	readMem          bool
 	gpuScan          bool
 	expLeaseSlices   map[string]string
-	drainRetrySlices map[string]string
-	skipUsageIDs     map[string]bool
-	releaseLeaseID   string
 	releaseSliceName string
 	closeSlices      map[string]string
-	revokeLeaseID    string
 	revokeSliceName  string
 }
 
@@ -45,7 +39,6 @@ type dueHostReads struct {
 	gpuSamples []gpuHolderSample
 	gpuScanErr error
 	expLeases  map[string]sliceObservation
-	drainRetry map[string]sliceObservation
 }
 
 type sliceRemovedPayload struct {
@@ -79,9 +72,6 @@ type periodicReinspectResult struct {
 
 type prepTask struct {
 	leaseID       string
-	seq           int64
-	class         enum.Class
-	need          policy.Need
 	sliceName     string
 	cpuTokens     int
 	memMiB        int64
@@ -90,23 +80,27 @@ type prepTask struct {
 }
 
 type prepFinishData struct {
-	leaseID          string
-	seq              int64
-	need             policy.Need
-	sliceName        string
-	startedBootMs    int64
-	sliceOK          bool
-	needCleanupHold  bool
-	failOp           contractv1.EnforcementPayloadOperation
-	failErr          string
-	initialMemEv     sliceMemEvents
-	hasInitialMemEv  bool
-	wantProps        expectedSliceProps
-	verifiedGen      uint64
-	verifiedRGen     uint64
-	cgID             cgroupIdentity
-	orphanPopulated  string
-	orphanUnreadable bool
+	leaseID         string
+	sliceName       string
+	startedBootMs   int64
+	sliceOK         bool
+	needCleanupHold bool
+	failOp          contractv1.EnforcementPayloadOperation
+	failErr         string
+	initialMemEv    sliceMemEvents
+	hasInitialMemEv bool
+	wantProps       expectedSliceProps
+	verifiedGen     uint64
+	verifiedRGen    uint64
+	cgID            cgroupIdentity
+	orphanPopulated string
+}
+
+// An explicit absent observation releases a charge. A skipped slice or an
+// incomplete unit listing gives the writer no evidence to release it.
+type orphanObservation struct {
+	name string
+	pop  slicePopulation
 }
 
 type phaseBResult struct {
@@ -117,8 +111,7 @@ type phaseBResult struct {
 	missingDrainIDs []string
 	emptyDrainUsage map[string]sliceUsage
 	memSamples      map[string]memoryEventsPayload
-	orphanPopulated []string
-	orphanNeeds     map[string]orphanCharge
+	orphans         []orphanObservation
 	modePrereqsOK   bool
 	rescanGen       uint64
 	slicesKept      int
@@ -135,7 +128,7 @@ type liveReconcileResult struct {
 	missingDrainIDs []string
 	emptyDrainUsage map[string]sliceUsage
 	memSamples      map[string]memoryEventsPayload
-	orphanPopulated []string
+	orphans         []orphanObservation
 	modePrereqsOK   bool
 	rescanGen       uint64
 	fullRescan      bool
@@ -148,7 +141,6 @@ const (
 	prepOutcomeGranted prepCommitOutcome = iota
 	prepOutcomeFailed
 	prepOutcomeAborted
-	prepOutcomeCommitFailed
 )
 
 type prepCommitReply struct {
@@ -237,16 +229,15 @@ func (d *Daemon) enqueueStopSlice(req cleanupReq) {
 	}
 }
 
-func (d *Daemon) observeSliceForRelease(sliceName string, skipUsage bool) sliceObservation {
+func (d *Daemon) observeSliceForRelease(sliceName string) sliceObservation {
 	pop, _ := readSlicePopulation(d.opts.CgroupFS, sliceName)
 	cgID, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 	obs := sliceObservation{
 		pop:  pop,
 		cgID: cgID,
 	}
-	if pop == popEmpty && !skipUsage {
+	if pop == popEmpty {
 		obs.usage = readSliceUsage(d.opts.CgroupFS, sliceName)
-		obs.hasUsage = true
 	}
 	return obs
 }
@@ -270,19 +261,11 @@ func (d *Daemon) executeHostReadRequest(req hostReadRequest, dst *writerReq) {
 			dst.dueReads.expLeases = make(map[string]sliceObservation, len(req.expLeaseSlices))
 		}
 		for lid, sn := range req.expLeaseSlices {
-			dst.dueReads.expLeases[lid] = d.observeSliceForRelease(sn, req.skipUsageIDs[lid])
-		}
-	}
-	if len(req.drainRetrySlices) > 0 {
-		if dst.dueReads.drainRetry == nil {
-			dst.dueReads.drainRetry = make(map[string]sliceObservation, len(req.drainRetrySlices))
-		}
-		for lid, sn := range req.drainRetrySlices {
-			dst.dueReads.drainRetry[lid] = d.observeSliceForRelease(sn, req.skipUsageIDs[lid])
+			dst.dueReads.expLeases[lid] = d.observeSliceForRelease(sn)
 		}
 	}
 	if req.releaseSliceName != "" {
-		dst.releaseObs = d.observeSliceForRelease(req.releaseSliceName, req.skipUsageIDs[req.releaseLeaseID])
+		dst.releaseObs = d.observeSliceForRelease(req.releaseSliceName)
 		dst.hasReleaseObs = true
 	}
 	if len(req.closeSlices) > 0 {
@@ -290,14 +273,12 @@ func (d *Daemon) executeHostReadRequest(req hostReadRequest, dst *writerReq) {
 			dst.closeObs = make(map[string]sliceObservation, len(req.closeSlices))
 		}
 		for lid, sn := range req.closeSlices {
-			dst.closeObs[lid] = d.observeSliceForRelease(sn, req.skipUsageIDs[lid])
+			dst.closeObs[lid] = d.observeSliceForRelease(sn)
 		}
 		dst.hasCloseObs = true
 	}
 	if req.revokeSliceName != "" {
-		if !req.skipUsageIDs[req.revokeLeaseID] {
-			dst.revokeUsage = readSliceUsage(d.opts.CgroupFS, req.revokeSliceName)
-		}
+		dst.revokeUsage = readSliceUsage(d.opts.CgroupFS, req.revokeSliceName)
 		dst.hasRevokeUsage = true
 	}
 }
@@ -455,7 +436,6 @@ func (d *Daemon) eventWorkerLoop() {
 		case "cgroup.events":
 			snap := d.snap.Load()
 			isDraining := false
-			skipUsage := false
 			if snap != nil {
 				for _, l := range snap.activeLeases {
 					if l.ID == leaseID && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
@@ -463,12 +443,11 @@ func (d *Daemon) eventWorkerLoop() {
 						break
 					}
 				}
-				skipUsage = snap.hasCachedReceipt[leaseID]
 			}
 			if !isDraining {
 				return
 			}
-			obs := d.observeSliceForRelease(sliceName, skipUsage)
+			obs := d.observeSliceForRelease(sliceName)
 			mem, _ := readMemInfo(d.opts.ProcFS)
 			_ = d.sendWriter(d.lifeCtx, writerReq{
 				kind: cmdCgroupEventsResult,
@@ -721,6 +700,7 @@ type stopSliceOutcome int
 
 const (
 	stopOutcomeFailed stopSliceOutcome = iota
+	stopOutcomeBusy
 	stopOutcomeStopped
 	stopOutcomeAlreadyAbsent
 	stopOutcomePopulated
@@ -736,8 +716,11 @@ func (d *Daemon) stopSliceIfEmpty(ctx context.Context, req cleanupReq) bool {
 }
 
 func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (stopSliceOutcome, string) {
+	if err := ctx.Err(); err != nil {
+		return stopOutcomeFailed, err.Error()
+	}
 	if !d.tryBeginSliceStop(req.sliceName, req.gen, req.checkGen) {
-		return stopOutcomeFailed, "slice stop blocked by active slice operation"
+		return stopOutcomeBusy, "slice stop blocked by active slice operation"
 	}
 	defer d.endSliceStop(req.sliceName)
 
@@ -814,6 +797,9 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 	}
 
 	ch := make(chan string, 1)
+	if err := stopCtx.Err(); err != nil {
+		return stopOutcomeFailed, err.Error()
+	}
 	if _, err := d.opts.Systemd.StopUnit(stopCtx, req.sliceName, "fail", ch); err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
@@ -908,7 +894,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 			},
 		})
 		return
-	case stopOutcomeFailed:
+	case stopOutcomeFailed, stopOutcomeBusy:
 	}
 	// Cleanup StopUnit failed (e.g. transient D-Bus error): keep capacity charged and retry after 5 s boot clock.
 	// Raise an enforcement_error {stop_unit} alert once repeated failures occur (R7-2, pinned rule 19).
@@ -928,6 +914,9 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 		if resp.apiErr == nil {
 			req.alertSent = true
 		}
+	}
+	if d.lifeCtx.Err() != nil {
+		return
 	}
 	retryTarget := attemptStart + time.Duration(prepRetryDelayMs)*time.Millisecond
 	d.wg.Add(1)
@@ -1004,6 +993,27 @@ func (d *Daemon) confirmSliceAbsent(ctx context.Context, sliceName string) (abse
 	return false, nil
 }
 
+// Inspect cleanup candidates under the same per-slice exclusion as ordinary
+// stops. Population is sampled again if cleanup fails.
+func (d *Daemon) inspectOrphan(name string) (*orphanObservation, bool) {
+	outcome, _ := d.stopSliceIfEmptyOutcome(d.lifeCtx, cleanupReq{sliceName: name})
+	pop := popUnknown
+	switch outcome {
+	case stopOutcomeBusy:
+		return nil, false
+	case stopOutcomeStopped, stopOutcomeAlreadyAbsent:
+		pop = popAbsent
+	case stopOutcomePopulated:
+		pop = popPopulated
+	case stopOutcomeFailed:
+		if observed, _ := readSlicePopulation(d.opts.CgroupFS, name); observed == popEmpty {
+			pop = popEmpty
+		}
+	case stopOutcomeUnreadable:
+	}
+	return &orphanObservation{name, pop}, outcome == stopOutcomeStopped
+}
+
 func (d *Daemon) runPhaseBOnce() bool {
 	if d.lifeCtx.Err() != nil {
 		return false
@@ -1065,9 +1075,9 @@ func (d *Daemon) runPhaseBOnce() bool {
 		verifiedCgroup:  make(map[string]cgroupIdentity),
 		emptyDrainUsage: make(map[string]sliceUsage),
 		memSamples:      make(map[string]memoryEventsPayload),
-		orphanNeeds:     make(map[string]orphanCharge),
-		modePrereqsOK:   prereqsOK,
-		rescanGen:       rgenBefore,
+
+		modePrereqsOK: prereqsOK,
+		rescanGen:     rgenBefore,
 	}
 	chargedSlices := make(map[string]bool, len(chargedLeases))
 
@@ -1230,17 +1240,13 @@ func (d *Daemon) runPhaseBOnce() bool {
 	}
 	slices.Sort(unleasedNames)
 	for _, name := range unleasedNames {
-		pop, _ := readSlicePopulation(d.opts.CgroupFS, name)
-		switch pop {
-		case popAbsent:
-			continue
-		case popPopulated, popUnknown:
+		obs, stopped := d.inspectOrphan(name)
+		if stopped {
+			res.slicesStopped++
+		}
+		if obs != nil && obs.pop != popAbsent {
+			res.orphans = append(res.orphans, *obs)
 			res.slicesOrphaned++
-			res.orphanPopulated = append(res.orphanPopulated, name)
-		case popEmpty:
-			if d.stopSliceIfEmpty(d.lifeCtx, cleanupReq{sliceName: name}) {
-				res.slicesStopped++
-			}
 		}
 	}
 
@@ -1378,11 +1384,7 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 		}
 
 		if contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining && pop == popEmpty {
-			if snap.hasCachedReceipt[l.ID] {
-				res.emptyDrainUsage[l.ID] = sliceUsage{} // writer replays cached receipt
-			} else {
-				res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
-			}
+			res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
 		}
 	}
 
@@ -1545,11 +1547,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 						}
 					}
 					if pop == popEmpty {
-						if snap.hasCachedReceipt[l.ID] {
-							res.emptyDrainUsage[l.ID] = sliceUsage{}
-						} else {
-							res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
-						}
+						res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
 					}
 				} else {
 					invalidateLease(l)
@@ -1618,6 +1616,11 @@ func (d *Daemon) runLiveReconcileOnce() {
 		}
 	}
 
+	// A previously observed orphan can be missing from ListUnits while its
+	// cgroup is still present. Confirm it through the same cleanup path.
+	for _, orphan := range snap.unleasedSlices {
+		listedLeaseSlices[string(orphan.Unit)] = true
+	}
 	var unleasedNames []string
 	for name := range listedLeaseSlices {
 		if !chargedSlices[name] {
@@ -1632,14 +1635,9 @@ func (d *Daemon) runLiveReconcileOnce() {
 	}
 	slices.Sort(unleasedNames)
 	for _, name := range unleasedNames {
-		pop, _ := readSlicePopulation(d.opts.CgroupFS, name)
-		switch pop {
-		case popAbsent:
-			continue
-		case popPopulated, popUnknown:
-			res.orphanPopulated = append(res.orphanPopulated, name)
-		case popEmpty:
-			d.stopSliceIfEmpty(d.lifeCtx, cleanupReq{sliceName: name})
+		obs, _ := d.inspectOrphan(name)
+		if obs != nil {
+			res.orphans = append(res.orphans, *obs)
 		}
 	}
 
@@ -1720,7 +1718,6 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	var hasInitMemEv bool
 	var cgID cgroupIdentity
 	var orphanPopulated string
-	var orphanUnreadable bool
 
 	if !acquired {
 		failOp = contractv1.EnforcementPayloadOperationStartUnit
@@ -1797,7 +1794,6 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 					inspErr = "slice cgroup.events unreadable"
 				}
 				orphanPopulated = task.sliceName
-				orphanUnreadable = true
 			case pop == popAbsent:
 				sliceOK = false
 				inspOp = contractv1.EnforcementPayloadOperationStartUnit
@@ -1832,7 +1828,6 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 				orphanPopulated = task.sliceName
 			case popErr != nil || pop == popUnknown:
 				orphanPopulated = task.sliceName
-				orphanUnreadable = true
 				failOp = contractv1.EnforcementPayloadOperationReadCgroup
 				if popErr != nil {
 					failErr = "read cgroup.events: " + popErr.Error()
@@ -1842,7 +1837,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			}
 		}
 
-		if !sliceOK && failOp == "" {
+		if !sliceOK && (failOp == "" || inspOp == contractv1.EnforcementPayloadOperationReadCgroup) {
 			failOp = inspOp
 			failErr = inspErr
 		}
@@ -1867,23 +1862,20 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		kind: cmdFinishPrep,
 		mem:  mem,
 		prepFinish: prepFinishData{
-			leaseID:          task.leaseID,
-			seq:              task.seq,
-			need:             task.need,
-			sliceName:        task.sliceName,
-			startedBootMs:    task.startedBootMs,
-			sliceOK:          sliceOK,
-			needCleanupHold:  needCleanupHold,
-			failOp:           failOp,
-			failErr:          failErr,
-			initialMemEv:     initMemEv,
-			hasInitialMemEv:  hasInitMemEv,
-			wantProps:        want,
-			verifiedGen:      genBefore,
-			verifiedRGen:     rgenBefore,
-			cgID:             cgID,
-			orphanPopulated:  orphanPopulated,
-			orphanUnreadable: orphanUnreadable,
+			leaseID:         task.leaseID,
+			sliceName:       task.sliceName,
+			startedBootMs:   task.startedBootMs,
+			sliceOK:         sliceOK,
+			needCleanupHold: needCleanupHold,
+			failOp:          failOp,
+			failErr:         failErr,
+			initialMemEv:    initMemEv,
+			hasInitialMemEv: hasInitMemEv,
+			wantProps:       want,
+			verifiedGen:     genBefore,
+			verifiedRGen:    rgenBefore,
+			cgID:            cgID,
+			orphanPopulated: orphanPopulated,
 		},
 	})
 
@@ -1921,7 +1913,6 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	}
 
 	if wRes.apiErr != nil {
-		enqueueCleanup(needCleanupHold)
 		deliver(wRes)
 		return
 	}
@@ -1933,8 +1924,6 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	}
 	switch reply.outcome {
 	case prepOutcomeFailed:
-		enqueueCleanup(reply.needCleanupHold)
-	case prepOutcomeCommitFailed:
 		enqueueCleanup(reply.needCleanupHold)
 	case prepOutcomeAborted:
 		enqueueCleanup(false)

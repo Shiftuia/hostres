@@ -74,25 +74,25 @@ type r6Unit struct {
 
 func newR6FakeHost() *r6FakeHost {
 	h := &r6FakeHost{
-		units:        make(map[string]*r6Unit),
-		cgFiles:      make(map[string][]byte),
-		cgReadErr:    make(map[string]error),
-		procFiles:    make(map[string][]byte),
-		procSymlinks: make(map[string]string),
+		units:         make(map[string]*r6Unit),
+		cgFiles:       make(map[string][]byte),
+		cgReadErr:     make(map[string]error),
+		procFiles:     make(map[string][]byte),
+		procSymlinks:  make(map[string]string),
 		listUnitsOmit: make(map[string]bool),
-		startErr:     make(map[string]error),
-		getPropsErr:  make(map[string]error),
-		setPropsErr:  make(map[string]error),
-		stopErr:      make(map[string]error),
-		stopJobRes:   make(map[string]string),
-		watches:      make(map[string]bool),
-		watchAddErr:  make(map[string]error),
-		events:       make(chan CgroupEvent, 64),
-		rescanCh:     make(chan struct{}, 1),
-		pidfdOK:      true,
-		managerPID:   100,
-		managerTicks: 12345,
-		delegationOK: true,
+		startErr:      make(map[string]error),
+		getPropsErr:   make(map[string]error),
+		setPropsErr:   make(map[string]error),
+		stopErr:       make(map[string]error),
+		stopJobRes:    make(map[string]string),
+		watches:       make(map[string]bool),
+		watchAddErr:   make(map[string]error),
+		events:        make(chan CgroupEvent, 64),
+		rescanCh:      make(chan struct{}, 1),
+		pidfdOK:       true,
+		managerPID:    100,
+		managerTicks:  12345,
+		delegationOK:  true,
 		nextUnitCreateRule: make(map[string]struct {
 			wrongProps bool
 			populated  bool
@@ -729,7 +729,7 @@ func TestR6_3_VerificationInvalidatedOnRemovalAndQueuedReplacement(t *testing.T)
 		}
 	})
 
-	t.Run("removal with failed DB commit still blocks Confirm via in-memory invalidation", func(t *testing.T) {
+	t.Run("failed removal commit stops Confirm admission", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
 		_, sec := h.openFaro(600)
@@ -751,7 +751,7 @@ func TestR6_3_VerificationInvalidatedOnRemovalAndQueuedReplacement(t *testing.T)
 		h.st.FailNextCommit(errors.New("disk full"))
 		h.host.events <- CgroupEvent{Path: sliceRelPath(slice) + "/cgroup.events", Removed: true}
 
-		// Confirm MUST answer 503 daemon_recovering even though DB verified_epoch write failed!
+		h.awaitFatal("disk full")
 		code, errBody := h.confirmLeaseJSON(lid)
 		if code != http.StatusServiceUnavailable {
 			t.Fatalf("confirm after failed invalidation commit = %d %v, want 503 daemon_recovering", code, errBody)
@@ -1312,9 +1312,9 @@ func TestR6_14_SlowHostReadsDoNotBlockWriter(t *testing.T) {
 	}
 }
 
-// R6-15: Failed drain commit replays the original single-read receipt unchanged; recreated slice marks counters lost.
-func TestR6_15_ReceiptReplayedUnchangedAndCountersLostReset(t *testing.T) {
-	t.Run("cached receipt replayed unchanged on retry", func(t *testing.T) {
+// After a crash the new daemon reads the surviving slice counters during reclaim.
+func TestR6_15_ReceiptFromSurvivingCounters(t *testing.T) {
+	t.Run("failed drain commit recovers usage at startup", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
 		_, sec := h.openFaro(600)
@@ -1327,19 +1327,22 @@ func TestR6_15_ReceiptReplayedUnchangedAndCountersLostReset(t *testing.T) {
 		h.host.setPopulated(slice, true, false)
 		h.releaseLeaseJSON(sec, lid, "success")
 
-		// Set usage U1, fail next commit, empty slice -> event worker reads U1, commit fails and caches U1.
+		// Set usage U1, fail next commit, empty slice -> the drain commit fails.
 		h.host.setUsageValues(slice, 55555, 8192)
 		h.st.FailNextCommit(errors.New("transient"))
 		h.host.setPopulated(slice, false, true)
 		_ = h.d.syncHostEvents(context.Background())
 
-		// Overwrite cgroup files with completely different usage U2 before retry!
+		h.awaitFatal("transient")
+		h.stop()
+
+		// The replacement daemon sees the final counters.
 		h.host.setUsageValues(slice, 99999, 16384)
-		h.clk.Advance(5 * time.Second)
+		h.mustStartCgroup()
 		final := h.awaitLeaseState(sec, lid, "released")
 		usage := final["usage"].(map[string]any)
-		if usage["measured"] != true || int64(usage["cpu_usec"].(float64)) != 55555 {
-			t.Fatalf("replayed usage = %v, want cpu_usec=55555 (original U1, not U2)", usage)
+		if usage["measured"] != true || int64(usage["cpu_usec"].(float64)) != 99999 {
+			t.Fatalf("recovered usage = %v, want cpu_usec=99999", usage)
 		}
 	})
 
@@ -1409,8 +1412,8 @@ func TestR6_16_ConfirmRequiresPeerPidfdPin(t *testing.T) {
 	}
 }
 
-// R6-17: Memory throttle baseline does not advance when commit fails; retry emits lease_mem_throttled.
-func TestR6_17_ThrottleBaselineNotAdvancedOnCommitFailure(t *testing.T) {
+// An alert commit failure stops the daemon with the original error.
+func TestR6_17_ThrottleAlertCommitIsFatal(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
 	_, sec := h.openFaro(600)
@@ -1430,23 +1433,8 @@ func TestR6_17_ThrottleBaselineNotAdvancedOnCommitFailure(t *testing.T) {
 	h.host.events <- CgroupEvent{Path: memEvPath}
 	_ = h.d.syncHostEvents(context.Background())
 
-	// Without incrementing memory.events again, advance 5 s -> due-work retry commits lease_mem_throttled!
-	h.clk.Advance(5 * time.Second)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		var n int
-		_ = h.st.Read(context.Background(), func(tx store.Tx) error {
-			return tx.QueryRowContext(context.Background(),
-				"SELECT count(*) FROM events WHERE lease_id = ? AND kind = 'lease_mem_throttled'", lid).Scan(&n)
-		})
-		if n == 1 {
-			return
-		}
-		// Drive due work on read path too.
-		_, _ = h.getLeaseJSON(sec, lid)
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("lease_mem_throttled was lost after commit failure")
+	h.awaitFatal("transient")
+
 }
 
 // R6-20: Failed preparation (SetUnitProperties fails on wrong-property unit) runs cleanup and stops the leftover slice.
@@ -1591,7 +1579,7 @@ func TestR6_23_ReclaimEnforcesCommittedLimits(t *testing.T) {
 
 // Step 4d (amendment 4a4): No-op live reconcile commits nothing and never resets db_writable
 // after a failed grant commit (step-3 pinned rule 2, S-4).
-func TestStep4d_NoOpReconcilePreservesFailingHealthAfterFailedCommit(t *testing.T) {
+func TestFailedGrantCommitIsFatal(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
 	_, sec := h.openFaro(600)
@@ -1634,32 +1622,6 @@ func TestStep4d_NoOpReconcilePreservesFailingHealthAfterFailedCommit(t *testing.
 		t.Fatalf("submit status = %d, want 500", code)
 	}
 
-	// Run a live reconcile pass explicitly (no state changed). Health MUST remain failing (db_writable=failed).
-	h.d.runLiveReconcileOnce()
-	code, raw := h.doRaw(true, http.MethodGet, "/v1/health", "", nil, contractVal)
-	if code != http.StatusOK {
-		t.Fatalf("health HTTP status = %d %s, want 200", code, string(raw))
-	}
-	var hl struct {
-		Status string `json:"status"`
-		Checks []struct {
-			Check  string `json:"check"`
-			Result string `json:"result"`
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(raw, &hl); err != nil {
-		t.Fatal(err)
-	}
-	if hl.Status != "failing" {
-		t.Fatalf("health.status = %q, want failing", hl.Status)
-	}
-	dbRes := ""
-	for _, c := range hl.Checks {
-		if c.Check == "db_writable" {
-			dbRes = c.Result
-		}
-	}
-	if dbRes != "failed" {
-		t.Fatalf("db_writable check = %q, want failed", dbRes)
-	}
+	h.awaitFatal("injected grant commit failure")
+
 }

@@ -43,3 +43,14 @@ All 24 findings from `docs/reviews/0010-f2-step4-code-review.md` fixed under the
 | **R7-9** | minor | Added `pruneLeaseWriterState` on all terminal transitions and `pruneTerminalInMem` / `endSliceStop` cleanup after terminal commits to prune `sliceTrack`, `unverifiedInMem`, `invalidationPending`, `sliceRemovalGen`, `leaseMemBaseline`, `leaseCgroupID`, and related maps, and guarded reinspect/reconcile map writes to active charged leases only. | `daemon.TestR7_9_InMemoryMapsPrunedAtTerminalCommits` (`daemon/r7_regressions_test.go`) |
 | **R7-10** | minor | Added `probePeerPidfdSupport` (`AF_UNIX` socketpair `SO_PEERPIDFD` check) called in `Daemon.Start` for `ModeCgroup` before flock/DB mutation so unsupported kernels (< Linux 6.5) fail loudly at startup instead of silently denying confirms with 77. | `daemon.TestR7_10_StartupFailsWithoutPeerPidfd` (`daemon/r7_regressions_test.go`) |
 | **R7-11** | minor | Declined per `plan/f2-04e-fix.md`: `docs/decisions.md` entries are recorded when the branch merges. | — |
+
+## Step 4f · review 0012
+
+| Finding | Severity | Change | Regression coverage |
+| --- | --- | --- | --- |
+| 0012-1 | Blocker | Phase B looks up the lease named by each surviving orphan, including terminal try-once leases, and charges its declared CPU, memory and GPU before scheduling. Live reconcile releases the charge on confirmed absence or a successful stop. | `TestOrphanKeepsCapacityCharge` |
+| 0012-2 | Major | A failed cleanup commit stops the daemon. The replacement inspects surviving slices again. On the successful commit path an unreadable population takes precedence over an earlier job error in the alert. | `TestCrashOnlyFailedCommit` (cleanup in flight, populated and unreadable orphans), `TestUnstoppableCleanup` |
+| 0012-3 | Major | Failure to commit the repeated-stop alert ends the writer and cancels the cleanup worker. Phase B cleans up the leftover unit on restart. | `TestCrashOnlyFailedCommit/repeated_StopUnit_failures_with_an_alert_pending` |
+| 0012-4 | Major | A failed try-once completion commit exits through the fatal path. The writer never installs a retry mark for the failed commit. | `TestCrashOnlyFailedCommit/try-once_with_a_hold` |
+| 0012-5 | Major | A failed wait-publication commit cancels the writer and in-flight preparations. The replacement checks current delegation before resuming admission. | `TestCrashOnlyFailedCommit/preparation_in_flight`, `TestR7_4_DelegationLossPublishesEnforcementUnavailable` |
+| 0012-6 | Major | Periodic reinspection records sampled memory growth before ending a drain in the same transaction. The alert, metric and terminal event become visible together. | `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` |

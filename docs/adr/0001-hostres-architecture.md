@@ -82,7 +82,7 @@ In slots mode a slice is always "empty", so `draining` is never entered. Revoke 
 2. Outside the writer: `StartTransientUnit` for the lease slice, then wait for `JobRemoved`. `UnitExists` adopts a slice left by an earlier attempt.
 3. Whatever the outcome, **inspect the exact slice** (`ActiveState`, `CPUWeight`, `MemoryHigh`, `MemoryMax`) and correct it with `SetUnitProperties`. The inspection, not the reply, decides.
 4. Writer: **recheck** session `active`, lease `queued`, class not paused, fit. All true and the slice right → commit `granted` + `lease_granted` + `verified_epoch` (§7.2). Otherwise no grant; an empty slice is stopped. If the slice could not be made, the request waits `enforcement_unavailable`, one `enforcement_error` is emitted, and the next attempt is after 5 s.
-5. A failed commit leaves the lease `queued`; the empty slice is stopped, health is `failing`, and a later preparation adopts the slice if the stop failed.
+5. A failed writer commit stops the daemon (D-093). On restart, phase B reconciles the surviving slice with the committed lease before scheduling.
 
 After a failed preparation or commit, when inotify sees a charged lease's slice removed, and every 10 min, the §8 slice rule runs live (never on the slice being prepared), inspection and `verified_epoch` included. Slots mode has no IO: grants commit in the pass.
 

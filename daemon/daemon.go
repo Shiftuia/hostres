@@ -81,7 +81,7 @@ type Daemon struct {
 	timerHostWorkCh     chan hostReadRequest
 	gpuScanWorkCh       chan struct{}
 
-	// Crash-only manager failure signaling (R6-8).
+	// Crash-only failure signaling (D-093, R6-8).
 	fatalCh   chan error
 	fatalOnce sync.Once
 
@@ -113,7 +113,7 @@ type Daemon struct {
 	dbWritable         bool
 	panicReason        string
 	startupErr         string
-	fatalErr           string
+	fatalErr           error
 	dbusReachable      bool
 	classSlicesPresent bool
 
@@ -204,38 +204,34 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.Start(ctx); err != nil {
 		return err
 	}
-	var fatalErr error
 	select {
 	case <-ctx.Done():
-	case err := <-d.Fatal():
-		fatalErr = err
+	case <-d.lifeCtx.Done():
 	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	stopErr := d.Stop(stopCtx)
-	if fatalErr != nil {
-		return fatalErr
+	d.healthMu.RLock()
+	defer d.healthMu.RUnlock()
+	if d.fatalErr != nil {
+		return d.fatalErr
 	}
 	return stopErr
 }
 
 func (d *Daemon) triggerFatal(err error) {
 	if err == nil {
-		err = errors.New("daemon: fatal manager failure")
+		err = errors.New("daemon: fatal failure")
 	}
 	d.fatalOnce.Do(func() {
 		d.healthMu.Lock()
-		d.fatalErr = err.Error()
-		d.dbusReachable = false
+		d.fatalErr = err
 		d.healthMu.Unlock()
-		select {
-		case d.fatalCh <- err:
-		default:
-		}
 		d.stopOnce.Do(func() {
 			d.lifeCancel()
 			close(d.stopCh)
 		})
+		d.fatalCh <- err
 	})
 }
 
@@ -556,12 +552,21 @@ func (d *Daemon) isStopping() bool {
 }
 
 func (d *Daemon) storeWrite(ctx context.Context, fn func(store.Tx) error) error {
-	return d.opts.Store.Write(ctx, func(tx store.Tx) error {
+	// Store.Write commits only after its callback returns nil. Validation and
+	// statement errors leave through the callback before reaching that boundary.
+	var committing bool
+	err := d.opts.Store.Write(ctx, func(tx store.Tx) error {
 		if d.txWrap != nil {
 			tx = d.txWrap(tx)
 		}
-		return fn(tx)
+		err := fn(tx)
+		committing = err == nil
+		return err
 	})
+	if committing && err != nil {
+		d.triggerFatal(fmt.Errorf("daemon: writer commit: %w", err))
+	}
+	return err
 }
 
 func (d *Daemon) newEventIDSource() (*uuidv7Source, error) {
@@ -754,7 +759,7 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 				for _, l := range leasesBySess[s.ID] {
 					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
 						sn := leaseSliceName(contractv1.Class(l.Class), l.ID)
-						obs := d.observeSliceForRelease(sn, false)
+						obs := d.observeSliceForRelease(sn)
 						res.leaseState[l.ID] = obs
 					}
 				}

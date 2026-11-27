@@ -555,62 +555,26 @@ func (f *failMemInfoFS) Open(name string) (fs.File, error) {
 	return f.inner.Open(name)
 }
 
-// R4-5: a failed timer commit retries with backoff on the injected clock without disarming,
-// and a failed timer-side meminfo read preserves the last valid host sample.
-func TestR4_5_FailedTimerCommitRetriesWithBackoffAndPreservesMemInfo(t *testing.T) {
-	t.Run("transient commit failure retries autonomously via SSE", func(t *testing.T) {
+func (h *regHarness) awaitFatal(message string) {
+	h.t.Helper()
+	select {
+	case err := <-h.d.Fatal():
+		if err == nil || !strings.Contains(err.Error(), message) {
+			h.t.Fatalf("fatal error = %v, want %q", err, message)
+		}
+	case <-time.After(3 * time.Second):
+		h.t.Fatal("timed out waiting for fatal writer error")
+	}
+}
+
+func TestTimerFailures(t *testing.T) {
+	t.Run("failed expiry commit stops the writer", func(t *testing.T) {
 		h := newRegHarness(t)
 		h.start()
-
-		_, sec := h.openSession("faro", 30)
-		st, raw := h.submitLease(sec, map[string]any{
-			"request_id": "exp-1", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
-		})
-		if st != http.StatusCreated {
-			t.Fatalf("submit: %d %s", st, raw)
-		}
-		lv, _ := contractv1.Decode("lease.schema.json", raw)
-		lid := string(lv.(*contractv1.LeaseView).LeaseID)
-
-		// Open SSE stream so we observe autonomous expiry without issuing any write command.
-		sseCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, "http://hostres/v1/events?since=0", nil)
-		req.Header.Set(contractHdr, contractVal)
-		resp, err := h.cli.Do(req)
-		if err != nil {
-			t.Fatalf("open SSE: %v", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-
-		gotExpired := make(chan struct{})
-		go func() {
-			sc := bufio.NewScanner(resp.Body)
-			for sc.Scan() {
-				line := sc.Text()
-				if strings.HasPrefix(line, "data: ") && strings.Contains(line, `"kind":"lease_expired"`) && strings.Contains(line, lid) {
-					close(gotExpired)
-					return
-				}
-			}
-		}()
-
-		// Fail the timer's expiry commit once, then advance past TTL.
-		h.st.FailNextCommit(errors.New("transient sqlite error"))
+		h.openSession("faro", 30)
+		h.st.FailNextCommit(errors.New("expiry commit fault"))
 		h.clk.Advance(31 * time.Second)
-
-		// Wait deterministically for the writer loop to hit the failure and arm the 1 s retry timer.
-		h.clk.WaitTimerDeadline(h.clk.Boot() + time.Second)
-		if hl := h.d.buildHealth(); hl.Status != contractv1.HealthStatusFailing {
-			t.Fatalf("health after failed timer commit = %q, want failing", hl.Status)
-		}
-
-		// Advance by the 1 s retry backoff on the injected clock with NO API call: timer must retry and commit!
-		h.clk.Advance(1 * time.Second)
-		<-gotExpired
-		if hl := h.d.buildHealth(); hl.Status != contractv1.HealthStatusOk {
-			t.Fatalf("health after successful timer retry = %q, want ok", hl.Status)
-		}
+		h.awaitFatal("expiry commit fault")
 	})
 
 	t.Run("failed timer meminfo read preserves last valid sample", func(t *testing.T) {
@@ -697,6 +661,9 @@ func TestR4_6_ReadViewsUseSingleConsistentSnapshot(t *testing.T) {
 	if stFail != http.StatusInternalServerError {
 		t.Fatalf("expected unused FailNextCommit to hit the next write, got HTTP %d", stFail)
 	}
+
+	h.awaitFatal("reads must not write")
+	h.restart(0)
 
 	// Concurrent status readers while the GPU lease expires: never observe holder==nil && lock_delay_until==nil.
 	stopReaders := make(chan struct{})
@@ -1546,12 +1513,6 @@ func TestR5_2_SnapshotCostIndependentOfEventCount(t *testing.T) {
 	if code, _ := h.doRaw(false, http.MethodPost, "/v1/leases/"+toID+"/confirm", "", nil, ""); code != http.StatusGone {
 		t.Fatalf("confirm on timed_out = %d, want 410", code)
 	}
-	// Inject a failed commit on confirm_denied and verify rolled-back alerts do NOT increment in-memory counters.
-	h.st.FailNextCommit(errors.New("rollback confirm denied"))
-	if code, _ := h.doRaw(false, http.MethodPost, "/v1/leases/"+toID+"/confirm", "", nil, ""); code != http.StatusInternalServerError {
-		t.Fatalf("confirm with FailNextCommit = %d, want 500", code)
-	}
-
 	measureHeartbeat := func() (reads, execs, evReads int64) {
 		totalReads.Store(0)
 		totalExecs.Store(0)
@@ -1643,6 +1604,17 @@ func TestR5_2_SnapshotCostIndependentOfEventCount(t *testing.T) {
 	if rebuilt.metricsAlerts[contractv1.KindLeaseConfirmDenied] != 1 {
 		t.Fatalf("rebuilt lease_confirm_denied = %d, want 1", rebuilt.metricsAlerts[contractv1.KindLeaseConfirmDenied])
 	}
+	// Inject a failed commit on confirm_denied and verify the last published metrics still match committed events.
+	h.st.FailNextCommit(errors.New("rollback confirm denied"))
+	if code, _ := h.doRaw(false, http.MethodPost, "/v1/leases/"+toID+"/confirm", "", nil, ""); code != http.StatusInternalServerError {
+		t.Fatalf("confirm with FailNextCommit = %d, want 500", code)
+	}
+
+	h.awaitFatal("rollback confirm denied")
+	if got := h.d.snap.Load().metricsAlerts.LeaseConfirmDenied; got == nil || *got != 1 {
+		t.Fatal("last published snapshot must contain exactly one confirmed denial")
+	}
+
 }
 
 func bulkInsertEventsTx(
@@ -1838,9 +1810,8 @@ func TestR5_No503AfterEnqueue(t *testing.T) {
 	})
 }
 
-// Reads bypassing retry backoff: reads that would trigger due work respect the writer's
-// timer-retry backoff so they cannot hammer a failing store.
-func TestR5_ReadsRespectTimerRetryBackoff(t *testing.T) {
+// A stopped writer rejects requests while its owner tears down the listeners.
+func TestReadsAfterFatalCommitDoNotWrite(t *testing.T) {
 	var writeTxCount atomic.Int64
 	h := newRegHarness(t, func(rh *regHarness) {
 		rh.mutateD = func(d *Daemon) {
@@ -1859,42 +1830,20 @@ func TestR5_ReadsRespectTimerRetryBackoff(t *testing.T) {
 	if st != http.StatusCreated {
 		t.Fatalf("submit: %d %s", st, rawL)
 	}
-	lv, _ := contractv1.Decode("lease.schema.json", rawL)
-	lid := string(lv.(*contractv1.LeaseView).LeaseID)
-
-	// Fail the due-work commit on expiry -> writer enters 1 s backoff and health becomes failing.
 	h.st.FailNextCommit(errors.New("failing disk"))
 	h.clk.Advance(11 * time.Second)
-
-	// Wait deterministically for the writer loop to arm its 1 s retry timer on the fake clock.
-	h.clk.WaitTimerDeadline(h.clk.Boot() + time.Second)
-	if h.d.retryAtBootMs.Load() == 0 {
-		t.Fatal("writer did not arm retry backoff after failed due-work commit")
-	}
-
-	// Issue repeated reads while inside the backoff window: store writes must NOT be attempted.
+	h.awaitFatal("failing disk")
 	beforeReads := writeTxCount.Load()
 	for range 5 {
-		_ = h.getStatus()
-		_ = h.getHealth()
-		if code, _ := h.doRaw(false, http.MethodGet, "/v1/metrics", "", nil, ""); code != http.StatusOK {
-			t.Fatalf("metrics during backoff failed: %d", code)
+		code, _ := h.doRaw(false, http.MethodGet, "/v1/status", "", nil, "")
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("status after fatal = %d, want 503", code)
 		}
-		_, _ = h.getLease(sec, lid)
 	}
 	if got := writeTxCount.Load() - beforeReads; got != 0 {
-		t.Fatalf("reads triggered %d write transactions during retry backoff window, want 0", got)
+		t.Fatalf("reads triggered %d writes after fatal commit", got)
 	}
 
-	// Once backoff elapses, due work succeeds and health returns to ok.
-	h.clk.Advance(1 * time.Second)
-	expiredView, _ := h.getLease(sec, lid)
-	if expiredView.State != contractv1.LeaseStateExpired {
-		t.Fatalf("lease state after backoff retry = %s, want expired", expiredView.State)
-	}
-	if hl := h.getHealth(); hl.Status != contractv1.HealthStatusOk {
-		t.Fatalf("health after backoff recovery = %q, want ok", hl.Status)
-	}
 }
 
 // Context cancellation: a cancelled request context does not mark the DB unwritable or change health.

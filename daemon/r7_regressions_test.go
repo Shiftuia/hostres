@@ -68,10 +68,8 @@ func (f *inodeCgFS) setInode(sliceName string, ino uint64) {
 	f.mu.Unlock()
 }
 
-// R7-1: Failed due-work commit or entropy error at cmdFinishPrep / cmdFinishPrepCleanup never
-// strands ws.preparing or ws.prepCleanup; the watchdog also clears any stuck preparing slot.
-func TestR7_1_FailedDueWorkOrEntropyDoesNotStrandPrepOrCleanup(t *testing.T) {
-	t.Run("entropy error at handleFinishPrep rolls back preparing", func(t *testing.T) {
+func TestPreparationCompletionFailures(t *testing.T) {
+	t.Run("unrecordable preparation is fatal", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
 		_, sec := h.openFaro(600)
@@ -120,28 +118,10 @@ func TestR7_1_FailedDueWorkOrEntropyDoesNotStrandPrepOrCleanup(t *testing.T) {
 			t.Fatalf("submit status = %d, want 500", code)
 		}
 
-		if snap := h.d.snap.Load(); snap == nil || snap.preparing != nil {
-			t.Fatalf("preparing remained set after entropy failure: %+v", snap.preparing)
-		}
-
-		// Restore entropy and advance 5 s -> lease is prepared again and granted without restart.
-		failRand.Store(false)
-		h.host.mu.Lock()
-		h.host.startHook = nil
-		h.host.mu.Unlock()
-		h.clk.Advance(5 * time.Second)
-
-		// Submit a second request to verify the prep slot is free and both are granted.
-		code, lv := h.submitLeaseJSON(sec, map[string]any{
-			"request_id": "r7-1-second", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
-		})
-		if code != http.StatusCreated {
-			t.Fatalf("second lease = %d %v, want 201", code, lv)
-		}
-		h.awaitLeaseState(sec, lv["lease_id"].(string), "granted")
+		h.awaitFatal("failed to generate entropy")
 	})
 
-	t.Run("failed due-work commit at cleanup finish releases hold and recovers", func(t *testing.T) {
+	t.Run("failed due-work commit at cleanup finish is fatal", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
 		_, sec := h.openFaro(600)
@@ -192,7 +172,6 @@ func TestR7_1_FailedDueWorkOrEntropyDoesNotStrandPrepOrCleanup(t *testing.T) {
 		if code != http.StatusCreated || lv["state"] != "queued" {
 			t.Fatalf("submit = %d %v, want 201 queued", code, lv)
 		}
-		lid := lv["lease_id"].(string)
 		<-stopEntered
 
 		// Clear set error, fail next commit while short session expires, and finish cleanup.
@@ -205,28 +184,16 @@ func TestR7_1_FailedDueWorkOrEntropyDoesNotStrandPrepOrCleanup(t *testing.T) {
 		h.clk.Advance(11 * time.Second)
 		close(releaseStop)
 
-		// Wait for cleanup hold to clear, then advance past due-work backoff -> L is granted.
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if snap := h.d.snap.Load(); snap != nil && snap.prepCleanup == nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if snap := h.d.snap.Load(); snap == nil || snap.prepCleanup != nil {
-			t.Fatal("prepCleanup hold remained stuck after failed due-work commit")
-		}
-		h.clk.Advance(5 * time.Second)
-		h.awaitLeaseState(sec, lid, "granted")
+		h.awaitFatal("transient due-work failure")
 	})
 }
 
 // R7-2 + T-1 (pinned rules 18 & 19):
-// 1. Cleanup hold charges capacity and blocks other preparations with grant_preparing (NOT global EnforcementDown),
-//    while preserving ADR-0001 §5.4 safe first-fit reservations.
-// 2. Populated or unreadable slice on failed inspection releases hold immediately, reports orphan_slice,
-//    keeps capacity charged through the orphan path, raises enforcement_error for unreadable, and never stops it.
-// 3. Repeated StopUnit failures emit enforcement_error {stop_unit} alert and release hold once stop succeeds.
+//  1. Cleanup hold charges capacity and blocks other preparations with grant_preparing (NOT global EnforcementDown),
+//     while preserving ADR-0001 §5.4 safe first-fit reservations.
+//  2. Populated or unreadable slice on failed inspection releases hold immediately, reports orphan_slice,
+//     keeps capacity charged through the orphan path, raises enforcement_error for unreadable, and never stops it.
+//  3. Repeated StopUnit failures emit enforcement_error {stop_unit} alert and release hold once stop succeeds.
 func TestR7_2_CleanupHoldAndUnstoppableOrphanSemantics(t *testing.T) {
 	t.Run("cleanup hold is not global EnforcementDown and preserves safe first-fit", func(t *testing.T) {
 		h := newR6CgroupHarness(t)

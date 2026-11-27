@@ -54,23 +54,21 @@ type readSnapshot struct {
 	hasRebased            bool
 	lastRebaseBootMs      int64
 
-	recovering         bool
-	preparing          *policy.Preparation
-	prepCleanup        *prepCleanupHold
-	orphanCharges      map[string]orphanCharge
-	retryAt            map[string]int64
-	modePrereqsOK      bool
-	classSlicesPresent bool
-	dbusReachable      bool
-	gpuScanOK          bool
-	gpuScan            contractv1.StatusCapacityGPUScan
-	unleasedSlices     []contractv1.UnleasedSlice
-	sliceRemovalGen    map[string]uint64
-	sessionDeadlines   map[string]int64
-	pendingDrainRetry  map[string]bool
-	hasCachedReceipt   map[string]bool
-	hasPendingRetries  bool
-	nextGPUScanBootMs  int64
+	recovering              bool
+	preparing               *policy.Preparation
+	prepCleanup             *prepCleanupHold
+	orphanCharges           map[string]orphanCharge
+	retryAt                 map[string]int64
+	modePrereqsOK           bool
+	classSlicesPresent      bool
+	dbusReachable           bool
+	gpuScanOK               bool
+	gpuScan                 contractv1.StatusCapacityGPUScan
+	unleasedSlices          []contractv1.UnleasedSlice
+	sliceRemovalGen         map[string]uint64
+	sessionDeadlines        map[string]int64
+	hasPendingInvalidations bool
+	nextGPUScanBootMs       int64
 
 	cpuCapacity    int
 	paused         map[enum.Class]bool
@@ -108,7 +106,7 @@ func (s *readSnapshot) hasDueWork(nowBootMs, nowWallMs int64) bool {
 	if s == nil {
 		return false
 	}
-	if s.hasPendingRetries {
+	if s.hasPendingInvalidations {
 		return true
 	}
 	expectedWall := s.clockAnchorWallMs + (nowBootMs - s.clockAnchorBootMs)
@@ -1447,7 +1445,7 @@ func (d *Daemon) buildHealth() contractv1.Health {
 	d.healthMu.RLock()
 	dbOK := d.dbWritable && d.panicReason == "" && d.startupErr == ""
 	startupFailed := d.startupErr != ""
-	fatalFailed := d.fatalErr != ""
+	fatalFailed := d.fatalErr != nil
 	dbusOK := d.dbusReachable && !fatalFailed
 	classSlicesOK := d.classSlicesPresent
 	d.healthMu.RUnlock()
