@@ -129,6 +129,9 @@ func TestThrottleGrowthSurvivesRestart(t *testing.T) {
 			}
 			h.clk.Advance(time.Second)
 			h.start()
+			if n := num(t, h.metrics(), "alerts", "lease_mem_throttled"); n != 1 {
+				t.Fatalf("alerts.lease_mem_throttled after the recovering start = %d, want 1", n)
+			}
 			h.restart(time.Second) // the same high value is sampled again
 			r := h.release(f, id, "success")
 			ok2xx(t, r, "release after recovery")
@@ -140,8 +143,9 @@ func TestThrottleGrowthSurvivesRestart(t *testing.T) {
 			if ev["severity"] != "warning" || num(t, ev, "payload", "mem_high_events") != 1 {
 				t.Fatalf("recovered throttle warning = %s, want warning with high=1", dump(ev))
 			}
-			if n := num(t, h.metrics(), "alerts", "lease_mem_throttled"); n != 1 {
-				t.Fatalf("alerts.lease_mem_throttled = %d, want 1", n)
+			metrics := h.metrics()
+			if has(metrics, "alerts", "lease_mem_throttled") && num(t, metrics, "alerts", "lease_mem_throttled") != 0 {
+				t.Fatalf("alerts.lease_mem_throttled after the second restart = %v, want absent or 0", get(metrics, "alerts", "lease_mem_throttled"))
 			}
 		})
 	}
