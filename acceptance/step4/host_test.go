@@ -128,8 +128,10 @@ type fakeHost struct {
 	watcher    *fakeWatcher // the running daemon's
 
 	// ProcFS
-	proc      map[string][]byte
-	procReads []string
+	proc       map[string][]byte
+	procLinks  map[string]string // symlinks: <pid>/fd/<n> → target
+	procDenied map[string]bool   // paths (and everything under them) another uid's process hides: EACCES
+	procReads  []string
 
 	// PidWatcher: live processes, pid → start ticks
 	pids     map[int]int64
@@ -168,8 +170,102 @@ func (f *fakeHost) bootLocked(bootID string) {
 		strconv.Itoa(mgrPID) + "/stat":   []byte(statLine(mgrPID, "systemd", mgrTicks)),
 		strconv.Itoa(mgrPID) + "/cgroup": []byte("0::" + cgRoot + "/init.scope\n"),
 	}
+	f.procLinks, f.procDenied = map[string]string{}, map[string]bool{}
 	f.setCallerLocked(appSlice)
 	f.pids = map[int]int64{mgrPID: mgrTicks, selfPID: selfTicks}
+}
+
+// ---- GPU holders, memory events, the user manager (step 4a-2) ----
+
+// addGPUHolder starts process pid (comm, in cgroup) holding /dev/dri/renderD128 on fd 5, with amdgpu fdinfo
+// (ADR-0001 §6). otherUID makes its fd and fdinfo unreadable, as /proc shows another user's process.
+func (f *fakeHost) addGPUHolder(pid int, comm, cgroup string, engineNs, vramKiB int64, otherUID bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := strconv.Itoa(pid)
+	f.proc[p+"/comm"] = []byte(comm + "\n")
+	f.proc[p+"/cgroup"] = []byte("0::" + cgroup + "\n")
+	f.proc[p+"/stat"] = []byte(statLine(pid, comm, 5000+int64(pid)))
+	f.procLinks[p+"/fd/0"] = "/dev/null"
+	f.procLinks[p+"/fd/5"] = "/dev/dri/renderD128"
+	f.proc[p+"/fdinfo/0"] = []byte("pos:\t0\nflags:\t02\nmnt_id:\t24\n")
+	f.writeFdinfoLocked(pid, engineNs, vramKiB)
+	if otherUID {
+		f.procDenied[p+"/fd"], f.procDenied[p+"/fdinfo"] = true, true
+	}
+	f.notifyLocked()
+}
+
+func (f *fakeHost) writeFdinfoLocked(pid int, engineNs, vramKiB int64) {
+	f.proc[strconv.Itoa(pid)+"/fdinfo/5"] = fmt.Appendf(nil, "pos:\t0\nflags:\t02100002\nmnt_id:\t24\nino:\t1234\n"+
+		"drm-driver:\tamdgpu\ndrm-client-id:\t17\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t%d KiB\n"+
+		"drm-memory-gtt:\t0 KiB\ndrm-engine-gfx:\t%d ns\n", vramKiB, engineNs)
+}
+
+// setEngine moves the holder's engine time (fdinfo drm-engine-gfx).
+func (f *fakeHost) setEngine(pid int, engineNs, vramKiB int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writeFdinfoLocked(pid, engineNs, vramKiB)
+}
+
+// exitProcess removes every /proc entry of pid.
+func (f *fakeHost) exitProcess(pid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pre := strconv.Itoa(pid) + "/"
+	for k := range f.proc {
+		if strings.HasPrefix(k, pre) {
+			delete(f.proc, k)
+		}
+	}
+	for k := range f.procLinks {
+		if strings.HasPrefix(k, pre) {
+			delete(f.procLinks, k)
+		}
+	}
+	delete(f.pids, pid)
+	f.notifyLocked()
+}
+
+// bumpMemEvents is the kernel counting throttling in a slice: memory.events and memory.current change, and a
+// watch on memory.events fires (ADR-0001 §3, §13; FR-89).
+func (f *fakeHost) bumpMemEvents(slice string, high, max, oomKill, currentBytes int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dir := slicePath(slice)
+	f.cg[dir+"/memory.events"] = fmt.Appendf(nil, "low 0\nhigh %d\nmax %d\noom %d\noom_kill %d\noom_group_kill 0\n", high, max, oomKill, oomKill)
+	f.cg[dir+"/memory.current"] = fmt.Appendf(nil, "%d\n", currentBytes)
+	if w := f.watcher; w != nil && w.paths[dir+"/memory.events"] {
+		w.sendLocked(daemon.CgroupEvent{Path: dir + "/memory.events"})
+	}
+	f.notifyLocked()
+}
+
+// restartManager is user@1000.service restarting in the same boot: a manager process with another identity
+// (pid and start ticks), and every unit and slice of the old one gone (ADR-0001 §8, H-15).
+func (f *fakeHost) restartManager(pid int, ticks int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for name := range f.units {
+		delete(f.units, name)
+	}
+	for _, top := range []string{"res.slice"} {
+		f.removeDirLocked(top)
+	}
+	old := strconv.Itoa(mgrPID) + "/"
+	for k := range f.proc {
+		if strings.HasPrefix(k, old) {
+			delete(f.proc, k)
+		}
+	}
+	delete(f.pids, mgrPID)
+	p := strconv.Itoa(pid)
+	f.cg["init.scope/cgroup.procs"] = []byte(p + "\n")
+	f.proc[p+"/stat"] = []byte(statLine(pid, "systemd", ticks))
+	f.proc[p+"/cgroup"] = []byte("0::" + cgRoot + "/init.scope\n")
+	f.pids[pid] = ticks
+	f.notifyLocked()
 }
 
 var selfPID = os.Getpid()
@@ -901,17 +997,53 @@ func (w *fakeWatcher) sendLocked(ev daemon.CgroupEvent) {
 
 type procFS struct{ f *fakeHost }
 
-func (p procFS) Open(name string) (fs.File, error) {
+var _ fs.ReadLinkFS = procFS{}
+
+// snapshot records the access and returns a copy of /proc, or EACCES for a path another uid hides.
+func (p procFS) snapshot(op, name string) (fstest.MapFS, error) {
 	f := p.f
-	f.guard("ProcFS.Open " + name)
+	f.guard("ProcFS." + op + " " + name)
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.procReads = append(f.procReads, name)
+	for d := range f.procDenied {
+		if name == d || strings.HasPrefix(name, d+"/") {
+			return nil, &fs.PathError{Op: op, Path: name, Err: fs.ErrPermission}
+		}
+	}
 	m := fstest.MapFS{}
 	for k, d := range f.proc {
 		m[k] = &fstest.MapFile{Data: bytes.Clone(d), Mode: 0o444}
 	}
-	f.mu.Unlock()
+	for k, target := range f.procLinks {
+		m[k] = &fstest.MapFile{Data: []byte(target), Mode: fs.ModeSymlink | 0o700}
+	}
+	return m, nil
+}
+
+func (p procFS) Open(name string) (fs.File, error) {
+	m, err := p.snapshot("open", name)
+	if err != nil {
+		return nil, err
+	}
 	return m.Open(name)
+}
+
+// ReadLink and Lstat make the fd links of /proc/<pid>/fd readable (fs.ReadLink), as os.DirFS("/proc") does.
+func (p procFS) ReadLink(name string) (string, error) {
+	m, err := p.snapshot("readlink", name)
+	if err != nil {
+		return "", err
+	}
+	return m.ReadLink(name)
+}
+
+func (p procFS) Lstat(name string) (fs.FileInfo, error) {
+	m, err := p.snapshot("lstat", name)
+	if err != nil {
+		return nil, err
+	}
+	return m.Lstat(name)
 }
 
 // ---- PidWatcher ----

@@ -58,7 +58,7 @@ func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
 - **Systemd.** `StartTransientUnit` creates the unit with the `CPUWeight`/`MemoryHigh`/`MemoryMax` given and, for a slice, its cgroup directory; the job result (`done`, `failed`) goes to `ch`. A loaded unit answers `ErrUnitExists`. Per-unit plans: refused call, no unit (`failed`), default properties, a lost reply (the call returns only when its ctx ends, no `JobRemoved`), a held or never-sent `JobRemoved`, gates. `GetUnitProperties` of an unloaded unit answers `LoadState "not-found"`, `ActiveState "inactive"`, no error; a loaded one adds `CPUWeight`, `MemoryHigh`, `MemoryMax` (uint64, `math.MaxUint64` = not set) and `ControlGroup`. "Down" fails every call. `StopUnit` of a populated slice **fails the test** (never kill).
 - **Implicit slice creation.** A client unit started with `Slice=` (faro, `systemd-run`) re-creates a missing slice with defaults: `CPUWeight 100`, no memory limits.
 - **CgroupFS.** Slices nest by dash (`res-work-L<hex>.slice` is `res.slice/res-work.slice/res-work-L<hex>.slice`). Each has `cgroup.events` (`populated 0|1`), `cpu.stat`, `memory.peak`, `memory.current`, `memory.events`, `cpu.pressure`, `memory.pressure`. `init.scope/cgroup.procs` holds the user manager's pid; `cgroup.controllers` and `cgroup.subtree_control` at the root list `cpu memory pids` (delegation).
-- **ProcFS.** `sys/kernel/random/boot_id`, `meminfo`, `pressure/{cpu,memory}`, `<pid>/stat` (start ticks = field 22) and `<pid>/cgroup` (`0::<path>`) for the manager and the test process.
+- **ProcFS.** `sys/kernel/random/boot_id`, `meminfo`, `pressure/{cpu,memory}`, `<pid>/stat` (start ticks = field 22) and `<pid>/cgroup` (`0::<path>`) for the manager and the test process. A GPU holder adds `<pid>/comm`, `<pid>/fd/<n>` symlinks (`fs.ReadLinkFS`) to `/dev/dri/renderD128` and `/dev/null`, and amdgpu `<pid>/fdinfo/<n>`. Another uid's process answers EACCES under `fd` and `fdinfo`. A manager restart changes the pid or start ticks in `init.scope/cgroup.procs` and `<pid>/stat`, and every unit and slice is gone.
 - **Watcher.** `Add` takes a file or a directory of CgroupFS. A change of a watched `cgroup.events` sends an event; removing a directory sends `Removed` for every watch at or under it.
 
 ### Seam rule (§15, S-15 step 7)
@@ -76,6 +76,23 @@ Every fake port method fails the test when it runs **inside a store write transa
 9. **The 10 s bound runs on `Options.Clock`**; at the bound the daemon cancels the ctx of the pending call.
 10. **Manager identity** = the pid in CgroupFS `init.scope/cgroup.procs` and its start ticks from ProcFS `<pid>/stat`.
 11. **Receipt** = `cpu.stat usage_usec`, `memory.peak`, `memory.events high/max/oom_kill`, `cpu.pressure`/`memory.pressure` `some total`. An unreadable file gives a reset receipt (`measured=false`).
+12. **The GPU scan is due work** (every 30 s of boot clock). A scan due at the clock reading has completed, with its event, before the next call is answered. Its reads are ProcFS only.
+13. **GPU scan rules.**
+    - The scan lists `<pid>/fd` (`fs.ReadDir`) and reads each link (`fs.ReadLink`; ProcFS implements `fs.ReadLinkFS`, as `os.DirFS` does). A holder is a link to `/dev/dri/renderD*`.
+    - It reads `<pid>/fdinfo/<n>` (`drm-engine-*` ns, `drm-memory-vram` KiB), `<pid>/comm` and `<pid>/cgroup`.
+    - A pid whose `fd` is unreadable (EACCES) belongs to another uid and is skipped.
+    - A holder is unleased unless its cgroup is under the slice of a charged lease with `gpu=exclusive` (rule 7's prefix test).
+    - Events:
+      - one `gpu_unleased_detected` when a pid becomes unleased;
+      - none while the set is unchanged;
+      - one `gpu_unleased_cleared` when the list becomes empty.
+    - Holder fields:
+      - `active` = engine time grew since the previous scan;
+      - `first_seen` is kept across scans;
+      - `engine_ns` and `vram_bytes` are null or the fdinfo values.
+14. **Watches.** The daemon watches each charged lease slice's `cgroup.events` and `memory.events` (ADR-0001 §8). `lease_mem_throttled` fires once per lease on growth of `high` or `max`. Its payload carries the counters, `mem_high_mib` and `memory.current`.
+15. **Orphans.** The phase-B rule and the 10-min live rule report a populated lease slice with no charged lease once as `orphan_slice` (warning), list it in `status.unleased_slices` while it exists, and stop it once it is empty.
+16. **Overdue alerts.** `lease_zombie` and `hold_overdue` carry `since` = the start of the drain or hold, or that start plus the threshold (both accepted), and `overdue_s ≥ 0`. Neither changes the lease view (`rev` included).
 
 ## Deterministic time
 The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go` is carried over unchanged).
@@ -100,6 +117,25 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestSeamRuleHook`, `TestPortsAreUsedOutsideWriteTransactions` | exec_test.go | §15 seam rule; §1, §7.1, §8, §13 |
 | `TestCgroupGrantAndSliceShape` | exec_test.go | §2 grant, §4, §8 class slices, §14 health; FR-13, FR-44, FR-78 |
 | `TestExecArgvAndEnv`, `TestExecBinary` | exec_test.go | client-integration §0 (2, 77); §1, §7.2 |
+| `TestGPUScanReportsUnleasedHolders` | coverage_test.go | **GPU scan**; §6, §14; FR-52, FR-85 |
+| `TestMemThrottledOnce` | coverage_test.go | **`lease_mem_throttled`**; §3, §4, §13; FR-89 |
+| `TestDrainAndHoldAlerts` (zombie, zombie across a restart, hold_overdue) | coverage_test.go | **`lease_zombie`**; §2 Clock (re-armed), §3, §9; FR-18, FR-23 |
+| `TestPhaseBSliceRule` | coverage_test.go | **phase B**, **`orphan_slice`**; §8; FR-62, FR-85 |
+| `TestLiveReconcileOrphans` | coverage_test.go | **`orphan_slice`** (live rule); §7.1, §8; FR-62 |
+| `TestManagerRestartReset` (new pid; same pid, new start ticks) | coverage_test.go | **manager-restart reset**; §8 phase A (H-15), §13; FR-61, FR-87 |
+
+## ADR-0001 §16 row 4 → tests (AC-2)
+| §16 row 4 item | tests |
+|---|---|
+| `Systemd` port | every test runs on `fakeSystemd`: `TestS3LostDBusReply`, `TestS4FailedGrantCommit`, `TestCgroupGrantAndSliceShape` (class slices, properties) |
+| grant preparation | `TestS3LostDBusReply`, `TestS4FailedGrantCommit`, `TestS8TryOnceBehindAPreparation`, `TestS1NoNestedAcquisitionCanWait` (step 6) |
+| confirm with slice verification | `TestS2PostPlacementFencing`, `TestS9RestartWhileDBusIsDown`, `TestS15ConfirmWaitsForSliceVerification` |
+| phase B | `TestPhaseBSliceRule`, `TestS9RestartWhileDBusIsDown`, `TestS13ResetReceipt` (13b), `TestS15ConfirmWaitsForSliceVerification`, `TestManagerRestartReset` |
+| receipts | `TestS11TerminalEventsCarryUsage`, `TestS13ResetReceipt`, `TestS2PostPlacementFencing` (2b), `TestMemThrottledOnce` |
+| GPU scan | `TestGPUScanReportsUnleasedHolders` |
+| `hostres exec` | `TestExecArgvAndEnv`, `TestExecBinary`, `TestS2PostPlacementFencing`, `TestS9RestartWhileDBusIsDown`, `TestS15ConfirmWaitsForSliceVerification` |
+| cgroup-mode alerts and resets the row implies (`lease_mem_throttled`, `lease_zombie`, `hold_overdue`, `orphan_slice`, manager-restart reset) | `TestMemThrottledOnce`, `TestDrainAndHoldAlerts`, `TestPhaseBSliceRule`, `TestLiveReconcileOrphans`, `TestManagerRestartReset` |
+| the scenarios S-16 row 4 names | the table above |
 
 ## Coverage notes
 - **S-1 step 3.** It runs through `client.Inherited().Covers` with W's real grant env and `HOSTRES_ENDPOINT` pointed at a counting proxy: zero requests, no lease row. Exit 65 is `hostres run`'s, which is step 5.
@@ -108,5 +144,10 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 - **S-13c** runs live: the slice empties while `cpu.stat` is unreadable.
 
 ## Not covered here
-- The GPU scan of `/proc/*/fd`, `lease_mem_throttled`, `lease_zombie`, `orphan_slice` and the user-manager restart (`manager_restarted`). The fakes support them, but the S-16 row-4 list does not name them.
-- `hostres run`, admin CLI, `realproc`: step 5.
+Every §16 row 4 item now has a test. What remains belongs to step 5 (ADR-0001 §16 row 5):
+- **`hostres run` and its exits 65 and 75.** Step 5 delivers the `run` CLI; S-1 step 3 with exit 65 is on the step-5 list of S-16.
+- **The admin CLI.** It is a step-5 deliverable. The admin API itself (switches, revoke) is tested here and in step 3.
+- **`bind_peer=true` sessions opened through the API, and `peer_exited` on a live exit.** ADR-0005 refuses `bind_peer` until step 5, which also brings `hostres run`, their only opener. Phase A's pidfd check is tested here (S-15 step 7).
+- **Real systemd, cgroups and the installed unit (`realproc`).** These are step 5's host checks: S-2a, S-2b and S-15 step 3 with real systemd.
+
+Outside §16 row 4 and still untested is **`writer_stall`** (ADR-0001 §2 Clock). No step owns it. It needs a deterministic writer stall, and no seam gives one: blocking `store.Write` from the test cannot tell when the daemon's writer is waiting on it. See REPORT questions.

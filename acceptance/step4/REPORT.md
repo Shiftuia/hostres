@@ -34,3 +34,37 @@ The map is in `README.md`.
 - **Vet and lint.** In a scratch copy of the tree with the same stubs, `go vet ./acceptance/step4/` and `golangci-lint run ./acceptance/step4/...` pass with 0 issues.
 - **The fakes.** A scratch test (not committed) passes under `-race`. It covers the guard inside a real `store.Write`, plans (held job, lost reply), `UnitExists`, the watcher events, the refusal to stop a populated slice, and the PidWatcher.
 - **Not verified.** There is no reference implementation of cgroup mode, so no behavioural test has run against a daemon. On the real tree, `go vet ./...` stops at this package (`cli` does not exist), as in steps 1–3. Steps 1–3 still pass.
+
+## Step 4a-2: full §16 row 4 coverage
+Brief: `plan/f2-04a2-acceptance-coverage.md`. Only `acceptance/step4/` changed.
+
+**Added** (`coverage_test.go`, 6 top-level tests):
+- `TestGPUScanReportsUnleasedHolders` (FR-52). Four holders are placed:
+  - in app.slice: listed;
+  - in a GPU lease slice: not listed;
+  - in a non-GPU lease slice: listed;
+  - another uid's process: skipped.
+
+  The test checks the detected, steady and cleared events, `active` and `first_seen`, and a grant made while unleased holders exist.
+- `TestMemThrottledOnce` (FR-89). Growth of `high`, or of `max` alone, emits one warning; the payload's counters are checked, and the receipt keeps the totals.
+- `TestDrainAndHoldAlerts` (FR-18, FR-23):
+  - `lease_zombie` once, and the slice is never stopped;
+  - the zombie alert re-armed across a restart;
+  - `hold_overdue` once, with the view unchanged.
+- `TestPhaseBSliceRule` (FR-62). It checks a kept slice, a missing slice that is re-created, a draining slice kept and its watch re-armed, an empty orphan that is stopped, and a populated orphan reported as `orphan_slice`. It also checks the `reclaim_done` counts and that no class slice is touched.
+- `TestLiveReconcileOrphans` (FR-62, live). The 10-min rule reports a populated orphan and stops it once it is empty.
+- `TestManagerRestartReset` (FR-61, FR-87). Two variants: a new pid, and the same pid with new start ticks. `reset_cause` is `manager_restarted`, and the reset receipt's `wall_ms` is the boot-clock hold time.
+
+**Fakes.**
+- ProcFS gains `fs.ReadLinkFS`: `/proc/<pid>/fd` links, amdgpu fdinfo, and EACCES for another uid.
+- The fake host gains `bumpMemEvents` and `restartManager`.
+
+**README.**
+- Pinned rules 12–16 are new: the GPU scan as due work and its rules, the watches, orphans, and the overdue alerts' `since`.
+- A §16 row 4 → tests table is new.
+- "Not covered" now lists only step-5 items, each with its reason, plus `writer_stall`, which is outside row 4 and has no seam (see the questions).
+
+**Verification.**
+- `go vet` and `golangci-lint` on the scratch tree with the stubs: 0 issues.
+- A scratch `-race` test of the new fake behaviour passes: symlinks, EACCES, the memory.events watch, the manager restart, and directory watches.
+- As before, no behavioural test has run against a cgroup-mode daemon, because none exists yet.
