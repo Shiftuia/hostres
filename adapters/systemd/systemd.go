@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"strings"
+	"syscall"
 
 	sddbus "github.com/coreos/go-systemd/v22/dbus"
 	godbus "github.com/godbus/dbus/v5"
@@ -16,9 +19,14 @@ import (
 	"github.com/Shiftuia/hostres/daemon"
 )
 
-const errNameUnitExists = "org.freedesktop.systemd1.UnitExists"
+const (
+	errNameUnitExists   = "org.freedesktop.systemd1.UnitExists"
+	errNameDisconnected = "org.freedesktop.DBus.Error.Disconnected"
+)
 
 // Conn wraps a go-systemd user D-Bus connection to implement daemon.Systemd.
+// Connection loss is crash-only (R6-8): Conn never reconnects; disconnection errors wrap
+// daemon.ErrManagerDisconnected so the daemon sets health failing and exits non-zero.
 type Conn struct {
 	conn *sddbus.Conn
 }
@@ -52,6 +60,25 @@ func toSDProps(props []daemon.UnitProperty) []sddbus.Property {
 	return out
 }
 
+func isDisconnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, godbus.ErrClosed) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	var de godbus.Error
+	if errors.As(err, &de) && de.Name == errNameDisconnected {
+		return true
+	}
+	return false
+}
+
 func wrapDBusError(err error) error {
 	if err == nil {
 		return nil
@@ -60,39 +87,72 @@ func wrapDBusError(err error) error {
 	if errors.As(err, &de) && de.Name == errNameUnitExists {
 		return fmt.Errorf("%w: %w", daemon.ErrUnitExists, err)
 	}
+	if isDisconnectError(err) {
+		return fmt.Errorf("%w: %w", daemon.ErrManagerDisconnected, err)
+	}
 	return err
+}
+
+func (c *Conn) wrapCallErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	wrapped := wrapDBusError(err)
+	if !errors.Is(wrapped, daemon.ErrManagerDisconnected) && c.conn != nil && !c.conn.Connected() {
+		return fmt.Errorf("%w: %w", daemon.ErrManagerDisconnected, wrapped)
+	}
+	return wrapped
 }
 
 // StartTransientUnit creates and starts a transient unit on the user manager.
 func (c *Conn) StartTransientUnit(ctx context.Context, name, mode string, props []daemon.UnitProperty, ch chan<- string) (int, error) {
+	if c.conn == nil || !c.conn.Connected() {
+		return 0, daemon.ErrManagerDisconnected
+	}
 	jobID, err := c.conn.StartTransientUnitContext(ctx, name, mode, toSDProps(props), ch)
-	return jobID, wrapDBusError(err)
+	return jobID, c.wrapCallErr(err)
 }
 
 // StopUnit stops a unit on the user manager.
 func (c *Conn) StopUnit(ctx context.Context, name, mode string, ch chan<- string) (int, error) {
-	return c.conn.StopUnitContext(ctx, name, mode, ch)
+	if c.conn == nil || !c.conn.Connected() {
+		return 0, daemon.ErrManagerDisconnected
+	}
+	jobID, err := c.conn.StopUnitContext(ctx, name, mode, ch)
+	return jobID, c.wrapCallErr(err)
 }
 
 // SetUnitProperties updates runtime properties of a unit.
 func (c *Conn) SetUnitProperties(ctx context.Context, name string, runtime bool, props ...daemon.UnitProperty) error {
-	return c.conn.SetUnitPropertiesContext(ctx, name, runtime, toSDProps(props)...)
+	if c.conn == nil || !c.conn.Connected() {
+		return daemon.ErrManagerDisconnected
+	}
+	return c.wrapCallErr(c.conn.SetUnitPropertiesContext(ctx, name, runtime, toSDProps(props)...))
 }
 
 // GetUnitProperties returns unit properties merged with Slice properties for .slice units.
 func (c *Conn) GetUnitProperties(ctx context.Context, name string) (map[string]any, error) {
+	if c.conn == nil || !c.conn.Connected() {
+		return nil, daemon.ErrManagerDisconnected
+	}
 	unitProps, err := c.conn.GetAllPropertiesContext(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, c.wrapCallErr(err)
 	}
 	out := make(map[string]any, len(unitProps)+8)
 	maps.Copy(out, unitProps)
 	if strings.HasSuffix(name, ".slice") {
 		loadState, _ := out["LoadState"].(string)
 		if loadState != "not-found" {
-			if sliceProps, serr := c.conn.GetUnitTypePropertiesContext(ctx, name, "Slice"); serr == nil {
-				maps.Copy(out, sliceProps)
+			sliceProps, serr := c.conn.GetUnitTypePropertiesContext(ctx, name, "Slice")
+			if serr != nil {
+				wrapped := c.wrapCallErr(serr)
+				if errors.Is(wrapped, daemon.ErrManagerDisconnected) {
+					return nil, wrapped
+				}
+				return nil, wrapped
 			}
+			maps.Copy(out, sliceProps)
 		}
 	}
 	return out, nil
@@ -100,9 +160,12 @@ func (c *Conn) GetUnitProperties(ctx context.Context, name string) (map[string]a
 
 // ListUnits lists all loaded units on the user manager.
 func (c *Conn) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error) {
+	if c.conn == nil || !c.conn.Connected() {
+		return nil, daemon.ErrManagerDisconnected
+	}
 	units, err := c.conn.ListUnitsContext(ctx)
 	if err != nil {
-		return nil, err
+		return nil, c.wrapCallErr(err)
 	}
 	out := make([]daemon.UnitStatus, len(units))
 	for i, u := range units {

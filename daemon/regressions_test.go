@@ -778,7 +778,7 @@ func TestR4_11_RejectBindPeerAndMissingPeerCreds(t *testing.T) {
 	// Non-UnixConn must never substitute daemon's own UID/PID.
 	c1, c2 := net.Pipe()
 	defer func() { _ = c1.Close(); _ = c2.Close() }()
-	cred, ok := extractPeerCred(c1)
+	cred, ok := extractPeerCred(c1, true)
 	if ok || cred.uid != 0 || cred.pid != 0 {
 		t.Fatalf("extractPeerCred(net.Pipe) = (%+v, %v), want ({0,0}, false)", cred, ok)
 	}

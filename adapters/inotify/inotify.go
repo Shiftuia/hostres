@@ -33,8 +33,9 @@ type Watcher struct {
 	pathToWD map[string]int
 	wdToPath map[int]string
 
-	events chan daemon.CgroupEvent
-	done   chan struct{}
+	events   chan daemon.CgroupEvent
+	rescanCh chan struct{}
+	done     chan struct{}
 }
 
 var _ daemon.CgroupWatcher = (*Watcher)(nil)
@@ -60,6 +61,7 @@ func New(rootDir string) (*Watcher, error) {
 		pathToWD: make(map[string]int),
 		wdToPath: make(map[int]string),
 		events:   make(chan daemon.CgroupEvent, eventBufCap),
+		rescanCh: make(chan struct{}, 1),
 		done:     make(chan struct{}),
 	}
 	go w.loop()
@@ -120,6 +122,23 @@ func (w *Watcher) Remove(path string) error {
 // Events returns the channel of cgroup events.
 func (w *Watcher) Events() <-chan daemon.CgroupEvent {
 	return w.events
+}
+
+// Rescan returns a signal channel notified whenever inotify overflows or the event buffer fills (R6-4).
+func (w *Watcher) Rescan() <-chan struct{} {
+	return w.rescanCh
+}
+
+func (w *Watcher) signalRescan() {
+	select {
+	case w.rescanCh <- struct{}{}:
+	default:
+	}
+	// Also emit a sentinel empty-path event if buffer has room so callers watching Events() alone notice.
+	select {
+	case w.events <- daemon.CgroupEvent{Path: "", Removed: true}:
+	default:
+	}
 }
 
 // Close stops the watcher goroutine and closes file descriptors.
@@ -192,6 +211,7 @@ func (w *Watcher) parseEvents(raw []byte) {
 		offset += nameLen
 
 		if mask&unix.IN_Q_OVERFLOW != 0 {
+			w.signalRescan()
 			continue
 		}
 
@@ -218,6 +238,7 @@ func (w *Watcher) parseEvents(raw []byte) {
 		select {
 		case w.events <- ev:
 		default:
+			w.signalRescan()
 		}
 	}
 }

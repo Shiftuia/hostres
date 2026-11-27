@@ -120,15 +120,19 @@ func (c *fakeClock) WaitTimerDeadline(want time.Duration) {
 	}
 }
 
-// autoAdvance advances c to the earliest active timer whenever one is registered, until stop is closed.
-// Use only when every registered timer is a backoff timer (no concurrent attempt deadline timer).
+// autoAdvance advances c to the earliest active backoff timer (< 15s away) whenever one is registered,
+// leaving longer per-attempt call-timeout timers (30s default) undisturbed while real unix-socket I/O completes.
 func (c *fakeClock) autoAdvance(stop <-chan struct{}) {
+	const maxBackoffStep = 15 * time.Second
 	for {
 		c.mu.Lock()
 		var earliest time.Duration
 		found := false
 		for _, ft := range c.timers {
 			if ft.stopped || ft.closed {
+				continue
+			}
+			if ft.deadline-c.boot >= maxBackoffStep {
 				continue
 			}
 			if !found || ft.deadline < earliest {
@@ -1357,7 +1361,7 @@ func TestR5_UncappedRetryAfterCappedAt30s(t *testing.T) {
 	}))
 
 	clk := newFakeClock()
-	c, err := client.New(client.Options{Endpoint: ep, Clock: clk})
+	c, err := client.New(client.Options{Endpoint: ep, Clock: clk, Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1387,4 +1391,150 @@ func TestR5_UncappedRetryAfterCappedAt30s(t *testing.T) {
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("hits = %d, want 2", got)
 	}
+}
+
+// TestR6_19_DefaultTimeoutAndConfirmSilentSocket verifies that:
+// 1) a client with Options.Timeout == 0 applies a default per-call timeout on the injected boot clock;
+// 2) Confirm on an accepted socket that sends no headers fails with ErrUnavailable at its boot-clock deadline.
+func TestR6_19_DefaultTimeoutAndConfirmSilentSocket(t *testing.T) {
+	sock := shortSockPath(t, "silent.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	accepted := make(chan struct{}, 16)
+	var connsMu sync.Mutex
+	var conns []net.Conn
+	defer func() {
+		connsMu.Lock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		connsMu.Unlock()
+	}()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connsMu.Lock()
+			conns = append(conns, c)
+			connsMu.Unlock()
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+		}
+	}()
+
+	t.Run("Confirm hits 30s recovery deadline on silent accepted socket", func(t *testing.T) {
+		clk := newFakeClock()
+		c, err := client.New(client.Options{
+			Endpoint: "unix://" + sock,
+			Clock:    clk,
+			Timeout:  10 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Confirm(context.Background(), uuid.MustParse(testLeaseID))
+			done <- err
+		}()
+		select {
+		case <-accepted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for confirm dial")
+		}
+
+		t0 := clk.Boot()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case err := <-done:
+				if !errors.Is(err, client.ErrUnavailable) {
+					t.Fatalf("Confirm on silent socket = %v, want ErrUnavailable", err)
+				}
+				if elapsed := clk.Boot() - t0; elapsed != 30*time.Second {
+					t.Fatalf("Confirm elapsed = %v, want 30s", elapsed)
+				}
+				return
+			case <-timeout:
+				t.Fatal("Confirm hung on silent accepted socket")
+			default:
+				clk.mu.Lock()
+				var earliest time.Duration
+				found := false
+				for _, ft := range clk.timers {
+					if !ft.stopped && !ft.closed && (!found || ft.deadline < earliest) {
+						earliest = ft.deadline
+						found = true
+					}
+				}
+				cur := clk.boot
+				clk.mu.Unlock()
+				if found && earliest > cur {
+					clk.Advance(earliest - cur)
+				} else {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		}
+	})
+
+	t.Run("default per-call timeout bounds silent Health when Options.Timeout is zero", func(t *testing.T) {
+		clk := newFakeClock()
+		c, err := client.New(client.Options{
+			Endpoint: "unix://" + sock,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := clk.Boot()
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Health(context.Background())
+			done <- err
+		}()
+		select {
+		case <-accepted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for health dial")
+		}
+		clk.WaitTimerDeadline(t0 + 30*time.Second)
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case err := <-done:
+				if !errors.Is(err, client.ErrUnavailable) {
+					t.Fatalf("Health on silent socket = %v, want ErrUnavailable", err)
+				}
+				return
+			case <-timeout:
+				t.Fatal("Health hung with zero Options.Timeout")
+			default:
+				clk.mu.Lock()
+				var earliest time.Duration
+				found := false
+				for _, ft := range clk.timers {
+					if !ft.stopped && !ft.closed && (!found || ft.deadline < earliest) {
+						earliest = ft.deadline
+						found = true
+					}
+				}
+				cur := clk.boot
+				clk.mu.Unlock()
+				if found && earliest > cur {
+					clk.Advance(earliest - cur)
+				} else {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		}
+	})
 }

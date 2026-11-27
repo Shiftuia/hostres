@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,15 +29,33 @@ type ctxKey int
 const peerCredKey ctxKey = 1
 
 func (d *Daemon) newHTTPServer(isAdmin bool) *http.Server {
+	var pinMu sync.Mutex
+	connPins := make(map[net.Conn]*peerPin)
 	return &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d.serveHTTP(w, r, isAdmin)
 		}),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			if cred, ok := extractPeerCred(c); ok {
+			if cred, ok := extractPeerCred(c, !d.disablePeerPidfd); ok {
+				if cred.pin != nil {
+					pinMu.Lock()
+					connPins[c] = cred.pin
+					pinMu.Unlock()
+				}
 				return context.WithValue(ctx, peerCredKey, cred)
 			}
 			return ctx
+		},
+		ConnState: func(c net.Conn, st http.ConnState) {
+			if st == http.StateClosed || st == http.StateHijacked {
+				pinMu.Lock()
+				pin := connPins[c]
+				delete(connPins, c)
+				pinMu.Unlock()
+				if pin != nil {
+					pin.Close()
+				}
+			}
 		},
 		ReadHeaderTimeout: d.getHTTPReadHeaderTimeout(),
 		ReadTimeout:       d.getHTTPReadTimeout(),
@@ -224,18 +243,21 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	if d.hasPanicFailure() {
 		return mem, nil
 	}
+	// Step-4 pinned rule 4: drain any watcher events through the host-event worker first (outside writer, R6-14).
+	if d.cfg.Mode == contractv1.ModeCgroup && d.opts.Watcher != nil {
+		if err := d.syncHostEvents(ctx); err != nil {
+			return memSnapshot{}, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}
+		}
+	}
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	nowWallMs := d.opts.Clock.Wall().UnixMilli()
-	needCgroupSync := d.cfg.Mode == contractv1.ModeCgroup && d.opts.Watcher != nil
-	if !needCgroupSync && (snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs)) {
+	if snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs) {
 		return mem, nil
 	}
-	// Respect the writer's due-work retry backoff when no watcher events are pending.
-	if !needCgroupSync {
-		if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && nowBootMs < retryAt {
-			return mem, nil
-		}
+	// Respect the writer's due-work retry backoff.
+	if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && nowBootMs < retryAt {
+		return mem, nil
 	}
 	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork, mem: mem})
 	if res.apiErr != nil {
@@ -794,9 +816,12 @@ func (d *Daemon) httpConfirmLease(w http.ResponseWriter, r *http.Request, id str
 	cred, _ := peerCredFromRequest(r)
 	callerCgroup := ""
 	if d.cfg.Mode == contractv1.ModeCgroup && cred.pid > 0 {
-		// Read caller cgroup from ProcFS outside any write transaction (ADR-0001 §7.2, §15).
-		if cg, err := readCallerCgroup(d.opts.ProcFS, cred.pid); err == nil {
-			callerCgroup = cg
+		// R6-16: Pin the peer with SO_PEERPIDFD and read cgroup through the live pin (outside any write tx).
+		// If pinning is unavailable or the peer exited, callerCgroup stays empty and confirm is denied.
+		if cred.pin != nil {
+			if cg, err := cred.pin.readCgroup(d.opts.ProcFS, cred.pid); err == nil {
+				callerCgroup = cg
+			}
 		}
 	}
 	res := d.sendWriter(r.Context(), writerReq{

@@ -8,6 +8,10 @@ import (
 // ErrUnitExists matches org.freedesktop.systemd1.UnitExists via errors.Is (ADR-0001 §7.1, §15).
 var ErrUnitExists = errors.New("systemd: unit already exists")
 
+// ErrManagerDisconnected indicates the D-Bus connection to the systemd user manager died (R6-8).
+// The daemon treats manager disconnection as crash-only: health becomes failing and the daemon exits non-zero.
+var ErrManagerDisconnected = errors.New("systemd: manager connection closed")
+
 // UnitProperty is one systemd D-Bus unit property (uint64 values for CPUWeight, MemoryHigh, MemoryMax).
 type UnitProperty struct {
 	Name  string

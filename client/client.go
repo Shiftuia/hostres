@@ -29,10 +29,11 @@ const (
 	contractHeader = "Hostres-Contract"
 	contractValue  = "1.0"
 
-	minSessionTTLS = 10
-	maxSessionTTLS = 600
-	maxRetryAfterS = 30
-	longPollMargin = 5 * time.Second
+	minSessionTTLS     = 10
+	maxSessionTTLS     = 600
+	maxRetryAfterS     = 30
+	longPollMargin     = 5 * time.Second
+	defaultCallTimeout = 30 * time.Second
 
 	// sseLineFramingOverhead allows for "data: " + "\r\n" framing around a 1 MiB JSON event payload.
 	sseLineFramingOverhead = 64
@@ -276,11 +277,13 @@ func readBoundedBody(r io.Reader, limit int) ([]byte, error) {
 }
 
 type attemptBudget struct {
-	connectAttempts int
-	recoverStarted  bool
-	recoverStart    time.Duration
-	recoverDeadline time.Duration
-	lastRecoverErr  *Error
+	connectAttempts    int
+	recoverStarted     bool
+	recoverStart       time.Duration
+	recoverDeadline    time.Duration
+	lastRecoverErr     *Error
+	hasOverallDeadline bool
+	overallDeadline    time.Duration
 }
 
 func (c *Client) startAttempt(ctx context.Context, b *attemptBudget, longPollWaitS int) (context.Context, *attemptDialState, *atomic.Bool, bool, func(), func(), error) {
@@ -298,6 +301,22 @@ func (c *Client) startAttempt(ctx context.Context, b *attemptBudget, longPollWai
 	} else if longPollWaitS > 0 {
 		deadline = now + time.Duration(longPollWaitS)*time.Second + longPollMargin
 		hasDeadline = true
+	} else {
+		// R6-19: default per-call timeout bounds every non-long-poll attempt so a silent socket cannot hang indefinitely.
+		deadline = now + defaultCallTimeout
+		hasDeadline = true
+	}
+	if b.hasOverallDeadline {
+		if now >= b.overallDeadline {
+			if b.lastRecoverErr != nil {
+				return nil, nil, nil, false, nil, nil, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+			}
+			return nil, nil, nil, false, nil, nil, fmt.Errorf("%w: %w", ErrUnavailable, context.DeadlineExceeded)
+		}
+		if !hasDeadline || b.overallDeadline <= deadline {
+			deadline = b.overallDeadline
+			hasDeadline = true
+		}
 	}
 	if b.recoverStarted {
 		if now >= b.recoverDeadline {
@@ -339,6 +358,12 @@ func (c *Client) handleTransportErr(
 	if b.recoverStarted && ((deadlineIsRecover && fired != nil && fired.Load()) || c.clk.Boot() >= b.recoverDeadline) {
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
 	}
+	if b.hasOverallDeadline && c.clk.Boot() >= b.overallDeadline {
+		if b.lastRecoverErr != nil {
+			return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+		}
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 	if reachedServer && !idempotent {
 		return false, fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
 	}
@@ -356,11 +381,29 @@ func (c *Client) handleTransportErr(
 			backoff = rem
 		}
 	}
+	if b.hasOverallDeadline {
+		rem := b.overallDeadline - c.clk.Boot()
+		if rem <= 0 {
+			if b.lastRecoverErr != nil {
+				return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+			}
+			return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		}
+		if backoff > rem {
+			backoff = rem
+		}
+	}
 	if werr := c.waitBoot(ctx, backoff); werr != nil {
 		return false, werr
 	}
 	if b.recoverStarted && c.clk.Boot() >= b.recoverDeadline {
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+	}
+	if b.hasOverallDeadline && c.clk.Boot() >= b.overallDeadline {
+		if b.lastRecoverErr != nil {
+			return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
+		}
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	if b.connectAttempts >= len(c.retry.ConnectBackoff) {
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
@@ -374,10 +417,12 @@ func (c *Client) handleRecovering(ctx context.Context, b *attemptBudget, apiErr 
 		b.recoverStarted = true
 		b.recoverStart = now
 		b.recoverDeadline = now + c.retry.RecoverMaxWait
+		if b.hasOverallDeadline && b.overallDeadline < b.recoverDeadline {
+			b.recoverDeadline = b.overallDeadline
+		}
 	}
 	b.lastRecoverErr = apiErr
-	elapsed := now - b.recoverStart
-	if elapsed >= c.retry.RecoverMaxWait {
+	if now >= b.recoverDeadline {
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
 	}
 	retryAfter := time.Duration(min(max(1, apiErr.RetryAfterS), maxRetryAfterS)) * time.Second
@@ -438,11 +483,14 @@ func (c *Client) buildRequest(ctx context.Context, method, path, secret string, 
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool) (any, error) {
-	return c.doJSONWithWait(ctx, method, path, secret, body, respSchema, idempotent, 0)
+	return c.doJSONWithBudget(ctx, method, path, secret, body, respSchema, idempotent, 0, attemptBudget{})
 }
 
 func (c *Client) doJSONWithWait(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool, longPollWaitS int) (any, error) {
-	var b attemptBudget
+	return c.doJSONWithBudget(ctx, method, path, secret, body, respSchema, idempotent, longPollWaitS, attemptBudget{})
+}
+
+func (c *Client) doJSONWithBudget(ctx context.Context, method, path, secret string, body []byte, respSchema string, idempotent bool, longPollWaitS int, b attemptBudget) (any, error) {
 
 	for {
 		attemptCtx, dialState, fired, deadlineIsRecover, _, release, err := c.startAttempt(ctx, &b, longPollWaitS)
@@ -655,8 +703,14 @@ func (c *Client) Health(ctx context.Context) (contractv1.Health, error) {
 }
 
 // Confirm calls POST /v1/leases/{id}/confirm (used by hostres exec, ADR-0001 §7.2).
+// It enforces a boot-clock overall deadline (RecoverMaxWait, default 30 s) from the very first
+// attempt so an accepted connection that sends no headers cannot hang confirm indefinitely (R6-19).
 func (c *Client) Confirm(ctx context.Context, id uuid.UUID) (contractv1.LeaseView, error) {
-	v, err := c.doJSON(ctx, http.MethodPost, "/v1/leases/"+id.String()+"/confirm", "", nil, "lease.schema.json", true)
+	b := attemptBudget{
+		hasOverallDeadline: true,
+		overallDeadline:    c.clk.Boot() + c.retry.RecoverMaxWait,
+	}
+	v, err := c.doJSONWithBudget(ctx, http.MethodPost, "/v1/leases/"+id.String()+"/confirm", "", nil, "lease.schema.json", true, 0, b)
 	if err != nil {
 		return contractv1.LeaseView{}, err
 	}

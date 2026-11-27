@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
 )
+
+const defaultConfirmAttemptTimeout = 10 * time.Second
 
 // Exit codes specified by docs/client-integration.md §0.
 const (
@@ -50,15 +53,27 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	}
 	argv := o.Args[1:]
 
-	rawLease := strings.TrimSpace(lookupEnv(o.Env, "HOSTRES_LEASE"))
+	rawLease, leasePresent, leaseDup := lookupEnvStrict(o.Env, "HOSTRES_LEASE")
+	if leaseDup {
+		_, _ = fmt.Fprintln(stderr, "hostres exec: duplicate HOSTRES_LEASE in environment")
+		return ExitUsage
+	}
+	if !leasePresent {
+		_, _ = fmt.Fprintln(stderr, "hostres exec: HOSTRES_LEASE missing")
+		return ExitUsage
+	}
 	leaseID, ok := parseCanonicalUUID(rawLease)
 	if !ok {
-		_, _ = fmt.Fprintf(stderr, "hostres exec: HOSTRES_LEASE missing or not a UUID: %q\n", rawLease)
+		_, _ = fmt.Fprintf(stderr, "hostres exec: HOSTRES_LEASE is not a canonical UUID: %q\n", rawLease)
 		return ExitUsage
 	}
 
-	ep := strings.TrimSpace(lookupEnv(o.Env, "HOSTRES_ENDPOINT"))
-	if ep == "" {
+	ep, epPresent, epDup := lookupEnvStrict(o.Env, "HOSTRES_ENDPOINT")
+	if epDup {
+		_, _ = fmt.Fprintln(stderr, "hostres exec: duplicate HOSTRES_ENDPOINT in environment")
+		return ExitUsage
+	}
+	if !epPresent || ep == "" {
 		xdg := strings.TrimSpace(lookupEnv(o.Env, "XDG_RUNTIME_DIR"))
 		if xdg == "" {
 			_, _ = fmt.Fprintln(stderr, "hostres exec: HOSTRES_ENDPOINT and XDG_RUNTIME_DIR are both unset")
@@ -70,6 +85,7 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	c, err := client.New(client.Options{
 		Endpoint: ep,
 		Clock:    o.Clock,
+		Timeout:  defaultConfirmAttemptTimeout,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "hostres exec: %v\n", err)
@@ -84,7 +100,7 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	if o.Exec != nil {
 		if err := o.Exec(argv, o.Env); err != nil {
 			_, _ = fmt.Fprintf(stderr, "hostres exec: exec %s: %v\n", argv[0], err)
-			return execErrorCode(err)
+			return ExitUsage
 		}
 		return 0
 	}
@@ -92,54 +108,90 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	binPath, err := lookupPath(argv[0], lookupEnv(o.Env, "PATH"))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "hostres exec: lookup %s: %v\n", argv[0], err)
-		return execErrorCode(err)
+		return ExitUsage
 	}
 	if err := syscall.Exec(binPath, argv, o.Env); err != nil {
 		_, _ = fmt.Fprintf(stderr, "hostres exec: exec %s: %v\n", binPath, err)
-		return execErrorCode(err)
+		return ExitUsage
 	}
 	return 0
 }
 
-// CheckInherited enforces the no-nested-acquisition rule (ADR-0001 §2, X-4):
-// if env holds HOSTRES_LEASE, a request covered by it runs in place (inPlace=true, code=0),
-// while a request exceeding it fails immediately with ExitRejected (65).
+// CheckInherited enforces the no-nested-acquisition rule (ADR-0001 §2, X-4; R6-18):
+// if HOSTRES_LEASE is absent from env, returns (false, 0) so the caller may acquire;
+// if HOSTRES_LEASE is present and valid, returns (true, 0) when covered or (false, ExitRejected=65) when exceeded;
+// if HOSTRES_LEASE is present but malformed, duplicated, or has missing/malformed resource fields,
+// returns (false, ExitUsage=2) and never treats it as absent.
 func CheckInherited(env []string, req contractv1.LeaseRequest) (inPlace bool, code int) {
-	inh, ok := inheritedFromEnv(env)
-	if !ok {
-		return false, 0
-	}
-	if inh.Covers(req) {
-		return true, 0
-	}
-	return false, ExitRejected
+	inPlace, code, _ = CheckInheritedErr(env, req, io.Discard)
+	return inPlace, code
 }
 
-func inheritedFromEnv(env []string) (client.InheritedLease, bool) {
-	rawID := strings.TrimSpace(lookupEnv(env, "HOSTRES_LEASE"))
+// CheckInheritedErr behaves like CheckInherited and writes a diagnostic message to stderr on malformed env (R6-18).
+func CheckInheritedErr(env []string, req contractv1.LeaseRequest, stderr io.Writer) (inPlace bool, code int, err error) {
+	inh, present, perr := parseInheritedEnv(env)
+	if perr != nil {
+		if stderr != nil {
+			_, _ = fmt.Fprintf(stderr, "hostres: malformed inherited lease environment: %v\n", perr)
+		}
+		return false, ExitUsage, perr
+	}
+	if !present {
+		return false, 0, nil
+	}
+	if inh.Covers(req) {
+		return true, 0, nil
+	}
+	return false, ExitRejected, nil
+}
+
+func parseInheritedEnv(env []string) (client.InheritedLease, bool, error) {
+	rawID, present, dup := lookupEnvStrict(env, "HOSTRES_LEASE")
+	if dup {
+		return client.InheritedLease{}, true, errors.New("duplicate HOSTRES_LEASE")
+	}
+	if !present {
+		return client.InheritedLease{}, false, nil
+	}
 	id, ok := parseCanonicalUUID(rawID)
 	if !ok {
-		return client.InheritedLease{}, false
+		return client.InheritedLease{}, true, fmt.Errorf("HOSTRES_LEASE %q is not a canonical UUID", rawID)
 	}
-	cpu, err := strconv.Atoi(strings.TrimSpace(lookupEnv(env, "HOSTRES_CPU")))
+	rawCPU, cpuPresent, cpuDup := lookupEnvStrict(env, "HOSTRES_CPU")
+	if cpuDup || !cpuPresent {
+		return client.InheritedLease{}, true, errors.New("HOSTRES_CPU missing or duplicated")
+	}
+	cpu, err := strconv.Atoi(rawCPU)
 	if err != nil || cpu < 0 {
-		return client.InheritedLease{}, false
+		return client.InheritedLease{}, true, fmt.Errorf("invalid HOSTRES_CPU %q", rawCPU)
 	}
-	mem, err := strconv.Atoi(strings.TrimSpace(lookupEnv(env, "HOSTRES_MEM_MIB")))
+	rawMem, memPresent, memDup := lookupEnvStrict(env, "HOSTRES_MEM_MIB")
+	if memDup || !memPresent {
+		return client.InheritedLease{}, true, errors.New("HOSTRES_MEM_MIB missing or duplicated")
+	}
+	mem, err := strconv.Atoi(rawMem)
 	if err != nil || mem < 0 {
-		return client.InheritedLease{}, false
+		return client.InheritedLease{}, true, fmt.Errorf("invalid HOSTRES_MEM_MIB %q", rawMem)
 	}
-	gpu := contractv1.GPU(strings.TrimSpace(lookupEnv(env, "HOSTRES_GPU")))
+	rawGPU, gpuPresent, gpuDup := lookupEnvStrict(env, "HOSTRES_GPU")
+	if gpuDup || !gpuPresent {
+		return client.InheritedLease{}, true, errors.New("HOSTRES_GPU missing or duplicated")
+	}
+	gpu := contractv1.GPU(rawGPU)
 	if gpu != contractv1.GPUNone && gpu != contractv1.GPUExclusive {
-		return client.InheritedLease{}, false
+		return client.InheritedLease{}, true, fmt.Errorf("invalid HOSTRES_GPU %q", rawGPU)
+	}
+	slice, _, sliceDup := lookupEnvStrict(env, "HOSTRES_SLICE")
+	if sliceDup {
+		return client.InheritedLease{}, true, errors.New("duplicate HOSTRES_SLICE")
 	}
 	return client.InheritedLease{
 		LeaseID: id,
 		CPU:     cpu,
 		MemMiB:  mem,
 		GPU:     gpu,
-		Slice:   lookupEnv(env, "HOSTRES_SLICE"),
-	}, true
+		Slice:   slice,
+	}, true, nil
 }
 
 func classifyConfirmError(err error) int {
@@ -156,13 +208,6 @@ func classifyConfirmError(err error) int {
 	return ExitUnavailable
 }
 
-func execErrorCode(err error) int {
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
-		return 127
-	}
-	return 126
-}
-
 func lookupEnv(env []string, key string) string {
 	prefix := key + "="
 	val := ""
@@ -172,6 +217,18 @@ func lookupEnv(env []string, key string) string {
 		}
 	}
 	return val
+}
+
+func lookupEnvStrict(env []string, key string) (val string, present bool, duplicate bool) {
+	prefix := key + "="
+	count := 0
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, prefix); ok {
+			val = v
+			count++
+		}
+	}
+	return val, count > 0, count > 1
 }
 
 func parseCanonicalUUID(s string) (uuid.UUID, bool) {

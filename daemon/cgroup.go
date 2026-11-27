@@ -5,10 +5,14 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"strconv"
 	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
@@ -17,14 +21,54 @@ import (
 )
 
 const (
-	systemdUnsetUint64      = uint64(math.MaxUint64)
-	prepBoundMs             = int64(10_000)
-	prepRetryDelayMs        = int64(5_000)
-	phaseBRetryDelayMs      = int64(5_000)
-	gpuScanIntervalMs       = int64(30_000)
-	liveReconcileIntervalMs = int64(10 * 60 * 1000)
-	mibBytes                = uint64(1 << 20)
+	systemdUnsetUint64          = uint64(math.MaxUint64)
+	prepBoundMs                 = int64(10_000)
+	prepRetryDelayMs            = int64(5_000)
+	phaseBRetryDelayMs          = int64(5_000)
+	gpuScanIntervalMs           = int64(30_000)
+	periodicReinspectIntervalMs = int64(10_000)
+	liveReconcileIntervalMs     = int64(10 * 60 * 1000)
+	mibBytes                    = uint64(1 << 20)
+	maxCgroupFileBytes          = int64(64 * 1024)
+	maxProcFileBytes            = int64(256 * 1024)
+	dirStreamBatchSize          = 128
 )
+
+// slicePopulation represents the four distinct states of a cgroup.events read (R6-1, fail closed).
+type slicePopulation int
+
+const (
+	popUnknown slicePopulation = iota
+	popAbsent
+	popEmpty
+	popPopulated
+)
+
+// cgroupIdentity identifies a specific cgroup directory instance (R6-3, R6-15).
+// On real Linux cgroupfs, (dev, ino) uniquely identifies a kernfs directory across replacements.
+type cgroupIdentity struct {
+	valid    bool
+	hasInode bool
+	dev      uint64
+	ino      uint64
+	path     string
+}
+
+func (a cgroupIdentity) replacedBy(b cgroupIdentity) bool {
+	if !a.valid || !b.valid {
+		return false
+	}
+	if a.hasInode && b.hasInode {
+		return a.dev != b.dev || a.ino != b.ino
+	}
+	return a.path != "" && b.path != "" && a.path != b.path
+}
+
+// gpuHolderKey deduplicates GPU holders by (pid, startTicks) to prevent PID-reuse confusion (R6-22).
+type gpuHolderKey struct {
+	pid        int
+	startTicks int64
+}
 
 type classSliceSpec struct {
 	name      string
@@ -63,6 +107,7 @@ type hostPSI struct {
 
 type gpuHolderSample struct {
 	pid        int
+	startTicks int64
 	comm       string
 	cgroup     string
 	hasEngine  bool
@@ -175,6 +220,128 @@ func computeExpectedSliceProps(cpuTokens int, memMiB int64, memMaxPct int) expec
 	}
 }
 
+// expectedSlicePropsForLease derives expected slice properties from the committed limits
+// stored on a granted/draining lease so reclaim always enforces the ceiling it advertises (R6-23).
+func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSliceProps {
+	cw := uint64(policy.CPUWeight(int(l.CpuTokens)))
+	if l.CpuWeight.Valid && l.CpuWeight.Int64 >= 1 {
+		cw = uint64(l.CpuWeight.Int64)
+	}
+	var mhMiB, mmMiB int64
+	mhBytes := systemdUnsetUint64
+	mmBytes := systemdUnsetUint64
+	if l.MemHighMib.Valid && l.MemMaxMib.Valid && l.MemHighMib.Int64 > 0 {
+		mhMiB = l.MemHighMib.Int64
+		mmMiB = l.MemMaxMib.Int64
+		mhBytes = uint64(mhMiB) * mibBytes
+		mmBytes = uint64(mmMiB) * mibBytes
+	} else if l.MemMib > 0 {
+		return computeExpectedSliceProps(int(l.CpuTokens), l.MemMib, fallbackMemMaxPct)
+	}
+	return expectedSliceProps{
+		cpuWeight:   cw,
+		memHighMiB:  mhMiB,
+		memMaxMiB:   mmMiB,
+		memHighByte: mhBytes,
+		memMaxByte:  mmBytes,
+		props: []UnitProperty{
+			{Name: "CPUWeight", Value: cw},
+			{Name: "MemoryHigh", Value: mhBytes},
+			{Name: "MemoryMax", Value: mmBytes},
+		},
+	}
+}
+
+// readFileBounded reads at most maxBytes from path in fsys without unbounded allocation (R6-14).
+func readFileBounded(fsys fs.FS, path string, maxBytes int64) ([]byte, error) {
+	if fsys == nil {
+		return nil, errors.New("nil fs")
+	}
+	f, err := fsys.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file %s exceeds %d byte limit", path, maxBytes)
+	}
+	return data, nil
+}
+
+// readDirNamesStream streams directory entry names in bounded batches (R6-14).
+func readDirNamesStream(fsys fs.FS, dir string, fn func(name string) bool) error {
+	if fsys == nil {
+		return errors.New("nil fs")
+	}
+	f, err := fsys.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if rdf, ok := f.(fs.ReadDirFile); ok {
+		for {
+			ents, rerr := rdf.ReadDir(dirStreamBatchSize)
+			for _, ent := range ents {
+				if !fn(ent.Name()) {
+					return nil
+				}
+			}
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			if rerr != nil {
+				return rerr
+			}
+		}
+	}
+	ents, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		return err
+	}
+	for _, ent := range ents {
+		if !fn(ent.Name()) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// statCgroupIdentity reads the cgroup directory's identity (kernfs dev/ino on Linux) (R6-3, R6-15).
+func statCgroupIdentity(cgFS fs.FS, sliceName string) (cgroupIdentity, error) {
+	dir := sliceRelPath(sliceName)
+	if dir == "" || cgFS == nil {
+		return cgroupIdentity{}, errors.New("invalid slice name or nil CgroupFS")
+	}
+	fi, err := fs.Stat(cgFS, dir)
+	if err != nil {
+		// Fall back to statting cgroup.events if MapFS only contains file entries without explicit dirs.
+		fi, err = fs.Stat(cgFS, dir+"/cgroup.events")
+		if err != nil {
+			return cgroupIdentity{}, err
+		}
+	}
+	id := cgroupIdentity{valid: true, path: dir}
+	switch st := fi.Sys().(type) {
+	case *syscall.Stat_t:
+		if st != nil {
+			id.hasInode = true
+			id.dev = st.Dev
+			id.ino = st.Ino
+		}
+	case *unix.Stat_t:
+		if st != nil {
+			id.hasInode = true
+			id.dev = st.Dev
+			id.ino = st.Ino
+		}
+	}
+	return id, nil
+}
+
 func uint64Prop(props map[string]any, key string) (uint64, bool) {
 	v, ok := props[key]
 	if !ok {
@@ -216,7 +383,7 @@ func sliceMatchesProps(props map[string]any, want expectedSliceProps) bool {
 // readManagerIdentity reads the systemd user manager's (pid, startTicks) from CgroupFS and ProcFS
 // (ADR-0001 §8, pinned rule 10). Must be called outside store.Write.
 func readManagerIdentity(cgFS, procFS fs.FS) (int64, int64, error) {
-	procsRaw, err := fs.ReadFile(cgFS, "init.scope/cgroup.procs")
+	procsRaw, err := readFileBounded(cgFS, "init.scope/cgroup.procs", maxCgroupFileBytes)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read init.scope/cgroup.procs: %w", err)
 	}
@@ -244,7 +411,7 @@ func readManagerIdentity(cgFS, procFS fs.FS) (int64, int64, error) {
 }
 
 func readProcStartTicks(procFS fs.FS, pid int) (int64, error) {
-	data, err := fs.ReadFile(procFS, strconv.Itoa(pid)+"/stat")
+	data, err := readFileBounded(procFS, strconv.Itoa(pid)+"/stat", maxCgroupFileBytes)
 	if err != nil {
 		return 0, err
 	}
@@ -266,7 +433,7 @@ func readModePrerequisites(cgFS fs.FS) bool {
 		return false
 	}
 	hasCPUAndMem := func(path string) bool {
-		data, err := fs.ReadFile(cgFS, path)
+		data, err := readFileBounded(cgFS, path, maxCgroupFileBytes)
 		if err != nil {
 			return false
 		}
@@ -284,26 +451,34 @@ func readModePrerequisites(cgFS fs.FS) bool {
 	return hasCPUAndMem("cgroup.controllers") && hasCPUAndMem("cgroup.subtree_control")
 }
 
-// readSlicePopulated reads <slice>/cgroup.events. Returns exists=false when the slice directory is gone.
-func readSlicePopulated(cgFS fs.FS, sliceName string) (exists bool, populated bool, err error) {
+// readSlicePopulation reads <slice>/cgroup.events and returns one of four distinct states (R6-1, fail closed):
+// popEmpty ("populated 0"), popPopulated ("populated 1"), popAbsent (fs.ErrNotExist), or popUnknown (any read/parse error).
+func readSlicePopulation(cgFS fs.FS, sliceName string) (slicePopulation, error) {
 	dir := sliceRelPath(sliceName)
-	if dir == "" {
-		return false, false, errors.New("invalid slice name")
+	if dir == "" || cgFS == nil {
+		return popUnknown, errors.New("invalid slice name or nil CgroupFS")
 	}
-	data, err := fs.ReadFile(cgFS, dir+"/cgroup.events")
+	data, err := readFileBounded(cgFS, dir+"/cgroup.events", maxCgroupFileBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return false, false, nil
+			return popAbsent, nil
 		}
-		return false, false, err
+		return popUnknown, err
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "populated" {
-			return true, fields[1] != "0", nil
+			switch fields[1] {
+			case "0":
+				return popEmpty, nil
+			case "1":
+				return popPopulated, nil
+			default:
+				return popUnknown, fmt.Errorf("malformed cgroup.events populated value %q", fields[1])
+			}
 		}
 	}
-	return true, false, nil
+	return popUnknown, errors.New("cgroup.events missing populated field")
 }
 
 // readSliceMemEvents reads memory.events and memory.current from a slice directory.
@@ -312,7 +487,7 @@ func readSliceMemEvents(cgFS fs.FS, sliceName string) (sliceMemEvents, int64, er
 	if dir == "" {
 		return sliceMemEvents{}, 0, errors.New("invalid slice name")
 	}
-	evData, err := fs.ReadFile(cgFS, dir+"/memory.events")
+	evData, err := readFileBounded(cgFS, dir+"/memory.events", maxCgroupFileBytes)
 	if err != nil {
 		return sliceMemEvents{}, 0, err
 	}
@@ -320,7 +495,7 @@ func readSliceMemEvents(cgFS fs.FS, sliceName string) (sliceMemEvents, int64, er
 	if err != nil {
 		return sliceMemEvents{}, 0, err
 	}
-	curData, err := fs.ReadFile(cgFS, dir+"/memory.current")
+	curData, err := readFileBounded(cgFS, dir+"/memory.current", maxCgroupFileBytes)
 	if err != nil {
 		return sliceMemEvents{}, 0, err
 	}
@@ -405,7 +580,7 @@ func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
 		return sliceUsage{measured: false}
 	}
 
-	cpuData, err := fs.ReadFile(cgFS, dir+"/cpu.stat")
+	cpuData, err := readFileBounded(cgFS, dir+"/cpu.stat", maxCgroupFileBytes)
 	if err != nil {
 		return sliceUsage{measured: false}
 	}
@@ -426,7 +601,7 @@ func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
 		return sliceUsage{measured: false}
 	}
 
-	peakData, err := fs.ReadFile(cgFS, dir+"/memory.peak")
+	peakData, err := readFileBounded(cgFS, dir+"/memory.peak", maxCgroupFileBytes)
 	if err != nil {
 		return sliceUsage{measured: false}
 	}
@@ -435,7 +610,7 @@ func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
 		return sliceUsage{measured: false}
 	}
 
-	memEvData, err := fs.ReadFile(cgFS, dir+"/memory.events")
+	memEvData, err := readFileBounded(cgFS, dir+"/memory.events", maxCgroupFileBytes)
 	if err != nil {
 		return sliceUsage{measured: false}
 	}
@@ -444,7 +619,7 @@ func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
 		return sliceUsage{measured: false}
 	}
 
-	cpuPSIData, err := fs.ReadFile(cgFS, dir+"/cpu.pressure")
+	cpuPSIData, err := readFileBounded(cgFS, dir+"/cpu.pressure", maxCgroupFileBytes)
 	if err != nil {
 		return sliceUsage{measured: false}
 	}
@@ -453,7 +628,7 @@ func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
 		return sliceUsage{measured: false}
 	}
 
-	memPSIData, err := fs.ReadFile(cgFS, dir+"/memory.pressure")
+	memPSIData, err := readFileBounded(cgFS, dir+"/memory.pressure", maxCgroupFileBytes)
 	if err != nil {
 		return sliceUsage{measured: false}
 	}
@@ -478,11 +653,11 @@ func readHostPSI(procFS fs.FS) *hostPSI {
 	if procFS == nil {
 		return nil
 	}
-	cpuRaw, err := fs.ReadFile(procFS, "pressure/cpu")
+	cpuRaw, err := readFileBounded(procFS, "pressure/cpu", maxCgroupFileBytes)
 	if err != nil {
 		return nil
 	}
-	memRaw, err := fs.ReadFile(procFS, "pressure/memory")
+	memRaw, err := readFileBounded(procFS, "pressure/memory", maxCgroupFileBytes)
 	if err != nil {
 		return nil
 	}
@@ -499,7 +674,7 @@ func readHostPSI(procFS fs.FS) *hostPSI {
 
 // readCallerCgroup reads /proc/<pid>/cgroup and extracts the cgroup v2 unified hierarchy path ("0::<path>").
 func readCallerCgroup(procFS fs.FS, pid int) (string, error) {
-	data, err := fs.ReadFile(procFS, strconv.Itoa(pid)+"/cgroup")
+	data, err := readFileBounded(procFS, strconv.Itoa(pid)+"/cgroup", maxCgroupFileBytes)
 	if err != nil {
 		return "", err
 	}
@@ -527,51 +702,60 @@ func isCallerInSlice(cgroupRoot, sliceName, callerCgroup string) bool {
 	return strings.HasPrefix(callerCgroup, prefix)
 }
 
+type drmFDInfo struct {
+	driver    string
+	pdev      string
+	clientID  string
+	engineNs  int64
+	hasEngine bool
+	vramBytes int64
+	hasVRAM   bool
+}
+
 // scanGPUHolders scans ProcFS for same-uid processes holding /dev/dri/renderD* (ADR-0001 §6, pinned rule 13).
-// Must be called outside store.Write.
+// Streams directory entries, caps file reads (R6-14), reads process start ticks and deduplicates DRM clients (R6-22).
+// Must be called outside store.Write and outside the writer goroutine.
 func scanGPUHolders(procFS fs.FS) ([]gpuHolderSample, error) {
-	entries, err := fs.ReadDir(procFS, ".")
-	if err != nil {
-		return nil, err
-	}
 	var out []gpuHolderSample
-	for _, ent := range entries {
-		name := ent.Name()
+	err := readDirNamesStream(procFS, ".", func(name string) bool {
 		if !isAllDigits(name) {
-			continue
+			return true
 		}
 		pid, err := strconv.Atoi(name)
 		if err != nil || pid <= 0 {
-			continue
-		}
-		fdEntries, err := fs.ReadDir(procFS, name+"/fd")
-		if err != nil {
-			// EACCES (another uid) or ENOENT (process exited): skip.
-			continue
+			return true
 		}
 		var renderFDs []string
-		for _, fde := range fdEntries {
-			target, lerr := fs.ReadLink(procFS, name+"/fd/"+fde.Name())
+		fdErr := readDirNamesStream(procFS, name+"/fd", func(fdName string) bool {
+			target, lerr := fs.ReadLink(procFS, name+"/fd/"+fdName)
 			if lerr != nil {
-				continue
+				return true
 			}
 			if strings.HasPrefix(target, "/dev/dri/renderD") {
-				renderFDs = append(renderFDs, fde.Name())
+				renderFDs = append(renderFDs, fdName)
 			}
+			return true
+		})
+		if fdErr != nil || len(renderFDs) == 0 {
+			// EACCES (another uid) or ENOENT (process exited) or no render FD: skip.
+			return true
 		}
-		if len(renderFDs) == 0 {
-			continue
+
+		startTicks, err := readProcStartTicks(procFS, pid)
+		if err != nil {
+			// Process exited during scan: skip.
+			return true
 		}
 
 		comm := ""
-		if commRaw, err := fs.ReadFile(procFS, name+"/comm"); err == nil {
+		if commRaw, err := readFileBounded(procFS, name+"/comm", maxCgroupFileBytes); err == nil {
 			comm = strings.TrimSpace(string(commRaw))
 			if len(comm) > 64 {
 				comm = comm[:64]
 			}
 		}
 		cgroup := ""
-		if cgRaw, err := fs.ReadFile(procFS, name+"/cgroup"); err == nil {
+		if cgRaw, err := readFileBounded(procFS, name+"/cgroup", maxCgroupFileBytes); err == nil {
 			if p, perr := parseCgroupV2Path(string(cgRaw)); perr == nil {
 				cgroup = p
 				if len(cgroup) > 1024 {
@@ -584,31 +768,44 @@ func scanGPUHolders(procFS fs.FS) ([]gpuHolderSample, error) {
 		var hasEngine bool
 		var totalVRAM int64
 		var hasVRAM bool
+		seenClients := make(map[string]bool)
 		for _, fdName := range renderFDs {
-			fiRaw, err := fs.ReadFile(procFS, name+"/fdinfo/"+fdName)
+			fiRaw, err := readFileBounded(procFS, name+"/fdinfo/"+fdName, maxProcFileBytes)
 			if err != nil {
 				continue
 			}
-			eng, okE, vram, okV := parseDRMFDInfo(string(fiRaw))
-			if okE {
-				hasEngine = true
-				totalEngine += eng
+			info := parseDRMFDInfo(string(fiRaw))
+			if info.clientID != "" {
+				clientKey := info.driver + "\x00" + info.pdev + "\x00" + info.clientID
+				if seenClients[clientKey] {
+					continue
+				}
+				seenClients[clientKey] = true
 			}
-			if okV {
+			if info.hasEngine {
+				hasEngine = true
+				totalEngine += info.engineNs
+			}
+			if info.hasVRAM {
 				hasVRAM = true
-				totalVRAM += vram
+				totalVRAM += info.vramBytes
 			}
 		}
 
 		out = append(out, gpuHolderSample{
-			pid:       pid,
-			comm:      comm,
-			cgroup:    cgroup,
-			hasEngine: hasEngine,
-			engineNs:  totalEngine,
-			hasVRAM:   hasVRAM,
-			vramBytes: totalVRAM,
+			pid:        pid,
+			startTicks: startTicks,
+			comm:       comm,
+			cgroup:     cgroup,
+			hasEngine:  hasEngine,
+			engineNs:   totalEngine,
+			hasVRAM:    hasVRAM,
+			vramBytes:  totalVRAM,
 		})
+		return true
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -625,7 +822,8 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-func parseDRMFDInfo(raw string) (engineNs int64, hasEngine bool, vramBytes int64, hasVRAM bool) {
+func parseDRMFDInfo(raw string) drmFDInfo {
+	var out drmFDInfo
 	for line := range strings.SplitSeq(raw, "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
@@ -633,7 +831,14 @@ func parseDRMFDInfo(raw string) (engineNs int64, hasEngine bool, vramBytes int64
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if strings.HasPrefix(k, "drm-engine-") {
+		switch {
+		case k == "drm-driver":
+			out.driver = v
+		case k == "drm-pdev":
+			out.pdev = v
+		case k == "drm-client-id":
+			out.clientID = v
+		case strings.HasPrefix(k, "drm-engine-"):
 			fields := strings.Fields(v)
 			if len(fields) >= 1 {
 				if n, err := strconv.ParseInt(fields[0], 10, 64); err == nil && n >= 0 {
@@ -646,11 +851,11 @@ func parseDRMFDInfo(raw string) (engineNs int64, hasEngine bool, vramBytes int64
 							mult = 1_000_000
 						}
 					}
-					engineNs += n * mult
-					hasEngine = true
+					out.engineNs += n * mult
+					out.hasEngine = true
 				}
 			}
-		} else if k == "drm-memory-vram" {
+		case k == "drm-memory-vram":
 			fields := strings.Fields(v)
 			if len(fields) >= 1 {
 				if n, err := strconv.ParseInt(fields[0], 10, 64); err == nil && n >= 0 {
@@ -665,13 +870,13 @@ func parseDRMFDInfo(raw string) (engineNs int64, hasEngine bool, vramBytes int64
 							mult = 1024 * 1024 * 1024
 						}
 					}
-					vramBytes += n * mult
-					hasVRAM = true
+					out.vramBytes += n * mult
+					out.hasVRAM = true
 				}
 			}
 		}
 	}
-	return engineNs, hasEngine, vramBytes, hasVRAM
+	return out
 }
 
 func usageSummaryFromSliceUsage(u sliceUsage, wallMs int64) *contractv1.UsageSummary {

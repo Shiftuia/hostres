@@ -22,15 +22,21 @@ type drainingAlertInfo struct {
 }
 
 func (ws *writerState) cgroupInput() policyCgroupInput {
+	return ws.cgroupInputWithFailed("")
+}
+
+func (ws *writerState) cgroupInputWithFailed(prepFailedLeaseID string) policyCgroupInput {
 	var prep *policy.Preparation
 	if ws.preparing != nil {
 		cp := *ws.preparing
 		prep = &cp
 	}
 	return policyCgroupInput{
-		recovering: ws.recovering,
-		preparing:  prep,
-		retryAt:    ws.leaseRetryAt,
+		recovering:        ws.recovering,
+		enforcementDown:   !ws.modePrereqsOK,
+		preparing:         prep,
+		retryAt:           ws.leaseRetryAt,
+		prepFailedLeaseID: prepFailedLeaseID,
 	}
 }
 
@@ -84,8 +90,12 @@ func (d *Daemon) publishSnapshotNoTx() {
 		return
 	}
 	cp := *old
+	cp.modePrereqsOK = d.ws.modePrereqsOK
+	cp.dbusReachable = d.ws.dbusReachable
+	cp.classSlicesPresent = d.ws.classSlicesPresent
 	cp.gpuScanOK = d.ws.gpuScanOK
 	cp.gpuScan = cloneGPUScan(d.ws.gpuScan)
+	cp.nextGPUScanBootMs = d.ws.nextGPUScanBootMs
 	cp.unleasedSlices = sortedUnleasedSlices(d.ws.unleasedSlices)
 	cp.nextDueBootMs, _ = d.nextTimerDeadlineMsFor(&d.ws)
 	if d.ws.preparing != nil {
@@ -97,6 +107,14 @@ func (d *Daemon) publishSnapshotNoTx() {
 	cp.retryAt = make(map[string]int64, len(d.ws.leaseRetryAt))
 	for k, v := range d.ws.leaseRetryAt {
 		cp.retryAt[k] = v
+	}
+	cp.pendingDrainRetry = make(map[string]bool, len(d.ws.pendingDrainRetry))
+	for k, v := range d.ws.pendingDrainRetry {
+		cp.pendingDrainRetry[k] = v
+	}
+	cp.hasCachedReceipt = make(map[string]bool, len(d.ws.pendingTerminalReceipt))
+	for k := range d.ws.pendingTerminalReceipt {
+		cp.hasCachedReceipt[k] = true
 	}
 	d.snap.Store(&cp)
 }
@@ -135,6 +153,19 @@ func sortedUnleasedSlices(m map[string]contractv1.UnleasedSlice) []contractv1.Un
 		return cmp.Compare(string(a.Unit), string(b.Unit))
 	})
 	return out
+}
+
+// effectiveTerminalUsage applies R6-15:
+// 1. If a cached receipt exists for this lease from an earlier failed commit, replay it unchanged.
+// 2. If the slice was recreated or replaced (counters lost), force a reset receipt (measured=false).
+func effectiveTerminalUsage(ws *writerState, leaseID string, observed sliceUsage) sliceUsage {
+	if cached, ok := ws.pendingTerminalReceipt[leaseID]; ok {
+		return cached
+	}
+	if ws.leaseCountersLost[leaseID] {
+		return sliceUsage{measured: false}
+	}
+	return observed
 }
 
 func (d *Daemon) transitionToDrainingTx(
@@ -223,6 +254,10 @@ func (d *Daemon) endGrantedLeaseWithUsageTx(
 	delete(ws.drainingAlerts, l.ID)
 	delete(ws.leaseMemBaseline, l.ID)
 	delete(ws.pendingDrainRetry, l.ID)
+	delete(ws.pendingTerminalReceipt, l.ID)
+	delete(ws.leaseCgroupID, l.ID)
+	delete(ws.leaseCountersLost, l.ID)
+	delete(ws.pendingThrottleRetry, l.ID)
 
 	waits, err := loadLeaseWaits(ctx, tx, l.ID)
 	if err != nil {
@@ -285,17 +320,40 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 
 	next := d.ws.clone()
 	res := req.phaseBResult
-	var toStop []string
+	var toStop []cleanupReq
+	var verifiedCommitted []string
 	var committedSnap *readSnapshot
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 
+		for _, lid := range res.countersLostIDs {
+			next.leaseCountersLost[lid] = true
+		}
+
 		for _, lid := range res.verifiedIDs {
+			l, lerr := q.GetLeaseByID(req.ctx, lid)
+			if lerr != nil {
+				if errors.Is(lerr, sql.ErrNoRows) {
+					continue
+				}
+				return lerr
+			}
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if !d.markSliceVerifiedInMem(lid, sn, res.verifiedGens[lid], res.rescanGen, true) {
+				continue
+			}
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET verified_epoch = ?
 				WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, lid); err != nil {
 				return err
+			}
+			verifiedCommitted = append(verifiedCommitted, lid)
+			if cgID, ok := res.verifiedCgroup[lid]; ok && cgID.valid {
+				if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+					next.leaseCountersLost[lid] = true
+				}
+				next.leaseCgroupID[lid] = cgID
 			}
 		}
 		for lid, base := range res.memBaselines {
@@ -315,13 +373,14 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 				continue
 			}
 			toState, er := drainingFinalState(l.EndReason.String)
-			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, sliceUsage{measured: false}, nowBootMs, nowWallMs); err != nil {
+			u := effectiveTerminalUsage(&next, l.ID, sliceUsage{measured: false})
+			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
 			leasesEndedB++
 		}
 
-		for lid, u := range res.emptyDrainUsage {
+		for lid, rawU := range res.emptyDrainUsage {
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -333,10 +392,11 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 				continue
 			}
 			toState, er := drainingFinalState(l.EndReason.String)
+			u := effectiveTerminalUsage(&next, l.ID, rawU)
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
-			toStop = append(toStop, leaseSliceName(enum.Class(l.Class), l.ID))
+			toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
 			leasesEndedB++
 		}
 
@@ -360,9 +420,11 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 		next.unleasedSlices = newUnleased
 
 		next.recovering = false
+		next.modePrereqsOK = res.modePrereqsOK
 		next.dbusReachable = true
 		next.classSlicesPresent = true
 		next.lastReconcileBootMs = nowBootMs
+		next.lastPeriodicReinspectBootMs = nowBootMs
 
 		if _, err := tx.ExecContext(req.ctx,
 			"UPDATE daemon_starts SET reclaim_done_at_ms = ? WHERE epoch = ?",
@@ -392,18 +454,22 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
+		for _, lid := range verifiedCommitted {
+			d.markLeaseUnverifiedInMem(lid)
+		}
 		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit phase B"}}
 	}
 
+	d.finishWatcherRescan(res.rescanGen)
 	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
 	d.setCgroupHealth(true, true)
 	d.broadcast()
 
-	for _, sn := range toStop {
-		d.enqueueStopSlice(sn)
+	for _, cr := range toStop {
+		d.enqueueStopSlice(cr)
 	}
 	d.launchPrepIfPending()
 	return writerResp{status: http.StatusOK}
@@ -436,6 +502,8 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	var outcome prepCommitOutcome
 	var finalView contractv1.LeaseView
 	var committedSnap *readSnapshot
+	var prepFailedLeaseID string
+	var markedVerified bool
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
@@ -448,11 +516,44 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			return err
 		}
 
-		if pf.sliceOK {
-			// ADR-0001 §7.1 step 4: recheck session active, lease queued, class not paused, fit.
+		// Record populated orphan discovered during prep adoption check (R6-2).
+		if pf.orphanPopulated != "" {
+			if _, exists := next.unleasedSlices[pf.orphanPopulated]; !exists {
+				us := contractv1.UnleasedSlice{
+					Unit:      contractv1.UnitName(pf.orphanPopulated),
+					Populated: true,
+					FirstSeen: tsFromMs(nowWallMs),
+				}
+				next.unleasedSlices[pf.orphanPopulated] = us
+				if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindOrphanSlice, nil, nil, us); err != nil {
+					return err
+				}
+			}
+		}
+
+		sliceOK := pf.sliceOK
+		if sliceOK {
+			// R6-3: Confirm no removal or watcher rescan invalidated this slice while prep was in flight.
+			if !d.markSliceVerifiedInMem(l.ID, pf.sliceName, pf.verifiedGen, pf.verifiedRGen, false) {
+				sliceOK = false
+				if pf.failOp == "" {
+					pf.failOp = contractv1.EnforcementPayloadOperationStartUnit
+				}
+				if pf.failErr == "" {
+					pf.failErr = "slice invalidated before grant commit"
+				}
+			} else {
+				markedVerified = true
+			}
+		}
+
+		if sliceOK {
+			// ADR-0001 §7.1 step 4 + R6-9 + R6-12: recheck session active & not expired, lease queued,
+			// enforcement prerequisites healthy, class not paused, fit.
 			canGrant := false
-			if contractv1.SessionState(s.State) == contractv1.SessionStateActive &&
-				contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
+			sessDeadline, hasDL := next.sessionDeadlines[s.ID]
+			sessAlive := contractv1.SessionState(s.State) == contractv1.SessionStateActive && (!hasDL || sessDeadline > nowBootMs)
+			if sessAlive && contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
 				pSnap, _, _, _, _, err := d.buildPolicySnapshotTx(req.ctx, tx, mem, next.hasGPU, next.leaseGrantedBoot, next.leasePublished, &next.gpuLockDelayUntilBoot, next.cgroupInput())
 				if err != nil {
 					return err
@@ -505,6 +606,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				next.leaseGrantedBoot[l.ID] = nowBootMs
 				delete(next.leaseRetryAt, l.ID)
 				delete(next.leasePublished, l.ID)
+				if pf.cgID.valid {
+					next.leaseCgroupID[l.ID] = pf.cgID
+				}
 				if pf.hasInitialMemEv {
 					next.leaseMemBaseline[l.ID] = pf.initialMemEv
 				}
@@ -534,8 +638,15 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				outcome = prepOutcomeAborted
 			}
 		} else {
-			// Slice could not be made: emit one enforcement_error and set 5 s retry backoff (ADR-0001 §7.1 step 4, pinned rule 5).
-			next.leaseRetryAt[l.ID] = nowBootMs + prepRetryDelayMs
+			// Slice could not be made: emit one enforcement_error (ADR-0001 §7.1 step 4, pinned rule 5).
+			// R6-13: If this is a try-once request (wait_timeout_s == 0), end it in this pass via
+			// one-shot prepFailedLeaseID without ever inserting a retry timer into next.leaseRetryAt.
+			if l.WaitTimeoutS.Valid && l.WaitTimeoutS.Int64 == 0 {
+				delete(next.leaseRetryAt, l.ID)
+				prepFailedLeaseID = l.ID
+			} else {
+				next.leaseRetryAt[l.ID] = nowBootMs + prepRetryDelayMs
+			}
 			op := pf.failOp
 			if op == "" {
 				op = contractv1.EnforcementPayloadOperationStartUnit
@@ -551,7 +662,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		}
 
 		// Run scheduler pass (may time out failed try-once, update waits, or pick the next lease to prepare).
-		if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
+		if err := d.runPassTxWithFailed(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall, prepFailedLeaseID); err != nil {
 			return err
 		}
 		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
@@ -572,6 +683,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		return err
 	})
 	if err != nil {
+		if markedVerified {
+			d.markLeaseUnverifiedInMem(pf.leaseID)
+		}
 		// ADR-0001 §7.1 step 5, S-4: failed grant commit leaves lease queued, health failing, retries after 5 s.
 		d.recordWriteErr(req.ctx, err)
 		d.ws.preparing = nil
@@ -602,6 +716,10 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 
 func leaseFitsNow(s policy.Snapshot, l store.Lease) bool {
 	if s.Recovering || s.Paused[enum.Class(l.Class)] {
+		return false
+	}
+	// R6-9: Missing cgroup delegation blocks grants in leaseFitsNow as well as policy.Pass.
+	if s.Mode == enum.ModeCgroup && s.EnforcementDown {
 		return false
 	}
 	var usedCPU int
@@ -644,20 +762,6 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		mem = d.ws.lastValidMem
 	}
 
-	// Filter verifiedIDs against current sliceRemovalGen so a stale inspection cannot overwrite a fresh removal.
-	var validVerified []string
-	staleMismatch := false
-	for _, lid := range res.verifiedIDs {
-		if d.ws.sliceRemovalGen[lid] == res.verifiedGens[lid] {
-			validVerified = append(validVerified, lid)
-		} else {
-			staleMismatch = true
-		}
-	}
-	if staleMismatch {
-		d.triggerReconcile()
-	}
-
 	// Check if any new populated orphans appeared.
 	var newOrphans []string
 	for _, unitName := range res.orphanPopulated {
@@ -666,9 +770,10 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		}
 	}
 
-	needWrite := len(validVerified) > 0 || len(res.missingDrainIDs) > 0 || len(newOrphans) > 0
+	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
+	needWrite := len(res.verifiedIDs) > 0 || len(res.invalidatedIDs) > 0 || len(res.missingDrainIDs) > 0 ||
+		len(res.emptyDrainUsage) > 0 || len(newOrphans) > 0 || (prereqsChanged && res.modePrereqsOK)
 	if !needWrite {
-		// Update unleasedSlices map (e.g. an orphan was stopped) without a DB write.
 		updated := make(map[string]contractv1.UnleasedSlice, len(res.orphanPopulated))
 		for _, unitName := range res.orphanPopulated {
 			if prev, ok := d.ws.unleasedSlices[unitName]; ok {
@@ -676,12 +781,19 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			}
 		}
 		d.ws.unleasedSlices = updated
+		d.ws.modePrereqsOK = res.modePrereqsOK
 		for lid, base := range res.memBaselines {
 			d.ws.leaseMemBaseline[lid] = base
+		}
+		for _, lid := range res.countersLostIDs {
+			d.ws.leaseCountersLost[lid] = true
 		}
 		if res.dbusOK {
 			d.ws.dbusReachable = true
 			d.setCgroupHealth(true, d.ws.classSlicesPresent)
+		}
+		if res.fullRescan {
+			d.finishWatcherRescan(res.rescanGen)
 		}
 		d.publishSnapshotNoTx()
 		return writerResp{status: http.StatusOK}
@@ -693,20 +805,56 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 	}
 
 	next := d.ws.clone()
+	var toStop []cleanupReq
+	var verifiedCommitted []string
+	var staleMismatch bool
 	var committedSnap *readSnapshot
+
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
-		for _, lid := range validVerified {
+		for _, lid := range res.countersLostIDs {
+			next.leaseCountersLost[lid] = true
+		}
+		for _, lid := range res.invalidatedIDs {
+			if _, err := tx.ExecContext(req.ctx, `
+				UPDATE leases SET verified_epoch = NULL
+				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
+				return err
+			}
+		}
+		for _, lid := range res.verifiedIDs {
+			l, lerr := q.GetLeaseByID(req.ctx, lid)
+			if lerr != nil {
+				if errors.Is(lerr, sql.ErrNoRows) {
+					continue
+				}
+				return lerr
+			}
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if !d.markSliceVerifiedInMem(lid, sn, res.verifiedGens[lid], res.rescanGen, res.fullRescan) {
+				staleMismatch = true
+				continue
+			}
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET verified_epoch = ?
 				WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, lid); err != nil {
 				return err
 			}
+			verifiedCommitted = append(verifiedCommitted, lid)
+			if cgID, ok := res.verifiedCgroup[lid]; ok && cgID.valid {
+				if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+					next.leaseCountersLost[lid] = true
+				}
+				next.leaseCgroupID[lid] = cgID
+			}
 		}
 		for lid, base := range res.memBaselines {
 			next.leaseMemBaseline[lid] = base
 		}
-		freed := false
+
+		needPass := prereqsChanged && res.modePrereqsOK
+		next.modePrereqsOK = res.modePrereqsOK
+
 		for _, lid := range res.missingDrainIDs {
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
@@ -719,10 +867,31 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				continue
 			}
 			toState, er := drainingFinalState(l.EndReason.String)
-			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, sliceUsage{measured: false}, nowBootMs, nowWallMs); err != nil {
+			u := effectiveTerminalUsage(&next, l.ID, sliceUsage{measured: false})
+			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
-			freed = true
+			needPass = true
+		}
+
+		for lid, rawU := range res.emptyDrainUsage {
+			l, err := q.GetLeaseByID(req.ctx, lid)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return err
+			}
+			if contractv1.LeaseState(l.State) != contractv1.LeaseStateDraining {
+				continue
+			}
+			toState, er := drainingFinalState(l.EndReason.String)
+			u := effectiveTerminalUsage(&next, l.ID, rawU)
+			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
+				return err
+			}
+			toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
+			needPass = true
 		}
 
 		updated := make(map[string]contractv1.UnleasedSlice, len(res.orphanPopulated))
@@ -745,7 +914,175 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		if res.dbusOK {
 			next.dbusReachable = true
 		}
-		if freed {
+		if needPass {
+			if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
+				return err
+			}
+		}
+		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
+			return err
+		}
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		return err
+	})
+	if err != nil {
+		for _, lid := range verifiedCommitted {
+			d.markLeaseUnverifiedInMem(lid)
+		}
+		d.recordWriteErr(req.ctx, err)
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply live reconcile"}}
+	}
+
+	for _, lid := range res.invalidatedIDs {
+		d.clearInvalidationPending(lid)
+	}
+	if res.fullRescan && len(res.invalidatedIDs) == 0 && !staleMismatch {
+		d.finishWatcherRescan(res.rescanGen)
+	}
+	d.ws = next
+	d.snap.Store(committedSnap)
+	d.setDBWritable(true)
+	if res.dbusOK {
+		d.setCgroupHealth(true, d.ws.classSlicesPresent)
+	}
+	d.broadcast()
+	for _, cr := range toStop {
+		d.enqueueStopSlice(cr)
+	}
+	if staleMismatch {
+		d.triggerReconcile()
+	}
+	d.launchPrepIfPending()
+	return writerResp{status: http.StatusOK}
+}
+
+func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
+	res := req.periodicResult
+	nowWall := d.opts.Clock.Wall()
+	nowWallMs := nowWall.UnixMilli()
+	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+
+	mem := req.mem
+	if mem.totalMiB <= 0 {
+		mem = d.ws.lastValidMem
+	}
+
+	// Track cgroup identity changes (R6-15) and check whether any memory throttle event grew.
+	var throttlePayloads []memoryEventsPayload
+	for lid, mp := range res.memEvents {
+		prev := d.ws.leaseMemBaseline[lid]
+		if mp.ev.high > prev.high || mp.ev.max > prev.max {
+			throttlePayloads = append(throttlePayloads, mp)
+		}
+	}
+
+	prereqsChanged := res.modePrereqsOK != d.ws.modePrereqsOK
+	needWrite := len(res.invalidatedIDs) > 0 || len(res.emptyDrainUsage) > 0 ||
+		len(res.missingDrainIDs) > 0 || len(throttlePayloads) > 0 || (prereqsChanged && res.modePrereqsOK)
+
+	if !needWrite {
+		changed := false
+		if prereqsChanged {
+			d.ws.modePrereqsOK = res.modePrereqsOK
+			changed = true
+		}
+		for lid, cgID := range res.cgIDs {
+			if cgID.valid {
+				if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+					d.ws.leaseCountersLost[lid] = true
+				}
+				d.ws.leaseCgroupID[lid] = cgID
+			}
+		}
+		for lid, mp := range res.memEvents {
+			d.ws.leaseMemBaseline[lid] = mp.ev
+		}
+		if changed {
+			d.publishSnapshotNoTx()
+		}
+		return writerResp{status: http.StatusOK}
+	}
+
+	idSrc, err := d.newEventIDSource()
+	if err != nil {
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
+	}
+
+	next := d.ws.clone()
+	next.modePrereqsOK = res.modePrereqsOK
+	for lid, cgID := range res.cgIDs {
+		if cgID.valid {
+			if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+				next.leaseCountersLost[lid] = true
+			}
+			next.leaseCgroupID[lid] = cgID
+		}
+	}
+	var toStop []cleanupReq
+	var committedSnap *readSnapshot
+
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		q := store.NewQueries(tx)
+
+		for _, lid := range res.invalidatedIDs {
+			if _, err := tx.ExecContext(req.ctx, `
+				UPDATE leases SET verified_epoch = NULL
+				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
+				return err
+			}
+		}
+
+		needPass := prereqsChanged && res.modePrereqsOK
+
+		for _, lid := range res.missingDrainIDs {
+			l, err := q.GetLeaseByID(req.ctx, lid)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return err
+			}
+			if contractv1.LeaseState(l.State) != contractv1.LeaseStateDraining {
+				continue
+			}
+			toState, er := drainingFinalState(l.EndReason.String)
+			u := effectiveTerminalUsage(&next, l.ID, sliceUsage{measured: false})
+			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
+				return err
+			}
+			needPass = true
+		}
+
+		for lid, rawU := range res.emptyDrainUsage {
+			l, err := q.GetLeaseByID(req.ctx, lid)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return err
+			}
+			if contractv1.LeaseState(l.State) != contractv1.LeaseStateDraining {
+				continue
+			}
+			toState, er := drainingFinalState(l.EndReason.String)
+			u := effectiveTerminalUsage(&next, l.ID, rawU)
+			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
+				return err
+			}
+			toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
+			needPass = true
+		}
+
+		for _, mp := range throttlePayloads {
+			if err := d.applyThrottleAlertTx(req.ctx, tx, idSrc, &next, mp, nowWallMs); err != nil {
+				return err
+			}
+		}
+		for lid, mp := range res.memEvents {
+			next.leaseMemBaseline[lid] = mp.ev
+		}
+
+		if needPass {
 			if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 				return err
 			}
@@ -758,249 +1095,286 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 	})
 	if err != nil {
 		d.recordWriteErr(req.ctx, err)
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply live reconcile"}}
+		for lid, rawU := range res.emptyDrainUsage {
+			if _, ok := d.ws.pendingTerminalReceipt[lid]; !ok {
+				d.ws.pendingTerminalReceipt[lid] = effectiveTerminalUsage(&d.ws, lid, rawU)
+			}
+			d.ws.pendingDrainRetry[lid] = true
+		}
+		for _, mp := range throttlePayloads {
+			d.ws.pendingThrottleRetry[mp.leaseID] = mp
+		}
+		d.publishSnapshotNoTx()
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply periodic reinspect"}}
 	}
 
+	for _, lid := range res.invalidatedIDs {
+		d.clearInvalidationPending(lid)
+	}
 	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
-	if res.dbusOK {
-		d.setCgroupHealth(true, d.ws.classSlicesPresent)
-	}
 	d.broadcast()
+	for _, cr := range toStop {
+		d.enqueueStopSlice(cr)
+	}
 	d.launchPrepIfPending()
 	return writerResp{status: http.StatusOK}
 }
 
-// handleCgroupEvent processes one inotify event on the writer goroutine.
-// Every CgroupFS read happens strictly BEFORE store.Write. Returns an error only if a DB commit failed.
-func (d *Daemon) handleCgroupEvent(ev CgroupEvent) error {
-	sliceName, fileName, ok := leaseSliceFromEventPath(ev.Path)
-	if !ok {
-		return nil
-	}
-	_, leaseID, ok := parseLeaseSliceName(sliceName)
-	if !ok {
-		return nil
-	}
-
-	// Read current lease row read-only.
-	var l store.Lease
-	var found bool
-	if err := d.opts.Store.Read(d.lifeCtx, func(tx store.Tx) error {
-		row, err := store.NewQueries(tx).GetLeaseByID(d.lifeCtx, leaseID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		l = row
-		found = true
-		return nil
-	}); err != nil || !found {
-		return nil
-	}
-
-	st := contractv1.LeaseState(l.State)
-	if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-		return nil
-	}
-
-	if ev.Removed {
-		return d.handleSliceRemovedEvent(l)
-	}
-
-	switch fileName {
-	case "cgroup.events":
-		if st == contractv1.LeaseStateDraining {
-			return d.handleDrainingSliceEvent(l, sliceName)
-		}
-	case "memory.events":
-		return d.handleMemoryEventsEvent(l, sliceName)
-	}
-	return nil
-}
-
-func (d *Daemon) handleSliceRemovedEvent(l store.Lease) error {
-	// Skip duplicate removal events (e.g., both cgroup.events and memory.events removed for the same slice).
-	if !l.VerifiedEpoch.Valid {
-		return nil
-	}
-
+func (d *Daemon) handleSliceRemovedCmd(req writerReq) writerResp {
+	ev := req.sliceRemovedEv
 	next := d.ws.clone()
-	next.sliceRemovalGen[l.ID]++
+	next.sliceRemovalGen[ev.leaseID] = ev.gen
 	var committedSnap *readSnapshot
-	err := d.storeWrite(d.lifeCtx, func(tx store.Tx) error {
-		if _, err := tx.ExecContext(d.lifeCtx, `
+
+	err := d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if _, err := tx.ExecContext(req.ctx, `
 			UPDATE leases SET verified_epoch = NULL
-			WHERE id = ? AND state IN ('granted', 'draining')`, l.ID); err != nil {
+			WHERE id = ? AND state IN ('granted', 'draining')`, ev.leaseID); err != nil {
 			return err
 		}
 		var err error
-		committedSnap, err = d.captureSnapshotTx(d.lifeCtx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(d.lifeCtx, err)
-		return err
+		// R6-3: Even when the DB write fails, in-memory unverifiedInMem & invalidationPending remain armed!
+		d.recordWriteErr(req.ctx, err)
+		d.triggerReconcile()
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to record slice removal"}}
 	}
+
+	d.clearInvalidationPending(ev.leaseID)
 	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
 	d.triggerReconcile()
-	return nil
+	return writerResp{status: http.StatusOK}
 }
 
-func (d *Daemon) handleDrainingSliceEvent(l store.Lease, sliceName string) error {
-	exists, populated, err := readSlicePopulated(d.opts.CgroupFS, sliceName)
-	if err != nil {
-		return nil
+func (d *Daemon) handleWatcherRescanCmd(req writerReq) writerResp {
+	pending := d.listInvalidationPending()
+	if len(pending) == 0 {
+		return writerResp{status: http.StatusOK}
 	}
-	if populated {
-		return nil
+	next := d.ws.clone()
+	var committedSnap *readSnapshot
+	err := d.storeWrite(req.ctx, func(tx store.Tx) error {
+		for _, lid := range pending {
+			if _, err := tx.ExecContext(req.ctx, `
+				UPDATE leases SET verified_epoch = NULL
+				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
+				return err
+			}
+		}
+		var err error
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		return err
+	})
+	if err != nil {
+		d.recordWriteErr(req.ctx, err)
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to invalidate leases on watcher rescan"}}
+	}
+	for _, lid := range pending {
+		d.clearInvalidationPending(lid)
+	}
+	d.ws = next
+	d.snap.Store(committedSnap)
+	d.setDBWritable(true)
+	d.broadcast()
+	return writerResp{status: http.StatusOK}
+}
+
+func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
+	ev := req.cgroupEventsEv
+	// R6-1: Fail closed on populated or unknown cgroup.events; on popAbsent trigger reconcile to confirm with systemd (R6-7).
+	switch ev.obs.pop {
+	case popPopulated, popUnknown:
+		return writerResp{status: http.StatusOK}
+	case popAbsent:
+		d.triggerReconcile()
+		return writerResp{status: http.StatusOK}
+	case popEmpty:
 	}
 
-	// Read receipt files ONCE from CgroupFS before the terminal commit (ADR-0001 §13, pinned rule 6).
-	var u sliceUsage
-	if exists {
-		u = readSliceUsage(d.opts.CgroupFS, sliceName)
-	}
-
-	mem, err := readMemInfo(d.opts.ProcFS)
-	if err != nil {
+	mem := req.mem
+	if mem.totalMiB <= 0 {
 		mem = d.ws.lastValidMem
-	} else {
-		d.ws.lastValidMem = mem
 	}
 
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
-		return err
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
 	}
+
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	next := d.ws.clone()
+	if ev.obs.cgID.valid {
+		if prevID, had := next.leaseCgroupID[ev.leaseID]; had && prevID.replacedBy(ev.obs.cgID) {
+			next.leaseCountersLost[ev.leaseID] = true
+		}
+	}
+	finalUsage := effectiveTerminalUsage(&next, ev.leaseID, ev.obs.usage)
+
+	var ended bool
 	var committedSnap *readSnapshot
-	err = d.storeWrite(d.lifeCtx, func(tx store.Tx) error {
-		cur, err := store.NewQueries(tx).GetLeaseByID(d.lifeCtx, l.ID)
+
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		cur, err := store.NewQueries(tx).GetLeaseByID(req.ctx, ev.leaseID)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
 			return err
 		}
 		if contractv1.LeaseState(cur.State) != contractv1.LeaseStateDraining {
 			return nil
 		}
 		toState, er := drainingFinalState(cur.EndReason.String)
-		if err := d.endGrantedLeaseWithUsageTx(d.lifeCtx, tx, idSrc, &next, cur, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
+		if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, cur, toState, er, nil, finalUsage, nowBootMs, nowWallMs); err != nil {
 			return err
 		}
-		if err := d.runPassTx(d.lifeCtx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
+		ended = true
+		if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
-		if err := d.refreshAlertsTx(d.lifeCtx, tx, &next, nowBootMs); err != nil {
+		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
 			return err
 		}
-		committedSnap, err = d.captureSnapshotTx(d.lifeCtx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(d.lifeCtx, err)
-		d.ws.pendingDrainRetry[l.ID] = true
-		return err
+		d.recordWriteErr(req.ctx, err)
+		// R6-15: Cache the single-read receipt so retries replay it unchanged.
+		d.ws.pendingTerminalReceipt[ev.leaseID] = finalUsage
+		d.ws.pendingDrainRetry[ev.leaseID] = true
+		d.publishSnapshotNoTx()
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit drain end"}}
+	}
+
+	if !ended {
+		return writerResp{status: http.StatusOK}
 	}
 
 	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
-
 	// Stop the slice ONLY AFTER the terminal commit (pinned rule 6).
-	if exists {
-		d.enqueueStopSlice(sliceName)
-	}
+	d.enqueueStopSlice(cleanupReq{sliceName: ev.sliceName})
 	d.launchPrepIfPending()
-	return nil
+	return writerResp{status: http.StatusOK}
 }
 
-func (d *Daemon) handleMemoryEventsEvent(l store.Lease, sliceName string) error {
-	if l.MemThrottleAlertedAtMs.Valid {
-		return nil
-	}
-	ev, curBytes, err := readSliceMemEvents(d.opts.CgroupFS, sliceName)
+func (d *Daemon) applyThrottleAlertTx(
+	ctx context.Context,
+	tx store.Tx,
+	idSrc *uuidv7Source,
+	ws *writerState,
+	mp memoryEventsPayload,
+	nowWallMs int64,
+) error {
+	l, err := store.NewQueries(tx).GetLeaseByID(ctx, mp.leaseID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			delete(ws.pendingThrottleRetry, mp.leaseID)
+			return nil
+		}
+		return err
+	}
+	st := contractv1.LeaseState(l.State)
+	if (st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining) || l.MemThrottleAlertedAtMs.Valid {
+		delete(ws.pendingThrottleRetry, mp.leaseID)
 		return nil
 	}
-	prev := d.ws.leaseMemBaseline[l.ID]
-	d.ws.leaseMemBaseline[l.ID] = ev
-	if ev.high <= prev.high && ev.max <= prev.max {
-		return nil
-	}
-
 	memHighMiB := int(l.MemMib)
 	if l.MemHighMib.Valid && l.MemHighMib.Int64 >= 1 {
 		memHighMiB = int(l.MemHighMib.Int64)
 	}
 	if memHighMiB < 1 {
+		delete(ws.pendingThrottleRetry, mp.leaseID)
 		return nil
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE leases SET mem_throttle_alerted_at_ms = ?
+		WHERE id = ? AND mem_throttle_alerted_at_ms IS NULL AND state IN ('granted', 'draining')`,
+		nowWallMs, l.ID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseMemThrottled, &l.ID, &l.SessionID, contractv1.ThrottlePayload{
+			MemHighEvents:   int(mp.ev.high),
+			MemMaxEvents:    int(mp.ev.max),
+			MemOomKills:     int(mp.ev.oomKill),
+			MemHighMiB:      memHighMiB,
+			MemCurrentBytes: int(mp.curBytes),
+		}); err != nil {
+			return err
+		}
+	}
+	ws.leaseMemBaseline[l.ID] = mp.ev
+	delete(ws.pendingThrottleRetry, l.ID)
+	return nil
+}
+
+func (d *Daemon) handleMemoryEventsCmd(req writerReq) writerResp {
+	mp := req.memoryEventsEv
+	prev := d.ws.leaseMemBaseline[mp.leaseID]
+	if mp.ev.high <= prev.high && mp.ev.max <= prev.max {
+		d.ws.leaseMemBaseline[mp.leaseID] = mp.ev
+		return writerResp{status: http.StatusOK}
 	}
 
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
-		return err
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
 	}
 	nowWallMs := d.opts.Clock.Wall().UnixMilli()
+	// R6-17: Stage leaseMemBaseline on next (never mutate d.ws before commit succeeds).
 	next := d.ws.clone()
 	var committedSnap *readSnapshot
 
-	err = d.storeWrite(d.lifeCtx, func(tx store.Tx) error {
-		res, err := tx.ExecContext(d.lifeCtx, `
-			UPDATE leases SET mem_throttle_alerted_at_ms = ?
-			WHERE id = ? AND mem_throttle_alerted_at_ms IS NULL AND state IN ('granted', 'draining')`,
-			nowWallMs, l.ID)
-		if err != nil {
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if err := d.applyThrottleAlertTx(req.ctx, tx, idSrc, &next, mp, nowWallMs); err != nil {
 			return err
 		}
-		n, _ := res.RowsAffected()
-		if n > 0 {
-			if err := insertEventTx(d.lifeCtx, tx, idSrc, &next, nowWallMs, contractv1.KindLeaseMemThrottled, &l.ID, &l.SessionID, contractv1.ThrottlePayload{
-				MemHighEvents:   int(ev.high),
-				MemMaxEvents:    int(ev.max),
-				MemOomKills:     int(ev.oomKill),
-				MemHighMiB:      memHighMiB,
-				MemCurrentBytes: int(curBytes),
-			}); err != nil {
-				return err
-			}
-		}
-		committedSnap, err = d.captureSnapshotTx(d.lifeCtx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
 		return err
 	})
 	if err != nil {
-		d.recordWriteErr(d.lifeCtx, err)
-		return err
+		d.recordWriteErr(req.ctx, err)
+		// R6-17: Retain failed throttle alert for retry without advancing d.ws.leaseMemBaseline.
+		d.ws.pendingThrottleRetry[mp.leaseID] = mp
+		d.publishSnapshotNoTx()
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit throttle alert"}}
 	}
 
 	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
-	return nil
+	return writerResp{status: http.StatusOK}
 }
 
 // classifyGPUHolders classifies ProcFS GPU holders against active charged GPU leases and computes
-// updated unleased list, tracked holders map, and whether detected/cleared events should fire (pinned rule 13).
+// updated unleased list, tracked holders map, and whether detected/cleared events should fire (pinned rule 13, R6-22).
 func classifyGPUHolders(
 	cgroupRoot string,
 	activeLeases []store.Lease,
 	samples []gpuHolderSample,
-	prevTracked map[int]trackedGPUHolder,
+	prevTracked map[gpuHolderKey]trackedGPUHolder,
 	nowWallMs int64,
 ) (
 	unleased []contractv1.UnleasedGPUHolder,
-	nextTracked map[int]trackedGPUHolder,
+	nextTracked map[gpuHolderKey]trackedGPUHolder,
 	emitDetected bool,
 	emitCleared bool,
 ) {
@@ -1013,12 +1387,15 @@ func classifyGPUHolders(
 		}
 	}
 
-	nextTracked = make(map[int]trackedGPUHolder)
+	nextTracked = make(map[gpuHolderKey]trackedGPUHolder)
 	unleased = make([]contractv1.UnleasedGPUHolder, 0)
 
 	sortedSamples := slices.Clone(samples)
 	slices.SortFunc(sortedSamples, func(a, b gpuHolderSample) int {
-		return cmp.Compare(a.pid, b.pid)
+		if c := cmp.Compare(a.pid, b.pid); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.startTicks, b.startTicks)
 	})
 
 	for _, s := range sortedSamples {
@@ -1033,7 +1410,11 @@ func classifyGPUHolders(
 			continue
 		}
 
-		prev, existed := prevTracked[s.pid]
+		key := gpuHolderKey{pid: s.pid, startTicks: s.startTicks}
+		if _, dup := nextTracked[key]; dup {
+			continue
+		}
+		prev, existed := prevTracked[key]
 		firstSeen := nowWallMs
 		active := false
 		if existed {
@@ -1045,7 +1426,7 @@ func classifyGPUHolders(
 			emitDetected = true
 		}
 
-		nextTracked[s.pid] = trackedGPUHolder{
+		nextTracked[key] = trackedGPUHolder{
 			firstSeenWallMs: firstSeen,
 			hasEngine:       s.hasEngine,
 			lastEngineNs:    s.engineNs,

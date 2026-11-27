@@ -42,6 +42,7 @@ type memSnapshot struct {
 type peerCred struct {
 	uid int
 	pid int
+	pin *peerPin
 }
 
 func isLowerHexByte(c byte) bool {
@@ -62,7 +63,7 @@ func isValidUUID(s string) bool {
 }
 
 func readBootID(procFS fs.FS) (string, error) {
-	data, err := fs.ReadFile(procFS, "sys/kernel/random/boot_id")
+	data, err := readFileBounded(procFS, "sys/kernel/random/boot_id", maxCgroupFileBytes)
 	if err != nil {
 		return "", fmt.Errorf("read boot_id: %w", err)
 	}
@@ -74,7 +75,7 @@ func readBootID(procFS fs.FS) (string, error) {
 }
 
 func readMemInfo(procFS fs.FS) (memSnapshot, error) {
-	data, err := fs.ReadFile(procFS, "meminfo")
+	data, err := readFileBounded(procFS, "meminfo", maxProcFileBytes)
 	if err != nil {
 		return memSnapshot{}, fmt.Errorf("read meminfo: %w", err)
 	}

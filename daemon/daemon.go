@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,12 +13,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/contractv1/enum"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -69,9 +73,32 @@ type Daemon struct {
 	clientSrv *http.Server
 	adminSrv  *http.Server
 
-	cmdCh              chan writerReq
-	reconcileTriggerCh chan struct{}
-	stopSliceCh        chan string
+	cmdCh               chan writerReq
+	reconcileTriggerCh  chan struct{}
+	periodicReinspectCh chan struct{}
+	stopSliceCh         chan cleanupReq
+	eventSyncCh         chan chan struct{}
+	timerHostWorkCh     chan hostReadRequest
+
+	// Crash-only manager failure signaling (R6-8).
+	fatalCh   chan error
+	fatalOnce sync.Once
+
+	// Fixed user-manager identity captured in Phase A (cgroup mode, R6-8).
+	hasManager        bool
+	managerPID        int64
+	managerStartTicks int64
+
+	// Per-slice serialization, generation tracking, and immediate invalidation state (R6-3, R6-4, R6-5).
+	sliceMu              sync.Mutex
+	sliceTrack           map[string]*sliceTrackState
+	rescanGen            uint64
+	watcherRescanPending bool
+	unverifiedInMem      map[string]bool
+	invalidationPending  map[string]bool
+
+	// Monotonic generation counter for GPU scan worker results (R6-14).
+	gpuScanGenSeq atomic.Uint64
 
 	// snap is an immutable committed snapshot swapped atomically by the writer after each commit (R4-6).
 	snap atomic.Pointer[readSnapshot]
@@ -85,6 +112,7 @@ type Daemon struct {
 	dbWritable         bool
 	panicReason        string
 	startupErr         string
+	fatalErr           string
 	dbusReachable      bool
 	classSlicesPresent bool
 
@@ -96,12 +124,26 @@ type Daemon struct {
 	txWrap                func(store.Tx) store.Tx
 	onSSEWriteErr         func(error)
 	onCmdQueued           func()
+	disablePeerPidfd      bool
 	httpReadHeaderTimeout time.Duration
 	httpReadTimeout       time.Duration
 	httpIdleTimeout       time.Duration
 	httpMaxHeaderBytes    int
 	sseWriteTimeout       time.Duration
 	ssePageSize           int
+}
+
+type sliceTrackState struct {
+	gen        uint64
+	prepActive bool
+	stopActive bool
+	stopDone   chan struct{}
+}
+
+type cleanupReq struct {
+	sliceName string
+	gen       uint64
+	checkGen  bool
 }
 
 // New validates cfg and constructs a Daemon without performing any IO.
@@ -120,20 +162,256 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 	}
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		cfg:                cfg,
-		opts:               opts,
-		ownUID:             os.Getuid(),
-		lifeCtx:            lifeCtx,
-		lifeCancel:         lifeCancel,
-		stopCh:             make(chan struct{}),
-		writerDone:         make(chan struct{}),
-		cmdCh:              make(chan writerReq, 64),
-		reconcileTriggerCh: make(chan struct{}, 1),
-		stopSliceCh:        make(chan string, 256),
-		notifyCh:           make(chan struct{}),
-		dbWritable:         true,
+		cfg:                 cfg,
+		opts:                opts,
+		ownUID:              os.Getuid(),
+		lifeCtx:             lifeCtx,
+		lifeCancel:          lifeCancel,
+		stopCh:              make(chan struct{}),
+		writerDone:          make(chan struct{}),
+		cmdCh:               make(chan writerReq, 64),
+		reconcileTriggerCh:  make(chan struct{}, 1),
+		periodicReinspectCh: make(chan struct{}, 1),
+		stopSliceCh:         make(chan cleanupReq, 256),
+		eventSyncCh:         make(chan chan struct{}, 64),
+		timerHostWorkCh:     make(chan hostReadRequest, 1),
+		fatalCh:             make(chan error, 1),
+		sliceTrack:          make(map[string]*sliceTrackState),
+		unverifiedInMem:     make(map[string]bool),
+		invalidationPending: make(map[string]bool),
+		notifyCh:            make(chan struct{}),
+		dbWritable:          true,
 	}
 	return d, nil
+}
+
+// Fatal returns a channel that receives the fatal error if the daemon aborts crash-only
+// (e.g., D-Bus manager disconnect or user-manager identity change while running, R6-8).
+func (d *Daemon) Fatal() <-chan error {
+	return d.fatalCh
+}
+
+func (d *Daemon) triggerFatal(err error) {
+	if err == nil {
+		err = errors.New("daemon: fatal manager failure")
+	}
+	d.fatalOnce.Do(func() {
+		d.healthMu.Lock()
+		d.fatalErr = err.Error()
+		d.dbusReachable = false
+		d.healthMu.Unlock()
+		select {
+		case d.fatalCh <- err:
+		default:
+		}
+		d.stopOnce.Do(func() {
+			d.lifeCancel()
+			close(d.stopCh)
+		})
+	})
+}
+
+func (d *Daemon) checkManagerIdentity() error {
+	if d.cfg.Mode != contractv1.ModeCgroup || !d.hasManager {
+		return nil
+	}
+	pid, ticks, err := readManagerIdentity(d.opts.CgroupFS, d.opts.ProcFS)
+	if err != nil {
+		ferr := fmt.Errorf("manager identity unreadable: %w", err)
+		d.triggerFatal(ferr)
+		return ferr
+	}
+	if pid != d.managerPID || ticks != d.managerStartTicks {
+		ferr := fmt.Errorf("manager identity changed while running: (%d,%d) -> (%d,%d)", d.managerPID, d.managerStartTicks, pid, ticks)
+		d.triggerFatal(ferr)
+		return ferr
+	}
+	return nil
+}
+
+func (d *Daemon) getSliceTrackLocked(sliceName string) *sliceTrackState {
+	st, ok := d.sliceTrack[sliceName]
+	if !ok {
+		st = &sliceTrackState{}
+		d.sliceTrack[sliceName] = st
+	}
+	return st
+}
+
+func (d *Daemon) sliceGen(sliceName string) (gen uint64, rescanGen uint64) {
+	d.sliceMu.Lock()
+	st := d.getSliceTrackLocked(sliceName)
+	gen = st.gen
+	rescanGen = d.rescanGen
+	d.sliceMu.Unlock()
+	return gen, rescanGen
+}
+
+func (d *Daemon) bumpSliceRemoval(sliceName, leaseID string) uint64 {
+	d.sliceMu.Lock()
+	st := d.getSliceTrackLocked(sliceName)
+	st.gen++
+	gen := st.gen
+	if leaseID != "" {
+		d.unverifiedInMem[leaseID] = true
+		d.invalidationPending[leaseID] = true
+	}
+	d.sliceMu.Unlock()
+	return gen
+}
+
+func (d *Daemon) markLeaseUnverifiedInMem(leaseID string) {
+	if leaseID == "" {
+		return
+	}
+	d.sliceMu.Lock()
+	d.unverifiedInMem[leaseID] = true
+	d.invalidationPending[leaseID] = true
+	d.sliceMu.Unlock()
+}
+
+func (d *Daemon) bumpWatcherRescan(activeLeaseIDs []string) uint64 {
+	d.sliceMu.Lock()
+	d.rescanGen++
+	rg := d.rescanGen
+	d.watcherRescanPending = true
+	for _, lid := range activeLeaseIDs {
+		d.unverifiedInMem[lid] = true
+		d.invalidationPending[lid] = true
+	}
+	d.sliceMu.Unlock()
+	return rg
+}
+
+func (d *Daemon) isWatcherRescanPending() bool {
+	d.sliceMu.Lock()
+	v := d.watcherRescanPending
+	d.sliceMu.Unlock()
+	return v
+}
+
+func (d *Daemon) markSliceVerifiedInMem(leaseID, sliceName string, gen, rgen uint64, allowDuringRescan bool) bool {
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	st := d.getSliceTrackLocked(sliceName)
+	if st.gen != gen || d.rescanGen != rgen {
+		return false
+	}
+	if !allowDuringRescan && d.watcherRescanPending {
+		return false
+	}
+	delete(d.unverifiedInMem, leaseID)
+	delete(d.invalidationPending, leaseID)
+	return true
+}
+
+func (d *Daemon) finishWatcherRescan(rgen uint64) {
+	d.sliceMu.Lock()
+	if d.rescanGen == rgen {
+		d.watcherRescanPending = false
+	}
+	d.sliceMu.Unlock()
+}
+
+func (d *Daemon) clearInvalidationPending(leaseID string) {
+	d.sliceMu.Lock()
+	delete(d.invalidationPending, leaseID)
+	d.sliceMu.Unlock()
+}
+
+func (d *Daemon) listInvalidationPending() []string {
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	if len(d.invalidationPending) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(d.invalidationPending))
+	for lid := range d.invalidationPending {
+		out = append(out, lid)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (d *Daemon) isConfirmBlockedInMem(leaseID string) bool {
+	d.sliceMu.Lock()
+	blocked := d.watcherRescanPending || d.unverifiedInMem[leaseID]
+	d.sliceMu.Unlock()
+	return blocked
+}
+
+func (d *Daemon) beginSlicePrep(ctx context.Context, sliceName string) (gen uint64, rgen uint64, ok bool) {
+	for {
+		d.sliceMu.Lock()
+		st := d.getSliceTrackLocked(sliceName)
+		if !st.stopActive {
+			st.prepActive = true
+			st.gen++
+			gen = st.gen
+			rgen = d.rescanGen
+			d.sliceMu.Unlock()
+			return gen, rgen, true
+		}
+		done := st.stopDone
+		d.sliceMu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return 0, 0, false
+		}
+	}
+}
+
+func (d *Daemon) endSlicePrep(sliceName string) {
+	d.sliceMu.Lock()
+	if st, ok := d.sliceTrack[sliceName]; ok {
+		st.prepActive = false
+	}
+	d.sliceMu.Unlock()
+}
+
+func (d *Daemon) tryBeginSliceStop(sliceName string, expectedGen uint64, checkGen bool) bool {
+	// Never stop a slice belonging to a currently charged or preparing lease.
+	if snap := d.snap.Load(); snap != nil {
+		if snap.preparing != nil {
+			for _, l := range snap.activeLeases {
+				if l.ID == snap.preparing.LeaseID && leaseSliceName(enum.Class(l.Class), l.ID) == sliceName {
+					return false
+				}
+			}
+		}
+		for _, l := range snap.activeLeases {
+			st := contractv1.LeaseState(l.State)
+			if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) &&
+				leaseSliceName(enum.Class(l.Class), l.ID) == sliceName {
+				return false
+			}
+		}
+	}
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	st := d.getSliceTrackLocked(sliceName)
+	if st.prepActive || st.stopActive {
+		return false
+	}
+	if checkGen && st.gen != expectedGen {
+		return false
+	}
+	st.stopActive = true
+	st.stopDone = make(chan struct{})
+	return true
+}
+
+func (d *Daemon) endSliceStop(sliceName string) {
+	d.sliceMu.Lock()
+	if st, ok := d.sliceTrack[sliceName]; ok && st.stopActive {
+		st.stopActive = false
+		if st.stopDone != nil {
+			close(st.stopDone)
+			st.stopDone = nil
+		}
+	}
+	d.sliceMu.Unlock()
 }
 
 func (d *Daemon) isStopping() bool {
@@ -252,19 +530,56 @@ func readHostFacts(ctx context.Context, mode contractv1.Mode, procFS, devFS, cgF
 
 type peerProbeResult struct {
 	deadSessions map[string]bool
-	leaseState   map[string]preReadSliceState
+	leaseState   map[string]sliceObservation
 }
 
-type preReadSliceState struct {
-	exists    bool
-	populated bool
-	usage     sliceUsage
+func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) error {
+	var conflicting []string
+	var otherMode string
+	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
+		q := store.NewQueries(tx)
+		prev, err := q.GetLatestDaemonStart(ctx)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if prev.BootID != bootID {
+			// New boot resets every surviving lease in phase A; mode change is safe.
+			return nil
+		}
+		active, err := q.ListActiveLeases(ctx)
+		if err != nil {
+			return err
+		}
+		for _, l := range active {
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
+			if l.Mode.Valid && contractv1.Mode(l.Mode.String) != d.cfg.Mode {
+				conflicting = append(conflicting, l.ID)
+				otherMode = l.Mode.String
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("daemon: check surviving lease modes: %w", err)
+	}
+	if len(conflicting) > 0 {
+		slices.Sort(conflicting)
+		return fmt.Errorf("daemon: refusing mode change to %s while non-terminal leases granted under %s survive: %s",
+			d.cfg.Mode, otherMode, strings.Join(conflicting, ", "))
+	}
+	return nil
 }
 
 func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error) {
 	res := peerProbeResult{
 		deadSessions: make(map[string]bool),
-		leaseState:   make(map[string]preReadSliceState),
+		leaseState:   make(map[string]sliceObservation),
 	}
 	var peerSessions []store.Session
 	var leasesBySess map[string][]store.Lease
@@ -307,12 +622,8 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 				for _, l := range leasesBySess[s.ID] {
 					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
 						sn := leaseSliceName(contractv1.Class(l.Class), l.ID)
-						ex, pop, rerr := readSlicePopulated(d.opts.CgroupFS, sn)
-						st := preReadSliceState{exists: ex, populated: pop}
-						if rerr == nil && ex && !pop {
-							st.usage = readSliceUsage(d.opts.CgroupFS, sn)
-						}
-						res.leaseState[l.ID] = st
+						obs := d.observeSliceForRelease(sn, false)
+						res.leaseState[l.ID] = obs
 					}
 				}
 			}
@@ -427,6 +738,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
+	// R6-6: Refuse mode change before mutating DB if incompatible leases survive on this boot.
+	if err := d.checkModeSwitchConflict(startCtx, facts.bootID); err != nil {
+		d.setStartupFailure(err.Error())
+		cleanup()
+		return err
+	}
+
 	// Probe active peer-bound sessions via PidWatcher outside any write transaction (ADR-0001 §8, S-15 step 7).
 	peerProbe, err := d.probePeerSessions(startCtx)
 	if err != nil {
@@ -450,13 +768,25 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	d.wg.Add(1)
+	d.hasManager = facts.hasManager
+	d.managerPID = facts.managerPID
+	d.managerStartTicks = facts.managerStartTicks
+
+	d.wg.Add(2)
 	go func() {
 		defer d.wg.Done()
 		d.writerLoop()
 	}()
+	go func() {
+		defer d.wg.Done()
+		d.timerHostWorkerLoop()
+	}()
 	if d.cfg.Mode == contractv1.ModeCgroup {
-		d.wg.Add(1)
+		d.wg.Add(2)
+		go func() {
+			defer d.wg.Done()
+			d.eventWorkerLoop()
+		}()
 		go func() {
 			defer d.wg.Done()
 			d.cgroupWorkerLoop()

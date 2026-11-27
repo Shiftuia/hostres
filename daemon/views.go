@@ -32,9 +32,11 @@ var allSwitchKeys = []contractv1.SwitchKey{
 }
 
 type policyCgroupInput struct {
-	recovering bool
-	preparing  *policy.Preparation
-	retryAt    map[string]int64
+	recovering        bool
+	enforcementDown   bool
+	preparing         *policy.Preparation
+	retryAt           map[string]int64
+	prepFailedLeaseID string
 }
 
 // readSnapshot is an immutable snapshot published atomically by the writer after each commit (R4-6).
@@ -60,6 +62,10 @@ type readSnapshot struct {
 	gpuScan            contractv1.StatusCapacityGPUScan
 	unleasedSlices     []contractv1.UnleasedSlice
 	sliceRemovalGen    map[string]uint64
+	sessionDeadlines   map[string]int64
+	pendingDrainRetry  map[string]bool
+	hasCachedReceipt   map[string]bool
+	nextGPUScanBootMs  int64
 
 	cpuCapacity    int
 	paused         map[enum.Class]bool
@@ -84,9 +90,10 @@ func (s *readSnapshot) cgroupInput() policyCgroupInput {
 		return policyCgroupInput{}
 	}
 	return policyCgroupInput{
-		recovering: s.recovering,
-		preparing:  s.preparing,
-		retryAt:    s.retryAt,
+		recovering:      s.recovering,
+		enforcementDown: !s.modePrereqsOK,
+		preparing:       s.preparing,
+		retryAt:         s.retryAt,
 	}
 }
 
@@ -648,6 +655,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		InteractiveMaxPerTenant: d.cfg.InteractiveMaxPerTenant,
 		Paused:                  paused,
 		Recovering:              cg.recovering,
+		EnforcementDown:         d.cfg.Mode == contractv1.ModeCgroup && cg.enforcementDown,
 		GPULockDelayUntilMs:     gpuLockDelayBoot,
 		Preparing:               cg.preparing,
 	}
@@ -687,6 +695,9 @@ func (d *Daemon) buildPolicySnapshotFromData(
 			var retryAt int64
 			if cg.retryAt != nil {
 				retryAt = cg.retryAt[l.ID]
+			}
+			if cg.prepFailedLeaseID != "" && l.ID == cg.prepFailedLeaseID {
+				retryAt = 1
 			}
 			snap.Queued = append(snap.Queued, policy.Queued{
 				ID:           l.ID,
@@ -1363,7 +1374,8 @@ func (d *Daemon) buildHealth() contractv1.Health {
 	d.healthMu.RLock()
 	dbOK := d.dbWritable && d.panicReason == "" && d.startupErr == ""
 	startupFailed := d.startupErr != ""
-	dbusOK := d.dbusReachable
+	fatalFailed := d.fatalErr != ""
+	dbusOK := d.dbusReachable && !fatalFailed
 	classSlicesOK := d.classSlicesPresent
 	d.healthMu.RUnlock()
 
@@ -1436,7 +1448,7 @@ func (d *Daemon) buildHealth() contractv1.Health {
 	}
 
 	status := contractv1.HealthStatusOk
-	if !dbOK || startupFailed || snap == nil {
+	if !dbOK || startupFailed || fatalFailed || snap == nil {
 		status = contractv1.HealthStatusFailing
 	} else if degraded {
 		status = contractv1.HealthStatusDegraded

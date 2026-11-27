@@ -57,3 +57,44 @@ func TestWatcherModifyAndRemove(t *testing.T) {
 		}
 	}
 }
+
+// R6-4: Overflow or a full events channel must trigger the reliable Rescan signal.
+func TestR6_4_RescanSignalOnOverflowAndFullChannel(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "cgroup.events")
+	if err := os.WriteFile(f, []byte("populated 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	if err := w.Add("cgroup.events"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fill the buffered events channel completely, then trigger another event so it cannot fit.
+	for range cap(w.events) {
+		w.events <- struct {
+			Path    string
+			Removed bool
+		}{Path: "dummy"}
+	}
+	if err := os.WriteFile(f, []byte("populated 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.Rescan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected Rescan signal when events channel was full")
+	}
+
+	// Direct overflow signal also triggers Rescan without blocking.
+	w.signalRescan()
+	select {
+	case <-w.Rescan():
+	default:
+		t.Fatal("expected Rescan signal from signalRescan()")
+	}
+}
