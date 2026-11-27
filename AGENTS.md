@@ -23,4 +23,5 @@ hostres is the host resource broker. It has three equal clients: faro (shuffler 
 - `~/dev/shuffler`, `~/dev/video-studio`, and the variants bot are read-only references.
 - Write in English in the repo. Commit and push to `origin main` after every commit, and never force-push.
 - `make check` must pass before every commit.
+- Every new decision gets a D-NNN entry in docs/decisions.md in the same commit; docs/status.md is updated on every merge to main.
 - Keep documents tight. An ADR should be about 250 lines or fewer.

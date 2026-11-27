@@ -480,7 +480,7 @@ type LeaseRequest struct {
 	// its own preparation (at most 10 s more) decides (ADR-0001 §5.4). Compared with
 	// the lease's waited_ms, which survives a daemon restart; a replay does not
 	// restart it. A lease in its own preparation is never timed out.
-	WaitTimeoutS LeaseRequestWaitTimeoutS `json:"wait_timeout_s,omitzero"`
+	WaitTimeoutS LeaseRequestWaitTimeoutS `json:"wait_timeout_s"`
 }
 
 // null or absent = wait without bound; 0 = try once: it waits behind another
@@ -1209,7 +1209,7 @@ type UnleasedGPUHolder struct {
 	Comm string `json:"comm"`
 
 	// EngineNs corresponds to the JSON schema field "engine_ns".
-	EngineNs UnleasedGPUHolderEngineNs `json:"engine_ns,omitzero"`
+	EngineNs UnleasedGPUHolderEngineNs `json:"engine_ns"`
 
 	// FirstSeen corresponds to the JSON schema field "first_seen".
 	FirstSeen Timestamp `json:"first_seen"`
@@ -1218,7 +1218,7 @@ type UnleasedGPUHolder struct {
 	Pid int `json:"pid"`
 
 	// VramBytes corresponds to the JSON schema field "vram_bytes".
-	VramBytes UnleasedGPUHolderVramBytes `json:"vram_bytes,omitzero"`
+	VramBytes UnleasedGPUHolderVramBytes `json:"vram_bytes"`
 }
 
 type UnleasedGPUHolderEngineNs *int
