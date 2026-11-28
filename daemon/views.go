@@ -32,14 +32,13 @@ var allSwitchKeys = []contractv1.SwitchKey{
 }
 
 type policyCgroupInput struct {
-	recovering           bool
-	enforcementDown      bool
-	preparing            *activePrep
-	prepCleanup          *prepCleanupHold
-	recoveredPrepCharges map[string]orphanCharge
-	orphanCharges        map[string]orphanCharge
-	retryAt              map[string]int64
-	prepFailedLeaseID    string
+	recovering        bool
+	enforcementDown   bool
+	preparing         *activePrep
+	prepCleanup       *prepCleanupHold
+	orphanCharges     map[string]orphanCharge
+	retryAt           map[string]int64
+	prepFailedLeaseID string
 }
 
 // readSnapshot is an immutable snapshot published atomically by the writer after each commit (R4-6).
@@ -58,7 +57,6 @@ type readSnapshot struct {
 	recovering              bool
 	preparing               *activePrep
 	prepCleanup             *prepCleanupHold
-	recoveredPrepCharges    map[string]orphanCharge
 	orphanCharges           map[string]orphanCharge
 	retryAt                 map[string]int64
 	modePrereqsOK           bool
@@ -94,13 +92,12 @@ func (s *readSnapshot) cgroupInput() policyCgroupInput {
 		return policyCgroupInput{}
 	}
 	return policyCgroupInput{
-		recovering:           s.recovering,
-		enforcementDown:      !s.modePrereqsOK,
-		preparing:            s.preparing,
-		prepCleanup:          s.prepCleanup,
-		recoveredPrepCharges: s.recoveredPrepCharges,
-		orphanCharges:        s.orphanCharges,
-		retryAt:              s.retryAt,
+		recovering:      s.recovering,
+		enforcementDown: !s.modePrereqsOK,
+		preparing:       s.preparing,
+		prepCleanup:     s.prepCleanup,
+		orphanCharges:   s.orphanCharges,
+		retryAt:         s.retryAt,
 	}
 }
 
@@ -782,31 +779,6 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		})
 		chargedLeaseIDs[cg.preparing.leaseID] = true
 	}
-	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.recoveredPrepCharges) > 0 {
-		keys := make([]string, 0, len(cg.recoveredPrepCharges))
-		for k := range cg.recoveredPrepCharges {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			pc := cg.recoveredPrepCharges[k]
-			if snap.PrepHold == nil {
-				snap.PrepHold = &policy.Preparation{
-					LeaseID:   pc.leaseID,
-					StartedMs: pc.startedBootMs,
-				}
-			}
-			if chargedLeaseIDs[pc.leaseID] {
-				continue
-			}
-			snap.Charged = append(snap.Charged, policy.Charged{
-				ID:   pc.leaseID,
-				Seq:  pc.seq,
-				Need: pc.need,
-			})
-			chargedLeaseIDs[pc.leaseID] = true
-		}
-	}
 	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.orphanCharges) > 0 {
 		keys := make([]string, 0, len(cg.orphanCharges))
 		for k := range cg.orphanCharges {
@@ -1141,11 +1113,11 @@ type capacityChargeTotals struct {
 }
 
 // computeCapacityCharges computes CPU, memory, and exclusive-GPU charges from the exact same
-// charge set the scheduler uses: granted/draining leases, active/cleanup/recovered preparations,
+// charge set the scheduler uses: granted/draining leases, active and cleanup preparations,
 // and charged orphans (deduplicated by lease ID).
 func (d *Daemon) computeCapacityCharges(activeLeases []store.Lease, cg policyCgroupInput) capacityChargeTotals {
 	var totals capacityChargeTotals
-	chargedIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+len(cg.recoveredPrepCharges)+2)
+	chargedIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+2)
 	add := func(id string, need policy.Need) {
 		if chargedIDs[id] {
 			return
@@ -1168,17 +1140,6 @@ func (d *Daemon) computeCapacityCharges(activeLeases []store.Lease, cg policyCgr
 		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
 			add(l.ID, needFromLease(l))
 		default:
-		}
-	}
-	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.recoveredPrepCharges) > 0 {
-		keys := make([]string, 0, len(cg.recoveredPrepCharges))
-		for k := range cg.recoveredPrepCharges {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			pc := cg.recoveredPrepCharges[k]
-			add(pc.leaseID, pc.need)
 		}
 	}
 	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.orphanCharges) > 0 {

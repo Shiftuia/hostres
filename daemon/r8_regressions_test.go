@@ -109,7 +109,8 @@ func TestR8_Principle1_DurableOrphansAndModeSwitch(t *testing.T) {
 		t.Fatalf("refused mode switch wrote daemon_starts: %d -> %d", startsBefore, startsAfter)
 	}
 
-	// Clear stray payload and restart in cgroup mode: Phase B stops the empty orphan and deletes the DB row.
+	// Clear stray payload and restart in cgroup mode: recovery keeps the orphan (D-102), and the first
+	// steady-state pass stops the empty slice and deletes the DB row.
 	h.cfg.Mode = contractv1.ModeCgroup
 	h.host.mu.Lock()
 	h.host.startHook = nil
@@ -118,14 +119,21 @@ func TestR8_Principle1_DurableOrphansAndModeSwitch(t *testing.T) {
 	h.clk.Advance(time.Second)
 	h.mustStartCgroup()
 
-	if err := h.st.Read(context.Background(), func(tx store.Tx) error {
-		return tx.QueryRowContext(context.Background(),
-			"SELECT count(*) FROM orphan_slices WHERE unit = ?", slice).Scan(&persisted)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if persisted != 0 {
-		t.Fatalf("orphan_slices count after cleanup = %d, want 0", persisted)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if err := h.st.Read(context.Background(), func(tx store.Tx) error {
+			return tx.QueryRowContext(context.Background(),
+				"SELECT count(*) FROM orphan_slices WHERE unit = ?", slice).Scan(&persisted)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if persisted == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("orphan_slices count after cleanup = %d, want 0", persisted)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

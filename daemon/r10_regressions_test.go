@@ -16,9 +16,9 @@ import (
 )
 
 // TestR10_WriterReReadsOrphanBeforeClearing verifies D-097:
-// 1. No slice_generations table exists after removing cross-turn generation fences.
-// 2. A stale live-reconcile orphan absence hint (dbusGone=true) is re-checked against live cgroupfs
-//    inside the writer turn so a populated charged orphan is never cleared prematurely.
+//  1. No slice_generations table exists after removing cross-turn generation fences.
+//  2. A stale live-reconcile orphan absence hint (dbusGone=true) is re-checked against live cgroupfs
+//     inside the writer turn so a populated charged orphan is never cleared prematurely.
 func TestR10_WriterReReadsOrphanBeforeClearing(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
@@ -64,13 +64,11 @@ func TestR10_WriterReReadsOrphanBeforeClearing(t *testing.T) {
 	// Inject a stale live-reconcile orphan absence hint while the slice is still populated in cgroupfs:
 	// the writer re-reads cgroupfs synchronously and keeps the charged orphan intact.
 	resp := h.d.sendWriter(context.Background(), writerReq{
-		kind: cmdInspectSteadyUnleased,
-		steadyUnleased: steadyUnleasedHint{
-			hint: orphanDBusHint{name: slice, dbusConfirmedGone: true},
-		},
+		kind:     cmdSteadyUnleased,
+		unleased: orphanDBusHint{name: slice, dbusConfirmedGone: true},
 	})
 	if resp.apiErr != nil {
-		t.Fatalf("cmdInspectSteadyUnleased: %v", resp.apiErr)
+		t.Fatalf("cmdSteadyUnleased: %v", resp.apiErr)
 	}
 
 	var orphanCount int

@@ -85,25 +85,31 @@ type orphanDBusHint struct {
 	dbusConfirmedGone bool
 	consistsOf        bool
 	stoppedByUs       bool
-	stopFailed        bool
 }
 
-type reconcileLeaseHint struct {
-	leaseID         string
-	sliceName       string
-	trackGen        uint64
-	rescanGen       uint64
-	dbusActive      bool
+// leaseHint is one lease's D-Bus observation. The writer reads cgroupfs itself before acting on it.
+type leaseHint struct {
+	leaseID    string
+	sliceName  string
+	trackGen   uint64
+	rescanGen  uint64
+	verify     bool // recovery and live reconcile may record a verification; the periodic tick only observes
+	fullRescan bool
+	dbusActive bool
+	// dbusPropsOK reports that systemd's properties match; setPropErr carries a failed correction.
 	dbusPropsOK     bool
+	dbusErr         bool
+	watchErr        bool
 	recreated       bool
 	kernelCorrected bool
 	setPropErr      string
-	watchErr        bool
-	dbusErr         bool
 }
 
-type phaseBLeaseReply struct {
-	needRetry         bool
+type leaseReply struct {
+	unusable          bool // the observation verifies nothing: recovery retries, steady state invalidates
+	invalidated       bool
+	stale             bool
+	needReconcile     bool
 	needKernelCorrect bool
 }
 
@@ -114,9 +120,8 @@ type discoverOrphansStepReq struct {
 }
 
 type discoverOrphansStepReply struct {
-	done               bool
-	unleasedNames      []string
-	recoveredPrepNames []string
+	done          bool
+	unleasedNames []string
 }
 
 type phaseBCommitReq struct {
@@ -144,38 +149,6 @@ type finishPrepCleanupReply struct {
 	needRetry bool
 }
 
-type steadyLeaseHint struct {
-	leaseID         string
-	sliceName       string
-	trackGen        uint64
-	rescanGen       uint64
-	fullRescan      bool
-	fromReconcile   bool
-	dbusActive      bool
-	dbusPropsOK     bool
-	dbusErr         bool
-	watchErr        bool
-	recreated       bool
-	kernelCorrected bool
-	setPropErr      string
-}
-
-type steadyLeaseReply struct {
-	invalidated       bool
-	stale             bool
-	needReconcile     bool
-	needKernelCorrect bool
-}
-
-type steadyUnleasedHint struct {
-	hint   orphanDBusHint
-	isPrep bool
-}
-
-type steadyUnleasedReply struct {
-	needRetry bool
-}
-
 type finalizeLiveRescanReq struct {
 	rescanGen      uint64
 	fullRescan     bool
@@ -183,6 +156,7 @@ type finalizeLiveRescanReq struct {
 	anyInvalidated bool
 	anyStale       bool
 }
+
 // withBootDeadlineCtx cancels a child context when clk.Boot() reaches deadlineMs (pinned rule 9).
 // release stops the timer, cancels the context, and joins the watcher goroutine.
 func withBootDeadlineCtx(parent context.Context, clk clock.Clock, deadlineMs int64) (context.Context, *atomic.Bool, func()) {
@@ -509,7 +483,8 @@ func (d *Daemon) inspectAndCorrectSliceDBus(
 	}
 	if err := d.opts.Systemd.SetUnitProperties(ctx, sliceName, true, want.props...); err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
-			d.triggerFatal(err)
+			d.triggerFatal(err) // a lost manager is host-wide, not this lease's failed correction
+			return false, true, false, true, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 		}
 		return false, true, true, true, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 	}
@@ -825,8 +800,15 @@ func (d *Daemon) cgroupWorkerLoop() {
 		}
 	}
 
-	// First steady-state pass runs immediately after reclaim_done commits (D-102, review 0021 ranks 2 & 4).
-	d.runFirstSteadyStatePass()
+	// The first steady-state pass runs as soon as reclaim_done commits. It also covers every orphan
+	// recovery kept charged; later orphan changes belong to the live reconcile (D-102).
+	var orphans []string
+	if snap := d.snap.Load(); snap != nil {
+		for _, u := range snap.unleasedSlices {
+			orphans = append(orphans, string(u.Unit))
+		}
+	}
+	d.runPeriodicReinspectOnce(orphans...)
 
 	// Steady-state loop: process post-commit StopUnit requests, periodic 10 s re-inspection, and live slice reconciliation.
 	for {
@@ -863,12 +845,26 @@ func (d *Daemon) inspectOrphanDBus(name string) *orphanDBusHint {
 		dbusConfirmedGone: out == stopOutcomeStopped || out == stopOutcomeAlreadyAbsent,
 		consistsOf:        out == stopOutcomeConsistsOf,
 		stoppedByUs:       out == stopOutcomeStopped,
-		stopFailed:        out == stopOutcomeFailed,
 	}
 }
 
+// inspectUnleased stops each empty unleased slice over D-Bus and hands the writer one at a time.
+func (d *Daemon) inspectUnleased(kind writerCmdKind, names []string) bool {
+	for _, name := range names {
+		if d.lifeCtx.Err() != nil {
+			return false
+		}
+		if h := d.inspectOrphanDBus(name); h != nil {
+			if resp := d.sendWriter(d.lifeCtx, writerReq{kind: kind, unleased: *h}); resp.apiErr != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // inspectLeasePropsDBus reads one lease's D-Bus properties without modifying systemd state.
-func (d *Daemon) inspectLeasePropsDBus(l store.Lease) steadyLeaseHint {
+func (d *Daemon) inspectLeasePropsDBus(l store.Lease) leaseHint {
 	sliceName := leaseSliceName(enum.Class(l.Class), l.ID)
 	want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
 	inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
@@ -878,13 +874,35 @@ func (d *Daemon) inspectLeasePropsDBus(l store.Lease) steadyLeaseHint {
 		if errors.Is(perr, ErrManagerDisconnected) {
 			d.triggerFatal(perr)
 		}
-		return steadyLeaseHint{leaseID: l.ID, sliceName: sliceName, dbusErr: true}
+		return leaseHint{leaseID: l.ID, sliceName: sliceName, dbusErr: true}
 	}
-	return steadyLeaseHint{
+	return leaseHint{
 		leaseID:     l.ID,
 		sliceName:   sliceName,
 		dbusActive:  sliceLoadedAndActive(props),
 		dbusPropsOK: sliceMatchesProps(props, want),
+	}
+}
+
+// inspectLease inspects one charged lease for recovery or live reconcile (kind), and runs the one
+// forced correction the writer may ask for. ok is false when the pass has to stop.
+func (d *Daemon) inspectLease(kind writerCmdKind, l store.Lease, listedActive, fullRescan bool) (leaseReply, bool) {
+	force, allow := false, l.EnforcementFailed == 0
+	for {
+		hint, fail := d.inspectChargedLeaseDBus(l, listedActive, force, allow)
+		if d.lifeCtx.Err() != nil || (fail && kind == cmdRecoverLease) {
+			return leaseReply{}, false
+		}
+		hint.fullRescan = fullRescan
+		resp := d.sendWriter(d.lifeCtx, writerReq{kind: kind, lease: hint})
+		r, ok := resp.body.(leaseReply)
+		if resp.apiErr != nil {
+			return leaseReply{}, false
+		}
+		if !ok || !r.needKernelCorrect || force {
+			return r, true
+		}
+		force, allow = true, true
 	}
 }
 
@@ -895,15 +913,16 @@ func (d *Daemon) inspectChargedLeaseDBus(
 	listedActive bool,
 	forceSet bool,
 	allowCorrect bool,
-) (hint reconcileLeaseHint, fatalOrDBusDown bool) {
+) (hint leaseHint, fatalOrDBusDown bool) {
 	sliceName := leaseSliceName(enum.Class(l.Class), l.ID)
 	want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
 	genBefore, rgenSlice := d.sliceGen(sliceName)
-	hint = reconcileLeaseHint{
+	hint = leaseHint{
 		leaseID:   l.ID,
 		sliceName: sliceName,
 		trackGen:  genBefore,
 		rescanGen: rgenSlice,
+		verify:    true,
 	}
 
 	exists := listedActive
@@ -966,6 +985,7 @@ func (d *Daemon) inspectChargedLeaseDBus(
 			}
 			relStart()
 			recreated = true
+			hint.recreated = true
 			return true
 		}
 		if !exists {
@@ -1000,7 +1020,6 @@ func (d *Daemon) inspectChargedLeaseDBus(
 		}
 		hint.dbusActive = active
 		hint.dbusPropsOK = propsOK
-		hint.recreated = recreated
 		hint.kernelCorrected = corrected
 		if active && !propsOK {
 			hint.setPropErr = errStr
@@ -1038,6 +1057,32 @@ func (d *Daemon) discoverUnleasedSlices(listedLeaseSlices []string, phaseB bool)
 	}
 }
 
+// listLeaseSlices lists the lease slices systemd knows and which of them are loaded and active.
+func (d *Daemon) listLeaseSlices() (listed []string, active map[string]bool, err error) {
+	listCtx, _, relList := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
+	units, err := d.opts.Systemd.ListUnits(listCtx)
+	relList()
+	if err != nil {
+		if errors.Is(err, ErrManagerDisconnected) {
+			d.triggerFatal(err)
+		}
+		return nil, nil, err
+	}
+	active = make(map[string]bool)
+	for _, u := range units {
+		if _, _, isLease := parseLeaseSliceName(u.Name); isLease {
+			listed = append(listed, u.Name)
+			if u.LoadState == "loaded" && u.ActiveState == "active" {
+				active[u.Name] = true
+			}
+		}
+	}
+	slices.Sort(listed)
+	return slices.Compact(listed), active, nil
+}
+
+// runPhaseBOnce recovers: it verifies or marks every charged lease, accounts for newly found slices
+// and commits reclaim_done. It releases nothing (D-102).
 func (d *Daemon) runPhaseBOnce() bool {
 	if d.lifeCtx.Err() != nil {
 		return false
@@ -1055,111 +1100,25 @@ func (d *Daemon) runPhaseBOnce() bool {
 		}
 		_, rgenBefore := d.sliceGen("")
 
-		listCtx, _, relList := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
-		units, err := d.opts.Systemd.ListUnits(listCtx)
-		relList()
+		listed, active, err := d.listLeaseSlices()
 		if err != nil {
-			if errors.Is(err, ErrManagerDisconnected) {
-				d.triggerFatal(err)
-			}
 			d.setCgroupHealth(false, true)
 			return false
 		}
 
-		listedLeaseSet := make(map[string]bool)
-		listedActiveSlices := make(map[string]bool)
-		for _, u := range units {
-			if _, _, isLease := parseLeaseSliceName(u.Name); isLease {
-				listedLeaseSet[u.Name] = true
-				if u.LoadState == "loaded" && u.ActiveState == "active" {
-					listedActiveSlices[u.Name] = true
-				}
+		for _, l := range d.chargedLeases() {
+			if accounted, _ := d.recoveryOutcome(l, rgenBefore, epoch); accounted {
+				continue
+			}
+			r, ok := d.inspectLease(cmdRecoverLease, l, active[leaseSliceName(enum.Class(l.Class), l.ID)], true)
+			if !ok || r.unusable {
+				return false
 			}
 		}
-		listedLeaseSlices := make([]string, 0, len(listedLeaseSet))
-		for name := range listedLeaseSet {
-			listedLeaseSlices = append(listedLeaseSlices, name)
-		}
-		slices.Sort(listedLeaseSlices)
 
-		var chargedToInspect []store.Lease
-		if err := d.opts.Store.Read(d.lifeCtx, func(tx store.Tx) error {
-			active, err := store.NewQueries(tx).ListActiveLeases(d.lifeCtx)
-			if err != nil {
-				return err
-			}
-			for _, l := range active {
-				st := contractv1.LeaseState(l.State)
-				if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-					continue
-				}
-				accounted := d.isLeaseVerifiedForRescan(l.ID, rgenBefore) &&
-					((l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == epoch && l.EnforcementFailed == 0 && !d.isLeaseUnverifiedInMem(l.ID)) ||
-						l.EnforcementFailed != 0 ||
-						st == contractv1.LeaseStateDraining)
-				if !accounted {
-					chargedToInspect = append(chargedToInspect, l)
-				}
-			}
-			return nil
-		}); err != nil {
+		plan, ok := d.discoverUnleasedSlices(listed, true)
+		if !ok || !d.inspectUnleased(cmdRecoverUnleased, plan.unleasedNames) {
 			return false
-		}
-
-		// Inspect and verify each charged lease one by one while keeping recovering=true (D-102).
-		for _, l := range chargedToInspect {
-			sn := leaseSliceName(enum.Class(l.Class), l.ID)
-			hint, fail := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn], false, l.EnforcementFailed == 0)
-			if fail {
-				return false
-			}
-			resp := d.sendWriter(d.lifeCtx, writerReq{
-				kind:        cmdApplyPhaseBLease,
-				phaseBLease: hint,
-			})
-			if resp.apiErr != nil {
-				return false
-			}
-			br, ok := resp.body.(phaseBLeaseReply)
-			if !ok {
-				return false
-			}
-			if br.needKernelCorrect {
-				hint2, fail2 := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn], true, true)
-				if fail2 {
-					return false
-				}
-				resp2 := d.sendWriter(d.lifeCtx, writerReq{
-					kind:        cmdApplyPhaseBLease,
-					phaseBLease: hint2,
-				})
-				if resp2.apiErr != nil {
-					return false
-				}
-				br, ok = resp2.body.(phaseBLeaseReply)
-				if !ok {
-					return false
-				}
-			}
-			if br.needRetry {
-				return false
-			}
-		}
-
-		plan, ok := d.discoverUnleasedSlices(listedLeaseSlices, true)
-		if !ok {
-			return false
-		}
-		for _, name := range plan.unleasedNames {
-			if h := d.inspectOrphanDBus(name); h != nil {
-				oResp := d.sendWriter(d.lifeCtx, writerReq{
-					kind:         cmdApplyPhaseBOrphan,
-					phaseBOrphan: *h,
-				})
-				if oResp.apiErr != nil {
-					return false
-				}
-			}
 		}
 
 		commitResp := d.sendWriter(d.lifeCtx, writerReq{
@@ -1177,302 +1136,66 @@ func (d *Daemon) runPhaseBOnce() bool {
 	}
 }
 
-// runFirstSteadyStatePass runs immediately after reclaim_done commits, rebuilt from durable
-// lease, preparation, and orphan rows so every eligible charge releases in one pass without
-// waiting for the periodic timer (D-102, review 0021 ranks 2 & 4).
-func (d *Daemon) runFirstSteadyStatePass() {
-	if d.lifeCtx.Err() != nil {
-		return
-	}
-	var leasesToInspect []store.Lease
-	var prepsToInspect []string
-	var orphansToInspect []string
-	if err := d.opts.Store.Read(d.lifeCtx, func(tx store.Tx) error {
-		q := store.NewQueries(tx)
-		active, err := q.ListActiveLeases(d.lifeCtx)
-		if err != nil {
-			return err
-		}
-		for _, l := range active {
-			switch contractv1.LeaseState(l.State) {
-			case contractv1.LeaseStateDraining:
-				leasesToInspect = append(leasesToInspect, l)
-			case contractv1.LeaseStateGranted:
-				if s, serr := q.GetSession(d.lifeCtx, l.SessionID); serr == nil && contractv1.SessionState(s.State) != contractv1.SessionStateActive {
-					leasesToInspect = append(leasesToInspect, l)
-				}
-			default:
-			}
-		}
-		preps, err := q.ListSlicePreparations(d.lifeCtx)
-		if err != nil {
-			return err
-		}
-		for _, p := range preps {
-			prepsToInspect = append(prepsToInspect, p.Unit)
-		}
-		orphans, err := q.ListOrphanSlices(d.lifeCtx)
-		if err != nil {
-			return err
-		}
-		for _, o := range orphans {
-			orphansToInspect = append(orphansToInspect, o.Unit)
-		}
-		return nil
-	}); err != nil {
-		return
-	}
-
-	needReconcile := false
-	for _, l := range leasesToInspect {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		hint := d.inspectLeasePropsDBus(l)
-		resp := d.sendWriter(d.lifeCtx, writerReq{
-			kind:        cmdInspectSteadyLease,
-			steadyLease: hint,
-		})
-		if r, ok := resp.body.(steadyLeaseReply); ok && r.needReconcile {
-			needReconcile = true
-		}
-	}
-	for _, unit := range prepsToInspect {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		if h := d.inspectOrphanDBus(unit); h != nil {
-			_ = d.sendWriter(d.lifeCtx, writerReq{
-				kind:           cmdInspectSteadyUnleased,
-				steadyUnleased: steadyUnleasedHint{hint: *h, isPrep: true},
-			})
-		}
-	}
-	for _, unit := range orphansToInspect {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		if h := d.inspectOrphanDBus(unit); h != nil {
-			_ = d.sendWriter(d.lifeCtx, writerReq{
-				kind:           cmdInspectSteadyUnleased,
-				steadyUnleased: steadyUnleasedHint{hint: *h, isPrep: false},
-			})
-		}
-	}
-	if needReconcile {
-		d.triggerReconcile()
-	}
-}
-
-// runPeriodicReinspectOnce inspects every charged lease, recovered preparation, and persisted orphan
-// one unit at a time on the 10 s periodic tick, committing each unit before reading the next (D-102).
-func (d *Daemon) runPeriodicReinspectOnce() {
-	if d.lifeCtx.Err() != nil {
-		return
-	}
+// runPeriodicReinspectOnce is the steady-state pass: every charged lease, then the given orphans, one
+// unit at a time, each committed before the next is read. It runs right after reclaim_done and then
+// every 10 s (D-102).
+func (d *Daemon) runPeriodicReinspectOnce(orphans ...string) {
 	snap := d.snap.Load()
-	if snap == nil || snap.recovering {
+	if d.lifeCtx.Err() != nil || snap == nil || snap.recovering {
 		return
 	}
-	skipLeaseID := ""
-	skipSlice := ""
-	if snap.preparing != nil {
-		skipLeaseID = snap.preparing.leaseID
-		skipSlice = snap.preparing.sliceName
-	}
-	skipCleanupSlice := ""
-	if snap.prepCleanup != nil {
-		skipCleanupSlice = snap.prepCleanup.sliceName
-	}
-
-	var chargedLeases []store.Lease
-	for _, l := range snap.activeLeases {
-		st := contractv1.LeaseState(l.State)
-		if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.ID != skipLeaseID {
-			chargedLeases = append(chargedLeases, l)
-		}
-	}
-	prepUnits := make([]string, 0, len(snap.recoveredPrepCharges))
-	for unit := range snap.recoveredPrepCharges {
-		if unit != skipSlice && unit != skipCleanupSlice {
-			prepUnits = append(prepUnits, unit)
-		}
-	}
-	slices.Sort(prepUnits)
-	orphanUnits := make([]string, 0, len(snap.unleasedSlices))
-	for _, u := range snap.unleasedSlices {
-		name := string(u.Unit)
-		if name != skipSlice && name != skipCleanupSlice {
-			orphanUnits = append(orphanUnits, name)
-		}
-	}
-
-	if len(chargedLeases) == 0 && len(prepUnits) == 0 && len(orphanUnits) == 0 {
+	leases := d.chargedLeases()
+	if len(leases) == 0 && len(orphans) == 0 {
 		_ = d.sendWriter(d.lifeCtx, writerReq{kind: cmdFinalizeLiveRescan})
 		return
 	}
 
 	needReconcile := false
-	for _, l := range chargedLeases {
+	for _, l := range leases {
 		if d.lifeCtx.Err() != nil {
 			return
 		}
-		hint := d.inspectLeasePropsDBus(l)
-		resp := d.sendWriter(d.lifeCtx, writerReq{
-			kind:        cmdInspectSteadyLease,
-			steadyLease: hint,
-		})
-		if r, ok := resp.body.(steadyLeaseReply); ok && r.needReconcile {
+		resp := d.sendWriter(d.lifeCtx, writerReq{kind: cmdSteadyLease, lease: d.inspectLeasePropsDBus(l)})
+		if r, ok := resp.body.(leaseReply); ok && r.needReconcile {
 			needReconcile = true
 		}
 	}
-	for _, unit := range prepUnits {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		if h := d.inspectOrphanDBus(unit); h != nil {
-			_ = d.sendWriter(d.lifeCtx, writerReq{
-				kind:           cmdInspectSteadyUnleased,
-				steadyUnleased: steadyUnleasedHint{hint: *h, isPrep: true},
-			})
-		}
-	}
-	for _, unit := range orphanUnits {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		if h := d.inspectOrphanDBus(unit); h != nil {
-			_ = d.sendWriter(d.lifeCtx, writerReq{
-				kind:           cmdInspectSteadyUnleased,
-				steadyUnleased: steadyUnleasedHint{hint: *h, isPrep: false},
-			})
-		}
-	}
+	d.inspectUnleased(cmdSteadyUnleased, orphans)
 	if needReconcile {
 		d.triggerReconcile()
 	}
 }
 
 func (d *Daemon) runLiveReconcileOnce() {
-	if d.lifeCtx.Err() != nil {
-		return
-	}
 	snap := d.snap.Load()
-	if snap == nil || snap.recovering {
+	if d.lifeCtx.Err() != nil || snap == nil || snap.recovering {
 		return
-	}
-	skipLeaseID := ""
-	if snap.preparing != nil {
-		skipLeaseID = snap.preparing.leaseID
 	}
 
 	_, rgenBefore := d.sliceGen("")
 	fullRescan := d.isWatcherRescanPending()
 
-	listCtx, _, relList := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
-	units, err := d.opts.Systemd.ListUnits(listCtx)
-	relList()
+	listed, active, err := d.listLeaseSlices()
 	if err != nil {
-		if errors.Is(err, ErrManagerDisconnected) {
-			d.triggerFatal(err)
-			return
+		if !errors.Is(err, ErrManagerDisconnected) {
+			d.setCgroupHealth(false, snap.classSlicesPresent)
 		}
-		d.setCgroupHealth(false, snap.classSlicesPresent)
-		return
-	}
-
-	listedLeaseSet := make(map[string]bool)
-	listedActiveSlices := make(map[string]bool)
-	for _, u := range units {
-		if _, lid, isLease := parseLeaseSliceName(u.Name); isLease {
-			if skipLeaseID != "" && lid == skipLeaseID {
-				continue
-			}
-			listedLeaseSet[u.Name] = true
-			if u.LoadState == "loaded" && u.ActiveState == "active" {
-				listedActiveSlices[u.Name] = true
-			}
-		}
-	}
-	listedLeaseSlices := make([]string, 0, len(listedLeaseSet))
-	for name := range listedLeaseSet {
-		listedLeaseSlices = append(listedLeaseSlices, name)
-	}
-	slices.Sort(listedLeaseSlices)
-
-	var chargedToInspect []store.Lease
-	if err := d.opts.Store.Read(d.lifeCtx, func(tx store.Tx) error {
-		active, err := store.NewQueries(tx).ListActiveLeases(d.lifeCtx)
-		if err != nil {
-			return err
-		}
-		for _, l := range active {
-			st := contractv1.LeaseState(l.State)
-			if (st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining) || l.ID == skipLeaseID {
-				continue
-			}
-			sn := leaseSliceName(enum.Class(l.Class), l.ID)
-			handled := d.isLeaseVerifiedForRescan(l.ID, rgenBefore) &&
-				((l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == snap.epoch && !d.isLeaseUnverifiedInMem(l.ID)) ||
-					l.EnforcementFailed != 0)
-			if !listedActiveSlices[sn] || !handled || fullRescan {
-				chargedToInspect = append(chargedToInspect, l)
-			}
-		}
-		return nil
-	}); err != nil {
 		return
 	}
 
 	anyInvalidated := false
 	anyStale := false
-	for _, l := range chargedToInspect {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
+	for _, l := range d.chargedLeases() {
+		handled := d.isLeaseVerifiedForRescan(l.ID, rgenBefore) &&
+			((l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == snap.epoch && !d.isLeaseUnverifiedInMem(l.ID)) ||
+				l.EnforcementFailed != 0)
 		sn := leaseSliceName(enum.Class(l.Class), l.ID)
-		hint, _ := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn], false, l.EnforcementFailed == 0)
-		if d.lifeCtx.Err() != nil {
+		if active[sn] && handled && !fullRescan {
+			continue
+		}
+		r, ok := d.inspectLease(cmdSteadyLease, l, active[sn], fullRescan)
+		if !ok {
 			return
-		}
-		toSteady := func(h reconcileLeaseHint) steadyLeaseHint {
-			return steadyLeaseHint{
-				leaseID:         h.leaseID,
-				sliceName:       h.sliceName,
-				trackGen:        h.trackGen,
-				rescanGen:       h.rescanGen,
-				fullRescan:      fullRescan,
-				fromReconcile:   true,
-				dbusActive:      h.dbusActive,
-				dbusPropsOK:     h.dbusPropsOK,
-				dbusErr:         h.dbusErr,
-				watchErr:        h.watchErr,
-				recreated:       h.recreated,
-				kernelCorrected: h.kernelCorrected,
-				setPropErr:      h.setPropErr,
-			}
-		}
-		resp := d.sendWriter(d.lifeCtx, writerReq{
-			kind:        cmdInspectSteadyLease,
-			steadyLease: toSteady(hint),
-		})
-		if resp.apiErr != nil {
-			return
-		}
-		r, _ := resp.body.(steadyLeaseReply)
-		if r.needKernelCorrect {
-			hint2, _ := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn], true, true)
-			if d.lifeCtx.Err() != nil {
-				return
-			}
-			resp2 := d.sendWriter(d.lifeCtx, writerReq{
-				kind:        cmdInspectSteadyLease,
-				steadyLease: toSteady(hint2),
-			})
-			if resp2.apiErr != nil {
-				return
-			}
-			r, _ = resp2.body.(steadyLeaseReply)
 		}
 		anyInvalidated = anyInvalidated || r.invalidated
 		anyStale = anyStale || r.stale
@@ -1492,37 +1215,16 @@ func (d *Daemon) runLiveReconcileOnce() {
 		return
 	}
 
-	// Page live orphan discovery across bounded writer turns, then inspect and commit one slice at a time (D-102).
-	step, ok := d.discoverUnleasedSlices(listedLeaseSlices, false)
-	if !ok {
+	// Page live orphan discovery across bounded writer turns, then inspect and commit one slice at a time.
+	step, ok := d.discoverUnleasedSlices(listed, false)
+	if !ok || !d.inspectUnleased(cmdSteadyUnleased, step.unleasedNames) {
 		return
-	}
-	for _, unit := range step.recoveredPrepNames {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		if h := d.inspectOrphanDBus(unit); h != nil {
-			_ = d.sendWriter(d.lifeCtx, writerReq{
-				kind:           cmdInspectSteadyUnleased,
-				steadyUnleased: steadyUnleasedHint{hint: *h, isPrep: true},
-			})
-		}
-	}
-	for _, name := range step.unleasedNames {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		if h := d.inspectOrphanDBus(name); h != nil {
-			_ = d.sendWriter(d.lifeCtx, writerReq{
-				kind:           cmdInspectSteadyUnleased,
-				steadyUnleased: steadyUnleasedHint{hint: *h, isPrep: false},
-			})
-		}
 	}
 	if anyStale {
 		d.triggerReconcile()
 	}
 }
+
 func (d *Daemon) runGrantPrep(task prepTask) {
 	deliver := func(resp writerResp) {
 		if task.waitCh != nil {

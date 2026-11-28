@@ -8,6 +8,18 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-103 How D-102 is applied
+- Date: 2026-11-28 · Decided by: Claude Sonnet (implementing `plan/f2-04m-part2.md`); defaults, Dima can change them
+- Decision:
+  - Recovery and the steady state share one verification path, which holds no release. Only steady-state handlers (and release, revoke, close and expiry after `reclaim_done`) end a lease or free a charge.
+  - An unresolved preparation is restored as the cleanup hold it is. Its `StopUnit` retries (5 s, then the alert) start after `reclaim_done`. More than one unresolved row fails the start.
+  - `enforcement_failed` is an internal `leases` flag, with no contract change. It clears when a later inspection (10 s tick, overflow, restart) reads correct properties and kernel limits. The daemon asks for no second correction, and there is no operator-clear operation yet: the operator fixes the limits or revokes the lease.
+  - A first correction failure counts only against the slice incarnation the writer recorded. If another one is there, the writer records it (`counters_lost`) and inspects again.
+  - The first steady-state pass inspects every charged lease and every recorded orphan. Leases then stay on the 10 s tick and the 1 s watcher path; an orphan that empties later waits for the 10-minute live reconcile, as before D-102. The ten-second target holds for what is eligible during one healthy pass (D-Bus answering, no crash).
+- Why: recovery cannot free a charge if it has no code that does; the existing cleanup hold already charges, excludes and retries a preparation; a contract operation needs the contract first (D-007).
+- Source: `plan/f2-04m-design.md`, `docs/reviews/0021-f2-step4m-design-review.md`
+- Status: active
+
 ### D-102 Recovery never releases; only the steady-state per-slice path releases charges
 - Date: 2026-11-28 · Decided by: Dima (review 0020; same class in two consecutive rounds, so D-099 forces a design change)
 - Decision:

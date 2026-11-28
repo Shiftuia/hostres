@@ -109,7 +109,6 @@ type writerState struct {
 	phaseBOrphanedUnits         map[string]bool
 	preparing                   *activePrep
 	prepCleanup                 *prepCleanupHold
-	recoveredPrepCharges        map[string]orphanCharge
 	orphanCharges               map[string]orphanCharge
 	prepWaitCh                  chan writerResp
 	prepLaunchedOpID            uint64
@@ -142,7 +141,6 @@ func newWriterState() writerState {
 		sessionHolders:          make(map[string]string),
 		phaseBStoppedUnits:      make(map[string]bool),
 		phaseBOrphanedUnits:     make(map[string]bool),
-		recoveredPrepCharges:    make(map[string]orphanCharge),
 		orphanCharges:           make(map[string]orphanCharge),
 		leaseRetryAt:            make(map[string]int64),
 		leaseMemBaseline:        make(map[string]sliceMemEvents),
@@ -171,10 +169,6 @@ func (ws writerState) clone() writerState {
 	if ws.prepCleanup != nil {
 		pc := *ws.prepCleanup
 		cp.prepCleanup = &pc
-	}
-	cp.recoveredPrepCharges = make(map[string]orphanCharge, len(ws.recoveredPrepCharges))
-	for k, v := range ws.recoveredPrepCharges {
-		cp.recoveredPrepCharges[k] = v
 	}
 	cp.orphanCharges = make(map[string]orphanCharge, len(ws.orphanCharges))
 	for k, v := range ws.orphanCharges {
@@ -432,10 +426,6 @@ func (d *Daemon) captureSnapshotFromDataTx(
 		pc := *ws.prepCleanup
 		prepCleanup = &pc
 	}
-	recoveredPrepCharges := make(map[string]orphanCharge, len(ws.recoveredPrepCharges))
-	for k, v := range ws.recoveredPrepCharges {
-		recoveredPrepCharges[k] = v
-	}
 	orphanCharges := make(map[string]orphanCharge, len(ws.orphanCharges))
 	for k, v := range ws.orphanCharges {
 		orphanCharges[k] = v
@@ -463,7 +453,6 @@ func (d *Daemon) captureSnapshotFromDataTx(
 		recovering:              ws.recovering,
 		preparing:               prep,
 		prepCleanup:             prepCleanup,
-		recoveredPrepCharges:    recoveredPrepCharges,
 		orphanCharges:           orphanCharges,
 		retryAt:                 retryAt,
 		modePrereqsOK:           ws.modePrereqsOK,
@@ -504,17 +493,17 @@ const (
 	cmdConfirmLease
 	cmdSetSwitch
 	cmdRevokeLease
-	cmdApplyPhaseBLease
+	cmdRecoverLease
 	cmdDiscoverOrphansStep
-	cmdApplyPhaseBOrphan
+	cmdRecoverUnleased
 	cmdCommitPhaseB
 	cmdFinishPrep
 	cmdFinishPrepCleanup
 	cmdPrepCleanupAlert
 	cmdCheckSliceForStop
 	cmdGPUScanResult
-	cmdInspectSteadyLease
-	cmdInspectSteadyUnleased
+	cmdSteadyLease
+	cmdSteadyUnleased
 	cmdFinalizeLiveRescan
 	cmdSliceRemoved
 	cmdWatcherRescan
@@ -540,16 +529,14 @@ type writerReq struct {
 	revokeReq         contractv1.RevokeRequest
 	expectedTokenHash []byte
 	gpuScanRes        gpuScanResultPayload
-	phaseBLease       reconcileLeaseHint
+	lease             leaseHint
 	discoverOrphans   discoverOrphansStepReq
-	phaseBOrphan      orphanDBusHint
+	unleased          orphanDBusHint
 	phaseBCommit      phaseBCommitReq
 	prepFinish        prepFinishHint
 	prepCleanupDone   prepCleanupDonePayload
 	prepCleanupAlert  prepCleanupAlertPayload
 	stopCheck         stopCheckReq
-	steadyLease       steadyLeaseHint
-	steadyUnleased    steadyUnleasedHint
 	finalizeRescan    finalizeLiveRescanReq
 	sliceRemovedEv    sliceRemovedHint
 	watcherRescanGen  uint64
@@ -1090,19 +1077,23 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				if err != nil {
 					return err
 				}
+				// An unresolved preparation comes back as the cleanup hold it is: charged, excluding any
+				// other preparation, and resolved by the cleanup path after reclaim_done (D-102).
+				if len(persistedPreps) > 1 {
+					return fmt.Errorf("%d unresolved slice preparations, want at most one", len(persistedPreps))
+				}
 				for _, p := range persistedPreps {
-					pl, lerr := q.GetLeaseByID(ctx, p.LeaseID)
-					if lerr != nil && !errors.Is(lerr, sql.ErrNoRows) {
-						return lerr
+					pl, err := q.GetLeaseByID(ctx, p.LeaseID)
+					if err != nil {
+						return err
 					}
-					if lerr == nil {
-						ws.recoveredPrepCharges[p.Unit] = orphanCharge{
-							leaseID:       pl.ID,
-							seq:           pl.Seq,
-							sliceName:     p.Unit,
-							need:          needFromLease(pl),
-							startedBootMs: p.StartedBootMs,
-						}
+					ws.prepCleanup = &prepCleanupHold{
+						opID:          d.nextOpID(),
+						leaseID:       pl.ID,
+						sliceName:     p.Unit,
+						need:          needFromLease(pl),
+						seq:           pl.Seq,
+						startedBootMs: p.StartedBootMs,
 					}
 				}
 			}
@@ -1330,7 +1321,7 @@ func (d *Daemon) writerLoop() {
 			ctxCanceled := req.ctx != nil && req.ctx.Err() != nil
 			switch req.kind {
 			case cmdSyncDueWork, cmdGPUScanResult, cmdCgroupEventsHint, cmdMemoryEventsHint,
-				cmdSliceRemoved, cmdWatcherRescan, cmdInspectSteadyLease, cmdInspectSteadyUnleased,
+				cmdSliceRemoved, cmdWatcherRescan, cmdSteadyLease, cmdSteadyUnleased,
 				cmdFinalizeLiveRescan, cmdFinishPrep, cmdFinishPrepCleanup, cmdPrepCleanupAlert:
 				if isInternalErr {
 					if !ctxCanceled {
@@ -1409,7 +1400,7 @@ func (d *Daemon) nextTimerDeadlineMsForLoop(ws *writerState, skipGPUScan bool) (
 		if !skipGPUScan && ws.hasGPU && ws.nextGPUScanBootMs > 0 {
 			setMin(ws.nextGPUScanBootMs)
 		}
-		if !ws.recovering && ws.hasPeriodicWork() {
+		if !ws.recovering && ws.hasChargedLeases {
 			setMin(ws.lastPeriodicReinspectBootMs + periodicReinspectIntervalMs)
 		}
 		if !ws.recovering && ws.lastReconcileBootMs >= 0 {
@@ -1422,16 +1413,12 @@ func (d *Daemon) nextTimerDeadlineMsForLoop(ws *writerState, skipGPUScan bool) (
 	return minMs, minMs > 0
 }
 
-func (ws *writerState) hasPeriodicWork() bool {
-	return ws.hasChargedLeases || len(ws.unleasedSlices) > 0 || len(ws.recoveredPrepCharges) > 0
-}
-
 func (d *Daemon) hasDueWork(nowBootMs, nowWallMs int64) bool {
 	if d.hasNonPeriodicDueWork(nowBootMs, nowWallMs) {
 		return true
 	}
 	if d.cfg.Mode == contractv1.ModeCgroup {
-		if !d.ws.recovering && d.ws.hasPeriodicWork() && nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs {
+		if !d.ws.recovering && d.ws.hasChargedLeases && nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs {
 			return true
 		}
 		if !d.ws.recovering && nowBootMs-d.ws.lastReconcileBootMs >= liveReconcileIntervalMs {
@@ -1460,7 +1447,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 		}
 	}
 
-	periodicDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering && d.ws.hasPeriodicWork() &&
+	periodicDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering && d.ws.hasChargedLeases &&
 		nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs
 
 	// Check if ONLY periodic reinspect was due (no DB write needed here).
@@ -1719,7 +1706,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 		}
 	}
 	d.broadcast()
-	if periodicDue && d.ws.hasPeriodicWork() {
+	if periodicDue && d.ws.hasChargedLeases {
 		d.triggerPeriodicReinspect()
 	}
 	d.launchPrepIfPending()
@@ -1859,16 +1846,16 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handleCheckSliceForStop(req)
 	case cmdGPUScanResult:
 		return d.handleGPUScanResult(req)
-	case cmdApplyPhaseBLease:
-		return d.handleApplyPhaseBLease(req)
+	case cmdRecoverLease:
+		return d.handleRecoverLease(req)
 	case cmdDiscoverOrphansStep:
 		return d.handleDiscoverOrphansStep(req)
-	case cmdApplyPhaseBOrphan:
-		return d.handleApplyPhaseBOrphan(req)
-	case cmdInspectSteadyLease:
-		return d.handleInspectSteadyLease(req)
-	case cmdInspectSteadyUnleased:
-		return d.handleInspectSteadyUnleased(req)
+	case cmdRecoverUnleased:
+		return d.handleRecoverUnleased(req)
+	case cmdSteadyLease:
+		return d.handleSteadyLease(req)
+	case cmdSteadyUnleased:
+		return d.handleSteadyUnleased(req)
 	case cmdFinalizeLiveRescan:
 		return d.handleFinalizeLiveRescan(req)
 	default:
@@ -3759,11 +3746,8 @@ func runRetentionGCTx(ctx context.Context, tx store.Tx, cutoffMs int64, ws *writ
 	if ws.recovering {
 		return nil
 	}
-	protected := make([]int64, 0, len(ws.orphanCharges)+len(ws.recoveredPrepCharges)+2)
+	protected := make([]int64, 0, len(ws.orphanCharges)+2)
 	for _, charge := range ws.orphanCharges {
-		protected = append(protected, charge.seq)
-	}
-	for _, charge := range ws.recoveredPrepCharges {
 		protected = append(protected, charge.seq)
 	}
 	if ws.preparing != nil {
