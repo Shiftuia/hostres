@@ -23,3 +23,8 @@ Inputs:
 - `/proc/meminfo` (D-076) and confirm's pinned `peerPin.readCgroup` become writer-owned cheap reads under D-097, like cgroupfs.
 - Pending session end is durable: `sessions.pending_end_reason` in `0001_init.sql`. An elapsed-deadline `410` survives a second restart. Phase A dead-peer expiry defers cgroup lease termination until phase B commits (D-095).
 - Only if it is cheap now; otherwise list it for step 5: `writer_stall` (FR-8) is defined strictly as active writer-turn or write-lock time, and it is applied before elapsed session deadlines are evaluated.
+- From the Codex check of the trap hunt (`trap-hunt-verify.md`):
+  - Pending expiry is committed before the final `410` is returned.
+  - Admission parity: D-079's tenant limit applies in both reservation passes. The main walk must not reserve for an interactive request that the tenant limit blocks.
+  - A same-boot crash test pins that a restart keeps the recent-grant memory charge (D-076).
+  - pidfd handoff and `writer_stall` accounting stay in step 5.
