@@ -55,7 +55,9 @@ func beginRecoveryOperation(t *testing.T, what string, operation func() reply) f
 
 func (h *harness) restoreDBus() map[string]any {
 	h.t.Helper()
-	h.clk.awaitTimer(h.t, 0, "", h.clk.Boot()+5*time.Second, "phase B retry with D-Bus down")
+	now := h.clk.Boot()
+	// Client retries may have advanced the clock since the daemon armed its retry.
+	h.clk.awaitTimerIn(h.t, 0, "", now, now+5*time.Second, "phase B retry with D-Bus down")
 	h.host.setDown(false)
 	h.clk.Advance(5 * time.Second)
 	return h.awaitPhaseB()

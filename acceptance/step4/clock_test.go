@@ -213,12 +213,18 @@ func (c *fakeClock) describeLocked() string {
 // component that armed it is parked on it (a daemon long-poll). It fails after livenessLimit.
 func (c *fakeClock) awaitTimer(t testing.TB, since uint64, owner string, deadline time.Duration, what string) {
 	t.Helper()
+	c.awaitTimerIn(t, since, owner, deadline, deadline, what)
+}
+
+// awaitTimerIn waits for a pending timer with a deadline in the inclusive range.
+func (c *fakeClock) awaitTimerIn(t testing.TB, since uint64, owner string, earliest, latest time.Duration, what string) {
+	t.Helper()
 	limit := time.NewTimer(livenessLimit)
 	defer limit.Stop()
 	for {
 		c.mu.Lock()
 		for ft := range c.timers {
-			if ft.armed > since && ft.owner == owner && ft.deadline == deadline {
+			if ft.armed > since && ft.owner == owner && ft.deadline >= earliest && ft.deadline <= latest {
 				c.mu.Unlock()
 				return
 			}
@@ -228,7 +234,7 @@ func (c *fakeClock) awaitTimer(t testing.TB, since uint64, owner string, deadlin
 		select {
 		case <-ch:
 		case <-limit.C:
-			t.Fatalf("%s: no timer at %v armed within %v (%s)", what, deadline, livenessLimit, state)
+			t.Fatalf("%s: no timer with deadline in [%v, %v] armed within %v (%s)", what, earliest, latest, livenessLimit, state)
 		}
 	}
 }

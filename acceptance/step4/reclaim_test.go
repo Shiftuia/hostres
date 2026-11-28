@@ -106,7 +106,7 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	h.replies = h.replies[n0:]
 	h.repMu.Unlock()
 	for _, x := range h.replies503(p) {
-		if !strings.HasSuffix(x, "/confirm") && x != "/v1/leases/"+L+"/release" && x != "/v1/leases/"+M+"/release" {
+		if !strings.HasSuffix(x, "/confirm") && x != "POST /v1/leases/"+L+"/release" && x != "POST /v1/leases/"+M+"/release" {
 			t.Fatalf("503 on %s after phase A: want the unverified confirm or a gated release", x)
 		}
 	}
@@ -336,9 +336,14 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		if has(lv, "confirmed_at") {
 			t.Fatal("confirmed_at without a 200")
 		}
-		if r := h.release(f, L, "abandoned"); r.status != http.StatusOK {
-			t.Fatalf("release of L: %v, want 200", r)
+		before := h.maxEventSeq()
+		finish := beginRecoveryOperation(t, "release populated L", func() reply { return h.release(f, L, "abandoned") })
+		h.wantLeaseDuringRecovery(L, "granted")
+		reclaimed := h.restoreDBus()
+		if r := finish(); r.status != http.StatusOK {
+			t.Fatalf("release of L after recovery: %v, want 200", r)
 		}
+		wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(h.eventsSince(before), "lease_draining", L), "L entering drain"))
 	})
 
 	t.Run("15c live: inotify reports the slice removed", func(t *testing.T) {
