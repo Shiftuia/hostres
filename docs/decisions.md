@@ -8,6 +8,17 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-100 Simplest fix first; at most two review rounds per step
+- Date: 2026-11-28 · Decided by: Dima
+- Decision:
+  - (1) Before adding any mechanism for a finding (owners, coordinators, fences, generations, new states), the fixer answers: does a primitive we already have close it? Examples are an idempotent retry with the same key, crash-only restart, fail-closed at the boundary, and an existing lookup. A new mechanism is allowed only when none does, and the reason is written down.
+  - (2) Reviewers rank their findings and propose the simplest fix for each. A finding against machinery that a simpler primitive would remove is answered by removing the machinery.
+  - (3) A step gets at most two review rounds: the first review and one verification. After that it either merges, with the residue going to the register or to status Next, or goes to Dima for a decision. Design-only rounds count.
+- Why: across hostres step 4, faro step 3 and faro H1, each fix added machinery and the next review found holes in that machinery. Review on paper never converges for concurrent systems, and running code with tests gives faster, more honest feedback.
+- Source: chat with Dima, 2026-11-28
+- Status: active
+
+
 ### D-099 Design reviews check every read/apply boundary; two rounds of one class stop the patching
 - Date: 2026-11-28 · Decided by: Dima
 - Decision:
