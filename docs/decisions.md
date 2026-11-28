@@ -8,6 +8,16 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-094 Design reviews check every read/apply boundary; two rounds of one class stop the patching
+- Date: 2026-11-28 · Decided by: Dima
+- Decision:
+  - (1) Every design, spec and test-gate review asks the same question at each boundary where state is read in one place and applied in another (async worker, cache, snapshot, external call): what can change between the read and the apply? Prefer a design that makes the answer "nothing" by construction over one where correctness depends on remembering a check.
+  - (2) If the same class of finding appears in two review rounds in a row, fix rounds stop. The step gets a design review before any further patch.
+- Why: hostres step 4 needed five rounds (reviews 0012–0017) for one class of stale reads before a structural change (hostres D-097) removed it. faro step 3 needed five rounds (0010–0015) for duplicated validation. In both cases the class was visible by round 2.
+- Source: chat with Dima, 2026-11-28
+- Status: active
+
+
 ### D-093 Fix by consequence, not by rarity; exotic failures get one generic fail-closed path and go to a register
 - Date: 2026-11-27 · Decided by: Dima + orchestrator
 - Decision: (1) **Silent corruption is always fixed**, however rare: a wrong grant, lost accounting, a task stuck with nobody seeing it. (2) **Exotic environment failures** (disk full, I/O errors, a failed database commit, clock jumps) get one generic treatment: crash-only, then restart and recover from the database. There is no bespoke recovery per case. For hostres this means crash-only on a failed SQLite commit: the writer does not roll back in memory; the daemon exits non-zero, systemd restarts it (`hostres.service`, step 5) and startup reconcile rebuilds state from the database. In-process rollback code is removed. (3) **Odd inputs our own tools never produce** (NUL in text, precision beyond what core compares, oversized multibyte paths) are rejected at the boundary by one general validation. (4) Reviewers tag every finding `realistic` or `exotic`. Exotic findings are fixed only if they cause silent corruption; otherwise they are closed by (2)/(3) or accepted. (5) **Every exotic failure we know of is recorded** in `docs/exotic-failures.md`, whether it was found in review, planning or tests. Each entry gives the failure, the current handling, the consequence, the source, and what doing it properly would take, so that it can be picked up later.
