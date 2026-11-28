@@ -21,7 +21,7 @@ INSERT INTO sessions (
 
 -- name: GetSession :one
 SELECT id, secret_sha256, tenant, holder, ttl_s, bind_peer, peer_pid, peer_start_ticks,
-       state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms
+       state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms, gen
 FROM sessions
 WHERE id = ?;
 
@@ -157,3 +157,14 @@ WHERE unit = ?;
 
 -- name: ClearSlicePreparations :exec
 DELETE FROM slice_preparations;
+
+-- name: ListSliceGenerations :many
+SELECT unit, gen
+FROM slice_generations
+ORDER BY unit ASC;
+
+-- name: BumpSliceGeneration :one
+INSERT INTO slice_generations (unit, gen)
+VALUES (?, 1)
+ON CONFLICT (unit) DO UPDATE SET gen = gen + 1
+RETURNING gen;

@@ -47,6 +47,7 @@ CREATE TABLE sessions (
     last_heartbeat_at_ms INTEGER NOT NULL,
     expires_at_ms       INTEGER NOT NULL,   -- display; the live deadline is monotonic
     ended_at_ms         INTEGER,
+    gen                 INTEGER NOT NULL DEFAULT 0 CHECK (gen >= 0),
     CHECK ((bind_peer = 1) = (peer_pid IS NOT NULL)),
     CHECK ((peer_pid IS NULL) = (peer_start_ticks IS NULL)),
     CHECK ((state = 'active') = (end_reason IS NULL)),
@@ -265,8 +266,15 @@ CREATE TABLE slice_preparations (
     started_boot_ms     INTEGER NOT NULL CHECK (started_boot_ms >= 0)
 ) STRICT;
 
+-- Durable per-slice mutation generation fence (ADR-0005): incremented on every writer mutation of a slice.
+CREATE TABLE slice_generations (
+    unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),
+    gen                 INTEGER NOT NULL DEFAULT 1 CHECK (gen >= 0)
+) STRICT;
+
 -- +goose Down
 
+DROP TABLE slice_generations;
 DROP TABLE slice_preparations;
 DROP TABLE orphan_slices;
 DROP VIEW switches_current;

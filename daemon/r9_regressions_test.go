@@ -44,12 +44,15 @@ func TestR9_RecoveryGateAndRevokeIdentity(t *testing.T) {
 	// Simulate cgroup directory replacement via updated stored identity and verify revoke discards counters.
 	h.d.ws.leaseCgroupID[lid] = cgroupIdentity{valid: true, hasInode: true, dev: 1, ino: 999999, path: sliceRelPath(slice)}
 	resp := h.d.sendWriter(context.Background(), writerReq{
-		kind:           cmdRevokeLease,
-		leaseID:        lid,
-		revokeReq:      contractv1.RevokeRequest{Actor: contractv1.ActorDima, ReasonCode: contractv1.ReasonCodeIncident},
-		hasRevokeUsage: true,
-		revokeCgID:     cgroupIdentity{valid: true, hasInode: true, dev: 1, ino: 1000001, path: sliceRelPath(slice)},
-		revokeUsage:    sliceUsage{measured: true, cpuUsec: 55, memPeakBytes: 1024},
+		kind:         cmdRevokeLease,
+		leaseID:      lid,
+		revokeReq:    contractv1.RevokeRequest{Actor: contractv1.ActorDima, ReasonCode: contractv1.ReasonCodeIncident},
+		hasRevokeObs: true,
+		revokeObs: sliceObservation{
+			sliceGen: h.d.currentSliceGen(slice),
+			cgID:     cgroupIdentity{valid: true, hasInode: true, dev: 1, ino: 1000001, path: sliceRelPath(slice)},
+			usage:    sliceUsage{measured: true, cpuUsec: 55, memPeakBytes: 1024},
+		},
 	})
 	if resp.apiErr != nil {
 		t.Fatalf("revoke failed: %v", resp.apiErr)

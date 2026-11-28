@@ -101,9 +101,6 @@ type Daemon struct {
 	// Monotonic generation counter for GPU scan worker results (R6-14).
 	gpuScanGenSeq atomic.Uint64
 
-	// Monotonic generation counter for per-slice confirm fencing (review 0013 principle 3).
-	confirmGenSeq atomic.Uint64
-
 	// snap is an immutable committed snapshot swapped atomically by the writer after each commit (R4-6).
 	snap atomic.Pointer[readSnapshot]
 
@@ -140,7 +137,6 @@ type Daemon struct {
 
 type sliceTrackState struct {
 	gen        uint64
-	confirmGen uint64
 	prepActive bool
 	stopActive bool
 	stopDone   chan struct{}
@@ -148,8 +144,9 @@ type sliceTrackState struct {
 
 type cleanupReq struct {
 	sliceName   string
-	gen         uint64
-	checkGen    bool
+	trackGen    uint64
+	checkTrack  bool
+	fenceGen    uint64
 	prepCleanup bool
 	attempts    int
 	alertSent   bool
@@ -275,23 +272,20 @@ func (d *Daemon) sliceGen(sliceName string) (gen uint64, rescanGen uint64) {
 	return gen, rescanGen
 }
 
-func (d *Daemon) sliceConfirmGen(sliceName string) uint64 {
-	d.sliceMu.Lock()
-	var cg uint64
-	if st, ok := d.sliceTrack[sliceName]; ok {
-		cg = st.confirmGen
+// currentSliceGen returns the latest durable writer-committed generation for sliceName.
+func (d *Daemon) currentSliceGen(sliceName string) uint64 {
+	if snap := d.snap.Load(); snap != nil {
+		return snap.sliceGen[sliceName]
 	}
-	d.sliceMu.Unlock()
-	return cg
+	return 0
 }
 
-func (d *Daemon) bumpSliceConfirmGen(sliceName string) uint64 {
-	next := d.confirmGenSeq.Add(1)
-	d.sliceMu.Lock()
-	st := d.getSliceTrackLocked(sliceName)
-	st.confirmGen = next
-	d.sliceMu.Unlock()
-	return next
+// currentSessionGen returns the latest durable writer-committed generation for sessionID.
+func (d *Daemon) currentSessionGen(sessionID string) uint64 {
+	if snap := d.snap.Load(); snap != nil {
+		return snap.sessionGen[sessionID]
+	}
+	return 0
 }
 
 func (d *Daemon) bumpSliceRemoval(sliceName, leaseID string, markInvalidation bool) uint64 {
@@ -445,12 +439,8 @@ func (d *Daemon) endSlicePrep(sliceName string) {
 func (d *Daemon) tryBeginSliceStop(sliceName string, expectedGen uint64, checkGen bool) bool {
 	// Never stop a slice belonging to a currently charged or preparing lease.
 	if snap := d.snap.Load(); snap != nil {
-		if snap.preparing != nil {
-			for _, l := range snap.activeLeases {
-				if l.ID == snap.preparing.LeaseID && leaseSliceName(enum.Class(l.Class), l.ID) == sliceName {
-					return false
-				}
-			}
+		if snap.preparing != nil && snap.preparing.sliceName == sliceName {
+			return false
 		}
 		for _, l := range snap.activeLeases {
 			st := contractv1.LeaseState(l.State)
@@ -497,12 +487,8 @@ func (d *Daemon) canPruneSliceTrackLocked(sliceName string) bool {
 	if snap.prepCleanup != nil && snap.prepCleanup.sliceName == sliceName {
 		return false
 	}
-	if snap.preparing != nil {
-		for _, l := range snap.activeLeases {
-			if l.ID == snap.preparing.LeaseID && leaseSliceName(enum.Class(l.Class), l.ID) == sliceName {
-				return false
-			}
-		}
+	if snap.preparing != nil && snap.preparing.sliceName == sliceName {
+		return false
 	}
 	for _, l := range snap.activeLeases {
 		if leaseSliceName(enum.Class(l.Class), l.ID) == sliceName {
@@ -538,11 +524,15 @@ func (d *Daemon) pruneTerminalInMem(snap *readSnapshot) {
 	if len(d.unverifiedInMem) == 0 && len(d.invalidationPending) == 0 && len(d.sliceTrack) == 0 {
 		return
 	}
-	activeIDs := make(map[string]bool, len(snap.activeLeases)+1)
-	activeSlices := make(map[string]bool, len(snap.activeLeases)+1)
+	activeIDs := make(map[string]bool, len(snap.activeLeases)+2)
+	activeSlices := make(map[string]bool, len(snap.activeLeases)+2)
 	for _, l := range snap.activeLeases {
 		activeIDs[l.ID] = true
 		activeSlices[leaseSliceName(enum.Class(l.Class), l.ID)] = true
+	}
+	if snap.preparing != nil {
+		activeIDs[snap.preparing.leaseID] = true
+		activeSlices[snap.preparing.sliceName] = true
 	}
 	if snap.prepCleanup != nil {
 		activeIDs[snap.prepCleanup.leaseID] = true
@@ -803,7 +793,7 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 				for _, l := range leasesBySess[s.ID] {
 					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
 						sn := leaseSliceName(contractv1.Class(l.Class), l.ID)
-						obs := d.observeSliceForRelease(sn)
+						obs := d.observeSliceForRelease(sn, s.ID)
 						res.leaseState[l.ID] = obs
 					}
 				}

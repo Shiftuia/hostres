@@ -239,8 +239,8 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 	})
 }
 
-// TestR8_Principle3_ConfirmFencesTerminalObservation verifies review 0013 principle 3:
-// both initial and replayed confirms bump the per-slice confirmGen fence so an earlier
+// TestR8_Principle3_ConfirmFencesTerminalObservation verifies review 0013 principle 3 / review 0015 item 1:
+// both initial and replayed confirms bump the durable per-slice generation fence so an earlier
 // popEmpty observation cannot end a lease.
 func TestR8_Principle3_ConfirmFencesTerminalObservation(t *testing.T) {
 	h := newR6CgroupHarness(t)
@@ -256,28 +256,28 @@ func TestR8_Principle3_ConfirmFencesTerminalObservation(t *testing.T) {
 	lid := lv["lease_id"].(string)
 	slice := leaseSliceName(enum.ClassWork, lid)
 
-	gen0 := h.d.sliceConfirmGen(slice)
+	gen0 := h.d.currentSliceGen(slice)
 	h.host.setSelfCgroup(slice)
 	if code, body := h.confirmLeaseJSON(lid); code != http.StatusOK {
 		t.Fatalf("first confirm = %d %v", code, body)
 	}
-	gen1 := h.d.sliceConfirmGen(slice)
+	gen1 := h.d.currentSliceGen(slice)
 	if gen1 <= gen0 {
-		t.Fatalf("first confirm did not advance confirmGen: %d -> %d", gen0, gen1)
+		t.Fatalf("first confirm did not advance slice gen: %d -> %d", gen0, gen1)
 	}
 
 	if code, body := h.confirmLeaseJSON(lid); code != http.StatusOK {
 		t.Fatalf("replayed confirm = %d %v", code, body)
 	}
-	gen2 := h.d.sliceConfirmGen(slice)
+	gen2 := h.d.currentSliceGen(slice)
 	if gen2 <= gen1 {
-		t.Fatalf("replayed confirm did not advance confirmGen: %d -> %d", gen1, gen2)
+		t.Fatalf("replayed confirm did not advance slice gen: %d -> %d", gen1, gen2)
 	}
 
-	// Verify observeSliceForRelease records the current confirmGen.
-	obs := h.d.observeSliceForRelease(slice)
-	if obs.confirmGen != gen2 {
-		t.Fatalf("obs.confirmGen = %d, want %d", obs.confirmGen, gen2)
+	// Verify observeSliceForRelease records the current durable slice gen.
+	obs := h.d.observeSliceForRelease(slice, "")
+	if obs.sliceGen != gen2 {
+		t.Fatalf("obs.sliceGen = %d, want %d", obs.sliceGen, gen2)
 	}
 	if errors.Is(h.d.lifeCtx.Err(), context.Canceled) {
 		t.Fatal("daemon unexpectedly canceled")

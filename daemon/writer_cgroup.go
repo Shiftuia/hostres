@@ -22,6 +22,16 @@ type drainingAlertInfo struct {
 	drainStartWallMs  int64
 }
 
+// activePrep holds the durable identity and resource charge of an in-flight grant preparation
+// from the moment its worker starts until a durable commit releases or transfers the charge (review 0015 item 4).
+type activePrep struct {
+	leaseID       string
+	sliceName     string
+	need          policy.Need
+	seq           int64
+	startedBootMs int64
+}
+
 // prepCleanupHold holds the failed preparation's capacity and blocks any other preparation
 // until the detached cleanup StopUnit succeeds (step-4 pinned rules 9, 18).
 type prepCleanupHold struct {
@@ -98,7 +108,7 @@ func (ws *writerState) cgroupInput() policyCgroupInput {
 }
 
 func (ws *writerState) cgroupInputWithFailed(prepFailedLeaseID string) policyCgroupInput {
-	var prep *policy.Preparation
+	var prep *activePrep
 	if ws.preparing != nil {
 		cp := *ws.preparing
 		prep = &cp
@@ -127,36 +137,19 @@ func (d *Daemon) launchPrepIfPending() {
 	if d.ws.prepCleanup != nil {
 		return
 	}
-	if d.ws.preparing == nil || d.ws.preparing.LeaseID == d.ws.prepLaunchedID {
+	if d.ws.preparing == nil || d.ws.preparing.leaseID == d.ws.prepLaunchedID {
 		return
 	}
-	leaseID := d.ws.preparing.LeaseID
-	startedMs := d.ws.preparing.StartedMs
+	prep := *d.ws.preparing
 	waitCh := d.ws.prepWaitCh
 
-	// Look up lease spec from the committed snapshot.
-	snap := d.snap.Load()
-	if snap == nil {
-		return
-	}
-	var target *store.Lease
-	for i := range snap.activeLeases {
-		if snap.activeLeases[i].ID == leaseID {
-			target = &snap.activeLeases[i]
-			break
-		}
-	}
-	if target == nil {
-		return
-	}
-
-	d.ws.prepLaunchedID = leaseID
+	d.ws.prepLaunchedID = prep.leaseID
 	task := prepTask{
-		leaseID:       target.ID,
-		sliceName:     leaseSliceName(enum.Class(target.Class), target.ID),
-		cpuTokens:     int(target.CpuTokens),
-		memMiB:        target.MemMib,
-		startedBootMs: startedMs,
+		leaseID:       prep.leaseID,
+		sliceName:     prep.sliceName,
+		cpuTokens:     prep.need.CPU,
+		memMiB:        prep.need.MemMiB,
+		startedBootMs: prep.startedBootMs,
 		waitCh:        waitCh,
 	}
 	d.wg.Add(1)
@@ -203,6 +196,14 @@ func (d *Daemon) publishSnapshotNoTx() {
 	cp.retryAt = make(map[string]int64, len(d.ws.leaseRetryAt))
 	for k, v := range d.ws.leaseRetryAt {
 		cp.retryAt[k] = v
+	}
+	cp.sliceGen = make(map[string]uint64, len(d.ws.sliceGen))
+	for k, v := range d.ws.sliceGen {
+		cp.sliceGen[k] = v
+	}
+	cp.sessionGen = make(map[string]uint64, len(d.ws.sessionGen))
+	for k, v := range d.ws.sessionGen {
+		cp.sessionGen[k] = v
 	}
 	cp.hasPendingInvalidations = d.hasPendingInvalidations()
 	d.snap.Store(&cp)
@@ -294,6 +295,19 @@ func persistLeaseMemBaselineIfNullTx(ctx context.Context, tx store.Tx, leaseID s
 	return err
 }
 
+func bumpSliceGenTx(ctx context.Context, tx store.Tx, ws *writerState, unit string) (uint64, error) {
+	if unit == "" {
+		return 0, nil
+	}
+	g, err := store.NewQueries(tx).BumpSliceGeneration(ctx, unit)
+	if err != nil {
+		return 0, err
+	}
+	ug := uint64(g)
+	ws.sliceGen[unit] = ug
+	return ug, nil
+}
+
 func (d *Daemon) transitionToDrainingTx(
 	ctx context.Context,
 	tx store.Tx,
@@ -313,6 +327,11 @@ func (d *Daemon) transitionToDrainingTx(
 		WHERE id = ? AND state = 'granted'`,
 		string(pendingReason), outcomeNull, l.ID); err != nil {
 		return err
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		if _, err := bumpSliceGenTx(ctx, tx, ws, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+			return err
+		}
 	}
 	delete(ws.grantedAlerts, l.ID)
 	ws.drainingAlerts[l.ID] = drainingAlertInfo{
@@ -337,6 +356,55 @@ func (d *Daemon) transitionToDrainingTx(
 		WaitedMs:       &waited,
 		WaitMsByReason: &wm,
 	})
+}
+
+// endGrantedLeaseWithObservationTx applies the fenced terminal observation's identity check,
+// emits any unrecorded throttle growth against the durable baseline in the same transaction,
+// writes the terminal lease state + usage receipt + event, and bumps the slice's durable gen
+// (review 0015 items 1 & 3).
+func (d *Daemon) endGrantedLeaseWithObservationTx(
+	ctx context.Context,
+	tx store.Tx,
+	idSrc *uuidv7Source,
+	ws *writerState,
+	l store.Lease,
+	toState contractv1.LeaseState,
+	endReason enum.EndReason,
+	outcome *contractv1.Outcome,
+	obs sliceObservation,
+	requireEmptyPop bool,
+	nowBootMs, nowWallMs int64,
+) error {
+	if obs.identityReplaced {
+		ws.leaseCountersLost[l.ID] = true
+	} else if obs.cgID.valid {
+		if prevID, had := ws.leaseCgroupID[l.ID]; had && prevID.replacedBy(obs.cgID) {
+			ws.leaseCountersLost[l.ID] = true
+		}
+	}
+	rawU := obs.usage
+	if requireEmptyPop && obs.pop != popEmpty {
+		rawU = sliceUsage{measured: false}
+	}
+	u := effectiveTerminalUsage(ws, l.ID, rawU)
+	if u.measured && !l.MemThrottleAlertedAtMs.Valid {
+		if prev, hasBase := ws.leaseMemBaseline[l.ID]; hasBase && (u.memHighEvents > prev.high || u.memMaxEvents > prev.max) {
+			mp := memoryEventsPayload{
+				leaseID:   l.ID,
+				sliceName: leaseSliceName(enum.Class(l.Class), l.ID),
+				ev: sliceMemEvents{
+					high:    u.memHighEvents,
+					max:     u.memMaxEvents,
+					oomKill: u.memOomKills,
+				},
+				curBytes: obs.memCurrentBytes,
+			}
+			if err := d.applyThrottleAlertTx(ctx, tx, idSrc, ws, mp, nowWallMs); err != nil {
+				return err
+			}
+		}
+	}
+	return d.endGrantedLeaseWithUsageTx(ctx, tx, idSrc, ws, l, toState, endReason, outcome, u, nowBootMs, nowWallMs)
 }
 
 func (d *Daemon) endGrantedLeaseWithUsageTx(
@@ -371,6 +439,11 @@ func (d *Daemon) endGrantedLeaseWithUsageTx(
 		WHERE id = ? AND state IN ('granted', 'draining')`,
 		string(toState), string(endReason), outcomeNull, nowWallMs, l.ID); err != nil {
 		return err
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		if _, err := bumpSliceGenTx(ctx, tx, ws, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+			return err
+		}
 	}
 	if err := q.InsertUsageReceipt(ctx, receiptParamsFromSliceUsage(l.ID, u, wallMs, nowWallMs)); err != nil {
 		return err
@@ -424,15 +497,28 @@ func drainingFinalState(pendingReason string) (contractv1.LeaseState, enum.EndRe
 // Restore the declared charge even when the lease is already terminal
 // (for example a try-once preparation). Foreign slices have no lease row.
 // Persists orphan rows into orphan_slices so charges and visibility survive restarts (review 0013 principle 1).
-func recordOrphansTx(ctx context.Context, tx store.Tx, ids *uuidv7Source, ws *writerState, observations []orphanObservation, now int64) error {
+// Every observation is fenced by the durable slice generation captured before its first read (review 0015 item 1).
+func recordOrphansTx(ctx context.Context, tx store.Tx, ids *uuidv7Source, ws *writerState, preTxGen map[string]uint64, observations []orphanObservation, now int64) (bool, error) {
 	q := store.NewQueries(tx)
+	stale := false
 	for _, obs := range observations {
+		if obs.gen != preTxGen[obs.name] {
+			stale = true
+			continue
+		}
 		if obs.pop == popAbsent {
+			_, hadUnleased := ws.unleasedSlices[obs.name]
+			_, hadCharge := ws.orphanCharges[obs.name]
 			if err := q.DeleteOrphanSlice(ctx, obs.name); err != nil {
-				return err
+				return stale, err
 			}
 			delete(ws.orphanCharges, obs.name)
 			delete(ws.unleasedSlices, obs.name)
+			if hadUnleased || hadCharge {
+				if _, err := bumpSliceGenTx(ctx, tx, ws, obs.name); err != nil {
+					return stale, err
+				}
+			}
 			continue
 		}
 		populated := int64(0)
@@ -447,7 +533,10 @@ func recordOrphansTx(ctx context.Context, tx store.Tx, ids *uuidv7Source, ws *wr
 					Populated: populated,
 					Unit:      obs.name,
 				}); err != nil {
-					return err
+					return stale, err
+				}
+				if _, err := bumpSliceGenTx(ctx, tx, ws, obs.name); err != nil {
+					return stale, err
 				}
 			}
 			continue
@@ -455,7 +544,7 @@ func recordOrphansTx(ctx context.Context, tx store.Tx, ids *uuidv7Source, ws *wr
 		class, lid, _ := parseLeaseSliceName(obs.name)
 		l, err := q.GetLeaseByID(ctx, lid)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return stale, err
 		}
 		var leaseIDNull sql.NullString
 		var charged int64
@@ -471,15 +560,18 @@ func recordOrphansTx(ctx context.Context, tx store.Tx, ids *uuidv7Source, ws *wr
 			Populated:     populated,
 			Charged:       charged,
 		}); err != nil {
-			return err
+			return stale, err
+		}
+		if _, err := bumpSliceGenTx(ctx, tx, ws, obs.name); err != nil {
+			return stale, err
 		}
 		us := contractv1.UnleasedSlice{Unit: contractv1.UnitName(obs.name), Populated: populated != 0, FirstSeen: tsFromMs(now)}
 		ws.unleasedSlices[obs.name] = us
 		if err := insertEventTx(ctx, tx, ids, ws, now, contractv1.KindOrphanSlice, nil, nil, us); err != nil {
-			return err
+			return stale, err
 		}
 	}
-	return nil
+	return stale, nil
 }
 
 func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
@@ -511,13 +603,30 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 	}
 	var verifiedCommitted []verifiedEntry
 	var committedSnap *readSnapshot
+	var stalePhaseB bool
+	preTxGen := d.ws.sliceGen
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 
 		for _, lid := range res.countersLostIDs {
+			l, lerr := q.GetLeaseByID(req.ctx, lid)
+			if lerr != nil {
+				if errors.Is(lerr, sql.ErrNoRows) {
+					continue
+				}
+				return lerr
+			}
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if res.sliceGens[lid] != preTxGen[sn] {
+				stalePhaseB = true
+				continue
+			}
 			next.leaseCountersLost[lid] = true
 			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+				return err
+			}
+			if _, err := bumpSliceGenTx(req.ctx, tx, &next, sn); err != nil {
 				return err
 			}
 		}
@@ -531,12 +640,16 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 				return lerr
 			}
 			sn := leaseSliceName(enum.Class(l.Class), l.ID)
-			if !d.canVerifySliceInMem(sn, res.verifiedGens[lid], res.rescanGen, true) {
+			if res.sliceGens[lid] != preTxGen[sn] || !d.canVerifySliceInMem(sn, res.verifiedGens[lid], res.rescanGen, true) {
+				stalePhaseB = true
 				continue
 			}
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET verified_epoch = ?
 				WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, lid); err != nil {
+				return err
+			}
+			if _, err := bumpSliceGenTx(req.ctx, tx, &next, sn); err != nil {
 				return err
 			}
 			verifiedCommitted = append(verifiedCommitted, verifiedEntry{id: lid, slice: sn})
@@ -562,15 +675,28 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
 				continue
 			}
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if res.sliceGens[lid] != preTxGen[sn] {
+				stalePhaseB = true
+				continue
+			}
+			mutated := false
 			if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 				next.leaseCountersLost[lid] = true
 				if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
 					return err
 				}
+				mutated = true
 			}
 			next.leaseCgroupID[lid] = cgID
 			if cgroupIDDiffersFromLease(l, cgID) {
 				if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
+					return err
+				}
+				mutated = true
+			}
+			if mutated {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, sn); err != nil {
 					return err
 				}
 			}
@@ -584,10 +710,17 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 		slices.Sort(memIDs)
 		for _, lid := range memIDs {
 			mp := res.memSamples[lid]
+			if mp.sliceGen != preTxGen[mp.sliceName] {
+				stalePhaseB = true
+				continue
+			}
 			prev, hasBase := next.leaseMemBaseline[lid]
 			if !hasBase {
 				next.leaseMemBaseline[lid] = mp.ev
 				if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, lid, mp.ev); err != nil {
+					return err
+				}
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, mp.sliceName); err != nil {
 					return err
 				}
 			} else if mp.ev.high > prev.high || mp.ev.max > prev.max {
@@ -609,16 +742,27 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			if contractv1.LeaseState(l.State) != contractv1.LeaseStateDraining {
 				continue
 			}
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if res.sliceGens[lid] != preTxGen[sn] {
+				stalePhaseB = true
+				continue
+			}
 			toState, er := drainingFinalState(l.EndReason.String)
 			u := effectiveTerminalUsage(&next, l.ID, sliceUsage{measured: false})
 			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
-			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: leaseSliceName(enum.Class(l.Class), l.ID)})
+			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: sn})
 			leasesEndedB++
 		}
 
-		for lid, rawU := range res.emptyDrainUsage {
+		emptyDrainIDs := make([]string, 0, len(res.emptyDrainUsage))
+		for lid := range res.emptyDrainUsage {
+			emptyDrainIDs = append(emptyDrainIDs, lid)
+		}
+		slices.Sort(emptyDrainIDs)
+		for _, lid := range emptyDrainIDs {
+			obs := res.emptyDrainUsage[lid]
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -629,24 +773,43 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 			if contractv1.LeaseState(l.State) != contractv1.LeaseStateDraining {
 				continue
 			}
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if obs.sliceGen != preTxGen[sn] {
+				stalePhaseB = true
+				continue
+			}
 			toState, er := drainingFinalState(l.EndReason.String)
-			u := effectiveTerminalUsage(&next, l.ID, rawU)
-			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
+			if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, obs, true, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
-			sn := leaseSliceName(enum.Class(l.Class), l.ID)
 			toStop = append(toStop, cleanupReq{sliceName: sn})
 			endedLeases = append(endedLeases, endedLeaseEntry{id: l.ID, slice: sn})
 			leasesEndedB++
 		}
 
-		if err := recordOrphansTx(req.ctx, tx, idSrc, &next, res.orphans, nowWallMs); err != nil {
+		staleOrphanUnits := make(map[string]bool)
+		for _, obs := range res.orphans {
+			if obs.gen != preTxGen[obs.name] {
+				staleOrphanUnits[obs.name] = true
+			}
+		}
+		staleOrphans, err := recordOrphansTx(req.ctx, tx, idSrc, &next, preTxGen, res.orphans, nowWallMs)
+		if err != nil {
 			return err
+		}
+		if staleOrphans {
+			stalePhaseB = true
 		}
 		// Delete only persisted preparation rows that phase B resolved in this same transaction
 		// (confirmed absent/stopped, owned by a charged lease, or atomically converted to orphan_slices).
 		for _, unit := range res.resolvedPrepUnits {
+			if staleOrphanUnits[unit] {
+				continue
+			}
 			if err := q.DeleteSlicePreparation(req.ctx, unit); err != nil {
+				return err
+			}
+			if _, err := bumpSliceGenTx(req.ctx, tx, &next, unit); err != nil {
 				return err
 			}
 			delete(next.recoveredPrepCharges, unit)
@@ -707,6 +870,9 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 	for _, cr := range toStop {
 		d.enqueueStopSlice(cr)
 	}
+	if stalePhaseB {
+		d.triggerReconcile()
+	}
 	d.launchPrepIfPending()
 	return writerResp{status: http.StatusOK}
 }
@@ -727,8 +893,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		mem = d.ws.lastValidMem
 	}
 
+	preTxGen := d.ws.sliceGen[pf.sliceName]
 	next := d.ws.clone()
-	if next.preparing != nil && next.preparing.LeaseID == pf.leaseID {
+	if next.preparing != nil && next.preparing.leaseID == pf.leaseID {
 		next.preparing = nil
 		next.prepWaitCh = nil
 		next.prepLaunchedID = ""
@@ -738,6 +905,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	var finalView contractv1.LeaseView
 	var committedSnap *readSnapshot
 	var prepFailedLeaseID string
+	var cleanupGen uint64
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
@@ -767,6 +935,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			}); err != nil {
 				return err
 			}
+			if _, err := bumpSliceGenTx(req.ctx, tx, &next, pf.orphanPopulated); err != nil {
+				return err
+			}
 			if _, exists := next.unleasedSlices[pf.orphanPopulated]; !exists {
 				us := contractv1.UnleasedSlice{
 					Unit:      contractv1.UnitName(pf.orphanPopulated),
@@ -782,11 +953,10 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 
 		sliceOK := pf.sliceOK
 		needCleanupHold := pf.needCleanupHold
-		if sliceOK {
-			// R6-3: Confirm no removal or watcher rescan invalidated this slice while prep was in flight.
-			// Only check here; clear in-memory invalidation flags AFTER commit succeeds so a failed commit
-			// never inserts a bogus invalidationPending entry for a queued lease (S-4).
-			if !d.canVerifySliceInMem(pf.sliceName, pf.verifiedGen, pf.verifiedRGen, false) {
+		if sliceOK && contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued {
+			// R6-3 / review 0015 item 1: Confirm neither durable slice generation nor in-memory removal/rescan
+			// invalidated this slice while prep was in flight.
+			if pf.sliceGen != preTxGen || !d.canVerifySliceInMem(pf.sliceName, pf.verifiedGen, pf.verifiedRGen, false) {
 				sliceOK = false
 				needCleanupHold = true
 				if pf.failOp == "" {
@@ -868,6 +1038,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				if err := q.DeleteOrphanSlice(req.ctx, pf.sliceName); err != nil {
 					return err
 				}
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, pf.sliceName); err != nil {
+					return err
+				}
 				// The verified empty slice now belongs to the granted lease.
 				delete(next.orphanCharges, pf.sliceName)
 				delete(next.unleasedSlices, pf.sliceName)
@@ -904,12 +1077,17 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				// Ownership is durable until proven gone (review 0014): keep slice_preparations
 				// through detached cleanup so a populated stray atomically becomes a charged orphan
 				// and a restart before cleanup completes cannot grant a conflicting lease.
+				g, err := bumpSliceGenTx(req.ctx, tx, &next, pf.sliceName)
+				if err != nil {
+					return err
+				}
+				cleanupGen = g
 				next.prepCleanup = &prepCleanupHold{
 					leaseID:       l.ID,
 					sliceName:     pf.sliceName,
 					need:          needFromLease(l),
 					seq:           l.Seq,
-					gen:           pf.verifiedGen,
+					gen:           cleanupGen,
 					startedBootMs: pf.startedBootMs,
 				}
 				outcome = prepOutcomeAborted
@@ -939,13 +1117,21 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				if err := q.DeleteSlicePreparation(req.ctx, pf.sliceName); err != nil {
 					return err
 				}
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, pf.sliceName); err != nil {
+					return err
+				}
 			} else {
+				g, err := bumpSliceGenTx(req.ctx, tx, &next, pf.sliceName)
+				if err != nil {
+					return err
+				}
+				cleanupGen = g
 				next.prepCleanup = &prepCleanupHold{
 					leaseID:       l.ID,
 					sliceName:     pf.sliceName,
 					need:          needFromLease(l),
 					seq:           l.Seq,
-					gen:           pf.verifiedGen,
+					gen:           cleanupGen,
 					startedBootMs: pf.startedBootMs,
 				}
 			}
@@ -1007,13 +1193,22 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	return writerResp{status: http.StatusOK, body: prepCommitReply{
 		outcome:         outcome,
 		needCleanupHold: next.prepCleanup != nil && next.prepCleanup.sliceName == pf.sliceName,
+		cleanupGen:      cleanupGen,
 		resp:            writerResp{status: http.StatusCreated, body: finalView},
 	}}
 }
 
 func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	done := req.prepCleanupDone
-	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != done.sliceName || d.ws.prepCleanup.gen != done.gen {
+	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != done.sliceName {
+		return writerResp{status: http.StatusOK}
+	}
+	if d.ws.prepCleanup.gen != done.gen || done.gen != d.ws.sliceGen[done.sliceName] {
+		d.enqueueStopSlice(cleanupReq{
+			sliceName:   d.ws.prepCleanup.sliceName,
+			fenceGen:    d.ws.sliceGen[d.ws.prepCleanup.sliceName],
+			prepCleanup: true,
+		})
 		return writerResp{status: http.StatusOK}
 	}
 
@@ -1084,6 +1279,9 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 				}
 			}
 		}
+		if _, err := bumpSliceGenTx(req.ctx, tx, &next, hold.sliceName); err != nil {
+			return err
+		}
 		if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
@@ -1108,7 +1306,8 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 
 func (d *Daemon) handlePrepCleanupAlert(req writerReq) writerResp {
 	ap := req.prepCleanupAlert
-	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != ap.sliceName || d.ws.prepCleanup.gen != ap.gen {
+	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != ap.sliceName ||
+		d.ws.prepCleanup.gen != ap.gen || ap.gen != d.ws.sliceGen[ap.sliceName] {
 		return writerResp{status: http.StatusOK}
 	}
 	idSrc, err := d.newEventIDSource()
@@ -1298,6 +1497,16 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		slice string
 	}
 	var preStaleMismatch bool
+	preTxGen := d.ws.sliceGen
+	isLeaseFresh := func(l store.Lease) bool {
+		sn := leaseSliceName(enum.Class(l.Class), l.ID)
+		if res.sliceGens[l.ID] != preTxGen[sn] {
+			preStaleMismatch = true
+			return false
+		}
+		return true
+	}
+
 	for _, lid := range res.verifiedIDs {
 		l, ok := activeByID[lid]
 		if !ok {
@@ -1305,6 +1514,9 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		}
 		st := contractv1.LeaseState(l.State)
 		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+			continue
+		}
+		if !isLeaseFresh(l) {
 			continue
 		}
 		sn := leaseSliceName(enum.Class(l.Class), l.ID)
@@ -1328,6 +1540,9 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		if ok {
 			st := contractv1.LeaseState(l.State)
 			if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.VerifiedEpoch.Valid {
+				if !isLeaseFresh(l) {
+					continue
+				}
 				filteredInvalidated = append(filteredInvalidated, lid)
 				continue
 			}
@@ -1338,19 +1553,33 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 	var filteredMissingDrain []string
 	for _, lid := range res.missingDrainIDs {
 		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+			if !isLeaseFresh(l) {
+				continue
+			}
 			filteredMissingDrain = append(filteredMissingDrain, lid)
 		}
 	}
 
-	filteredEmptyDrain := make(map[string]sliceUsage, len(res.emptyDrainUsage))
-	for lid, rawU := range res.emptyDrainUsage {
+	filteredEmptyDrain := make(map[string]sliceObservation, len(res.emptyDrainUsage))
+	for lid, obs := range res.emptyDrainUsage {
 		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
-			filteredEmptyDrain[lid] = rawU
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if obs.sliceGen != preTxGen[sn] {
+				preStaleMismatch = true
+				continue
+			}
+			filteredEmptyDrain[lid] = obs
 		}
 	}
 
+	filteredOrphans := make([]orphanObservation, 0, len(res.orphans))
 	var newOrphan, orphanRemoved, orphanPopChanged, orphanChargeCleared bool
 	for _, obs := range res.orphans {
+		if obs.gen != preTxGen[obs.name] {
+			preStaleMismatch = true
+			continue
+		}
+		filteredOrphans = append(filteredOrphans, obs)
 		if obs.pop == popAbsent {
 			if _, exists := d.ws.unleasedSlices[obs.name]; exists {
 				orphanRemoved = true
@@ -1372,11 +1601,15 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		if l, ok := activeByID[lid]; ok {
 			st := contractv1.LeaseState(l.State)
 			if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.CountersLost == 0 {
+				if !isLeaseFresh(l) {
+					continue
+				}
 				newCountersLost[lid] = true
 			}
 		}
 	}
 	newCgroupIDs := make(map[string]cgroupIdentity)
+	freshVerifiedCgroup := make(map[string]cgroupIdentity, len(res.verifiedCgroup))
 	for lid, cgID := range res.verifiedCgroup {
 		l, ok := activeByID[lid]
 		if !ok || !cgID.valid {
@@ -1386,6 +1619,10 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
 			continue
 		}
+		if !isLeaseFresh(l) {
+			continue
+		}
+		freshVerifiedCgroup[lid] = cgID
 		if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) && l.CountersLost == 0 {
 			newCountersLost[lid] = true
 		}
@@ -1412,6 +1649,10 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
 			continue
 		}
+		if mp.sliceGen != preTxGen[mp.sliceName] {
+			preStaleMismatch = true
+			continue
+		}
 		if prev, hasBase := d.ws.leaseMemBaseline[lid]; hasBase {
 			if !l.MemThrottleAlertedAtMs.Valid && (mp.ev.high > prev.high || mp.ev.max > prev.max) {
 				throttlePayloads = append(throttlePayloads, mp)
@@ -1435,18 +1676,8 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			}
 		}
 		d.ws.modePrereqsOK = res.modePrereqsOK
-		for lid, cgID := range res.verifiedCgroup {
-			l, ok := activeByID[lid]
-			if !ok {
-				continue
-			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
-			if cgID.valid {
-				d.ws.leaseCgroupID[lid] = cgID
-			}
+		for lid, cgID := range freshVerifiedCgroup {
+			d.ws.leaseCgroupID[lid] = cgID
 		}
 		if res.dbusOK {
 			d.ws.dbusReachable = true
@@ -1484,16 +1715,15 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
-		for _, lid := range res.countersLostIDs {
-			next.leaseCountersLost[lid] = true
-			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
-				return err
-			}
-		}
 		for lid := range newCountersLost {
 			next.leaseCountersLost[lid] = true
 			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
 				return err
+			}
+			if l, ok := activeByID[lid]; ok {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+					return err
+				}
 			}
 		}
 		for _, lid := range filteredInvalidated {
@@ -1501,6 +1731,11 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				UPDATE leases SET verified_epoch = NULL
 				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
 				return err
+			}
+			if l, ok := activeByID[lid]; ok {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+					return err
+				}
 			}
 		}
 		for _, lid := range filteredVerifiedDB {
@@ -1521,26 +1756,34 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, lid); err != nil {
 				return err
 			}
+			if _, err := bumpSliceGenTx(req.ctx, tx, &next, sn); err != nil {
+				return err
+			}
 			verifiedCommitted = append(verifiedCommitted, verifiedEntry{id: lid, slice: sn})
 		}
-		for lid, cgID := range res.verifiedCgroup {
+		for lid, cgID := range freshVerifiedCgroup {
 			l, ok := activeByID[lid]
 			if !ok || !cgID.valid {
 				continue
 			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			mutated := false
 			if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 				next.leaseCountersLost[lid] = true
 				if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
 					return err
 				}
+				mutated = true
 			}
 			next.leaseCgroupID[lid] = cgID
 			if _, changed := newCgroupIDs[lid]; changed {
 				if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
+					return err
+				}
+				mutated = true
+			}
+			if mutated {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, sn); err != nil {
 					return err
 				}
 			}
@@ -1555,6 +1798,11 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				next.leaseMemBaseline[lid] = ev
 				if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, lid, ev); err != nil {
 					return err
+				}
+				if l, ok := activeByID[lid]; ok {
+					if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1582,7 +1830,13 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			needPass = true
 		}
 
-		for lid, rawU := range filteredEmptyDrain {
+		emptyDrainIDs := make([]string, 0, len(filteredEmptyDrain))
+		for lid := range filteredEmptyDrain {
+			emptyDrainIDs = append(emptyDrainIDs, lid)
+		}
+		slices.Sort(emptyDrainIDs)
+		for _, lid := range emptyDrainIDs {
+			obs := filteredEmptyDrain[lid]
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -1594,8 +1848,7 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 				continue
 			}
 			toState, er := drainingFinalState(l.EndReason.String)
-			u := effectiveTerminalUsage(&next, l.ID, rawU)
-			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
+			if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, obs, true, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
 			sn := leaseSliceName(enum.Class(l.Class), l.ID)
@@ -1604,8 +1857,12 @@ func (d *Daemon) handleApplyLiveReconcile(req writerReq) writerResp {
 			needPass = true
 		}
 
-		if err := recordOrphansTx(req.ctx, tx, idSrc, &next, res.orphans, nowWallMs); err != nil {
+		staleOrphans, err := recordOrphansTx(req.ctx, tx, idSrc, &next, preTxGen, filteredOrphans, nowWallMs)
+		if err != nil {
 			return err
+		}
+		if staleOrphans {
+			staleMismatch = true
 		}
 		if res.dbusOK {
 			next.dbusReachable = true
@@ -1685,11 +1942,25 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		}
 	}
 
+	preTxGen := d.ws.sliceGen
+	staleMismatch := false
+	isLeaseFresh := func(l store.Lease) bool {
+		sn := leaseSliceName(enum.Class(l.Class), l.ID)
+		if res.sliceGens[l.ID] != preTxGen[sn] {
+			staleMismatch = true
+			return false
+		}
+		return true
+	}
+
 	var filteredInvalidated []string
 	for _, lid := range res.invalidatedIDs {
 		if l, ok := activeByID[lid]; ok {
 			st := contractv1.LeaseState(l.State)
 			if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && l.VerifiedEpoch.Valid {
+				if !isLeaseFresh(l) {
+					continue
+				}
 				filteredInvalidated = append(filteredInvalidated, lid)
 				continue
 			}
@@ -1700,14 +1971,22 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	var filteredMissingDrain []string
 	for _, lid := range res.missingDrainIDs {
 		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+			if !isLeaseFresh(l) {
+				continue
+			}
 			filteredMissingDrain = append(filteredMissingDrain, lid)
 		}
 	}
 
-	filteredEmptyDrain := make(map[string]sliceUsage, len(res.emptyDrainUsage))
-	for lid, rawU := range res.emptyDrainUsage {
+	filteredEmptyDrain := make(map[string]sliceObservation, len(res.emptyDrainUsage))
+	for lid, obs := range res.emptyDrainUsage {
 		if l, ok := activeByID[lid]; ok && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
-			filteredEmptyDrain[lid] = rawU
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			if obs.sliceGen != preTxGen[sn] {
+				staleMismatch = true
+				continue
+			}
+			filteredEmptyDrain[lid] = obs
 		}
 	}
 
@@ -1716,6 +1995,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	replacedInval := make(map[string]bool)
 	newCountersLost := make(map[string]bool)
 	newCgroupIDs := make(map[string]cgroupIdentity)
+	freshCgIDs := make(map[string]cgroupIdentity, len(res.cgIDs))
 	needReconcileReplaced := false
 	for lid, cgID := range res.cgIDs {
 		l, ok := activeByID[lid]
@@ -1726,7 +2006,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
 			continue
 		}
+		if !isLeaseFresh(l) {
+			continue
+		}
 		if cgID.valid {
+			freshCgIDs[lid] = cgID
 			if prevID, had := d.ws.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
 				needReconcileReplaced = true
 				if l.CountersLost == 0 {
@@ -1775,6 +2059,10 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
 			continue
 		}
+		if mp.sliceGen != preTxGen[mp.sliceName] {
+			staleMismatch = true
+			continue
+		}
 		if prev, hasBase := d.ws.leaseMemBaseline[lid]; hasBase {
 			if !l.MemThrottleAlertedAtMs.Valid && (mp.ev.high > prev.high || mp.ev.max > prev.max) {
 				throttlePayloads = append(throttlePayloads, mp)
@@ -1797,24 +2085,17 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			d.ws.modePrereqsOK = res.modePrereqsOK
 			changed = true
 		}
-		for lid, cgID := range res.cgIDs {
-			l, ok := activeByID[lid]
-			if !ok {
-				continue
-			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
-			if cgID.valid {
-				d.ws.leaseCgroupID[lid] = cgID
-			}
+		for lid, cgID := range freshCgIDs {
+			d.ws.leaseCgroupID[lid] = cgID
 		}
 		if changed {
 			d.publishSnapshotNoTx()
 		}
-		if needReconcileReplaced {
+		if needReconcileReplaced || (staleMismatch && len(res.invalidatedIDs) > 0) {
 			d.triggerReconcile()
+		}
+		if staleMismatch {
+			d.triggerPeriodicReinspect()
 		}
 		return writerResp{status: http.StatusOK}
 	}
@@ -1826,21 +2107,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 
 	next := d.ws.clone()
 	next.modePrereqsOK = res.modePrereqsOK
-	for lid, cgID := range res.cgIDs {
-		l, ok := activeByID[lid]
-		if !ok {
-			continue
+	for lid, cgID := range freshCgIDs {
+		if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+			next.leaseCountersLost[lid] = true
 		}
-		st := contractv1.LeaseState(l.State)
-		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-			continue
-		}
-		if cgID.valid {
-			if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
-				next.leaseCountersLost[lid] = true
-			}
-			next.leaseCgroupID[lid] = cgID
-		}
+		next.leaseCgroupID[lid] = cgID
 	}
 	var toStop []cleanupReq
 	type endedLeaseEntry struct {
@@ -1858,10 +2129,20 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
 				return err
 			}
+			if l, ok := activeByID[lid]; ok {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+					return err
+				}
+			}
 		}
 		for lid, cgID := range newCgroupIDs {
 			if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
 				return err
+			}
+			if l, ok := activeByID[lid]; ok {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1870,6 +2151,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 				UPDATE leases SET verified_epoch = NULL
 				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
 				return err
+			}
+			if l, ok := activeByID[lid]; ok {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1885,6 +2171,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 				next.leaseMemBaseline[lid] = ev
 				if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, lid, ev); err != nil {
 					return err
+				}
+				if l, ok := activeByID[lid]; ok {
+					if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1909,7 +2200,13 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 			needPass = true
 		}
 
-		for lid, rawU := range filteredEmptyDrain {
+		emptyDrainIDs := make([]string, 0, len(filteredEmptyDrain))
+		for lid := range filteredEmptyDrain {
+			emptyDrainIDs = append(emptyDrainIDs, lid)
+		}
+		slices.Sort(emptyDrainIDs)
+		for _, lid := range emptyDrainIDs {
+			obs := filteredEmptyDrain[lid]
 			l, err := q.GetLeaseByID(req.ctx, lid)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -1921,8 +2218,7 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 				continue
 			}
 			toState, er := drainingFinalState(l.EndReason.String)
-			u := effectiveTerminalUsage(&next, l.ID, rawU)
-			if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
+			if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, l, toState, er, nil, obs, true, nowBootMs, nowWallMs); err != nil {
 				return err
 			}
 			sn := leaseSliceName(enum.Class(l.Class), l.ID)
@@ -1960,8 +2256,11 @@ func (d *Daemon) handleApplyPeriodicReinspect(req writerReq) writerResp {
 	for _, cr := range toStop {
 		d.enqueueStopSlice(cr)
 	}
-	if needReconcileReplaced {
+	if needReconcileReplaced || (staleMismatch && len(res.invalidatedIDs) > 0) {
 		d.triggerReconcile()
+	}
+	if staleMismatch {
+		d.triggerPeriodicReinspect()
 	}
 	d.launchPrepIfPending()
 	return writerResp{status: http.StatusOK}
@@ -1998,6 +2297,9 @@ func (d *Daemon) handleSliceRemovedCmd(req writerReq) writerResp {
 			WHERE id = ? AND state IN ('granted', 'draining')`, ev.leaseID); err != nil {
 			return err
 		}
+		if _, err := bumpSliceGenTx(req.ctx, tx, &next, ev.sliceName); err != nil {
+			return err
+		}
 		var err error
 		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
 		return err
@@ -2026,11 +2328,17 @@ func (d *Daemon) handleWatcherRescanCmd(req writerReq) writerResp {
 	next := d.ws.clone()
 	var committedSnap *readSnapshot
 	err := d.storeWrite(req.ctx, func(tx store.Tx) error {
+		q := store.NewQueries(tx)
 		for _, lid := range pending {
 			if _, err := tx.ExecContext(req.ctx, `
 				UPDATE leases SET verified_epoch = NULL
 				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
 				return err
+			}
+			if l, lerr := q.GetLeaseByID(req.ctx, lid); lerr == nil {
+				if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
+					return err
+				}
 			}
 		}
 		var err error
@@ -2057,8 +2365,38 @@ func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 		return writerResp{status: http.StatusOK}
 	}
 	ev := req.cgroupEventsEv
+
+	// Avoid opening a no-op SQLite write if the lease is no longer draining (step-3 pinned rule 2).
+	var sessID string
+	if snap := d.snap.Load(); snap != nil {
+		isDraining := false
+		for _, l := range snap.activeLeases {
+			if l.ID == ev.leaseID && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+				isDraining = true
+				sessID = l.SessionID
+				break
+			}
+		}
+		if !isDraining {
+			return writerResp{status: http.StatusOK}
+		}
+	}
+
+	// Unified generation fence (review 0015 item 1): discard stale observation and re-request.
+	stale := ev.obs.sliceGen != d.ws.sliceGen[ev.sliceName] ||
+		(ev.obs.hasSessionGen && sessID != "" && ev.obs.sessionGen != d.ws.sessionGen[sessID])
+	if stale {
+		if !req.finalReadRound {
+			return writerResp{needRead: &hostReadRequest{
+				cgroupEventSlice:     ev.sliceName,
+				cgroupEventSessionID: sessID,
+			}}
+		}
+		d.triggerPeriodicReinspect()
+		return writerResp{status: http.StatusOK}
+	}
+
 	// R6-1: Fail closed on populated or unknown cgroup.events; on popAbsent trigger reconcile to confirm with systemd (R6-7).
-	// Review 0013 principle 3: ignore stale empty observations taken before the last confirm on this slice.
 	switch ev.obs.pop {
 	case popPopulated, popUnknown:
 		return writerResp{status: http.StatusOK}
@@ -2066,23 +2404,6 @@ func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 		d.triggerReconcile()
 		return writerResp{status: http.StatusOK}
 	case popEmpty:
-		if ev.obs.confirmGen != d.sliceConfirmGen(ev.sliceName) {
-			return writerResp{status: http.StatusOK}
-		}
-	}
-
-	// Avoid opening a no-op SQLite write if the lease is no longer draining (step-3 pinned rule 2).
-	if snap := d.snap.Load(); snap != nil {
-		isDraining := false
-		for _, l := range snap.activeLeases {
-			if l.ID == ev.leaseID && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
-				isDraining = true
-				break
-			}
-		}
-		if !isDraining {
-			return writerResp{status: http.StatusOK}
-		}
 	}
 
 	mem := req.mem
@@ -2100,13 +2421,6 @@ func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	next := d.ws.clone()
-	if ev.obs.cgID.valid {
-		if prevID, had := next.leaseCgroupID[ev.leaseID]; had && prevID.replacedBy(ev.obs.cgID) {
-			next.leaseCountersLost[ev.leaseID] = true
-		}
-	}
-	finalUsage := effectiveTerminalUsage(&next, ev.leaseID, ev.obs.usage)
-
 	var ended bool
 	var committedSnap *readSnapshot
 
@@ -2122,7 +2436,7 @@ func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
 			return nil
 		}
 		toState, er := drainingFinalState(cur.EndReason.String)
-		if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, cur, toState, er, nil, finalUsage, nowBootMs, nowWallMs); err != nil {
+		if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, cur, toState, er, nil, ev.obs, true, nowBootMs, nowWallMs); err != nil {
 			return err
 		}
 		ended = true
@@ -2190,6 +2504,9 @@ func (d *Daemon) applyThrottleAlertTx(
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
+		if _, err := bumpSliceGenTx(ctx, tx, ws, mp.sliceName); err != nil {
+			return err
+		}
 		if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseMemThrottled, &l.ID, &l.SessionID, contractv1.ThrottlePayload{
 			MemHighEvents:   int(mp.ev.high),
 			MemMaxEvents:    int(mp.ev.max),
@@ -2206,6 +2523,32 @@ func (d *Daemon) applyThrottleAlertTx(
 
 func (d *Daemon) handleMemoryEventsCmd(req writerReq) writerResp {
 	mp := req.memoryEventsEv
+	if mp.readErr {
+		d.triggerReconcile()
+		return writerResp{status: http.StatusOK}
+	}
+	if snap := d.snap.Load(); snap != nil {
+		stillEligible := false
+		for _, l := range snap.activeLeases {
+			if l.ID == mp.leaseID {
+				st := contractv1.LeaseState(l.State)
+				if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && !l.MemThrottleAlertedAtMs.Valid {
+					stillEligible = true
+				}
+				break
+			}
+		}
+		if !stillEligible {
+			return writerResp{status: http.StatusOK}
+		}
+	}
+	if mp.sliceGen != d.ws.sliceGen[mp.sliceName] {
+		if !req.finalReadRound {
+			return writerResp{needRead: &hostReadRequest{memEventSlice: mp.sliceName}}
+		}
+		d.triggerPeriodicReinspect()
+		return writerResp{status: http.StatusOK}
+	}
 	prev := d.ws.leaseMemBaseline[mp.leaseID]
 	if mp.ev.high <= prev.high && mp.ev.max <= prev.max {
 		d.ws.leaseMemBaseline[mp.leaseID] = mp.ev

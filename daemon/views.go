@@ -34,7 +34,7 @@ var allSwitchKeys = []contractv1.SwitchKey{
 type policyCgroupInput struct {
 	recovering           bool
 	enforcementDown      bool
-	preparing            *policy.Preparation
+	preparing            *activePrep
 	prepCleanup          *prepCleanupHold
 	recoveredPrepCharges map[string]orphanCharge
 	orphanCharges        map[string]orphanCharge
@@ -56,7 +56,7 @@ type readSnapshot struct {
 	lastRebaseBootMs      int64
 
 	recovering              bool
-	preparing               *policy.Preparation
+	preparing               *activePrep
 	prepCleanup             *prepCleanupHold
 	recoveredPrepCharges    map[string]orphanCharge
 	orphanCharges           map[string]orphanCharge
@@ -68,6 +68,8 @@ type readSnapshot struct {
 	gpuScan                 contractv1.StatusCapacityGPUScan
 	unleasedSlices          []contractv1.UnleasedSlice
 	sliceRemovalGen         map[string]uint64
+	sliceGen                map[string]uint64
+	sessionGen              map[string]uint64
 	sessionDeadlines        map[string]int64
 	hasPendingInvalidations bool
 	nextGPUScanBootMs       int64
@@ -656,6 +658,13 @@ func (d *Daemon) buildPolicySnapshotFromData(
 	gpuLockDelayBoot int64,
 	cg policyCgroupInput,
 ) policy.Snapshot {
+	var prepPolicy *policy.Preparation
+	if d.cfg.Mode == contractv1.ModeCgroup && cg.preparing != nil {
+		prepPolicy = &policy.Preparation{
+			LeaseID:   cg.preparing.leaseID,
+			StartedMs: cg.preparing.startedBootMs,
+		}
+	}
 	snap := policy.Snapshot{
 		Mode:                    d.cfg.Mode,
 		CPUCapacity:             cpuCap,
@@ -668,10 +677,10 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		Recovering:              cg.recovering,
 		EnforcementDown:         d.cfg.Mode == contractv1.ModeCgroup && cg.enforcementDown,
 		GPULockDelayUntilMs:     gpuLockDelayBoot,
-		Preparing:               cg.preparing,
+		Preparing:               prepPolicy,
 	}
 
-	chargedLeaseIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+1)
+	chargedLeaseIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+2)
 	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
 		snap.PrepHold = &policy.Preparation{
 			LeaseID:   cg.prepCleanup.leaseID,
@@ -685,6 +694,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		chargedLeaseIDs[cg.prepCleanup.leaseID] = true
 	}
 
+	prepInQueued := false
 	for _, l := range activeLeases {
 		need := needFromLease(l)
 		var maxHold *int
@@ -709,6 +719,9 @@ func (d *Daemon) buildPolicySnapshotFromData(
 			})
 			chargedLeaseIDs[l.ID] = true
 		case contractv1.LeaseStateQueued:
+			if cg.preparing != nil && cg.preparing.leaseID == l.ID {
+				prepInQueued = true
+			}
 			var wt *int
 			if l.WaitTimeoutS.Valid {
 				v := int(l.WaitTimeoutS.Int64)
@@ -738,6 +751,16 @@ func (d *Daemon) buildPolicySnapshotFromData(
 			})
 		default:
 		}
+	}
+	// If an in-flight preparation's lease left the queue (e.g. cancelled) before its worker finished,
+	// keep its resources charged until cleanup releases the durable preparation row (review 0015 item 4).
+	if d.cfg.Mode == contractv1.ModeCgroup && cg.preparing != nil && !prepInQueued && !chargedLeaseIDs[cg.preparing.leaseID] {
+		snap.Charged = append(snap.Charged, policy.Charged{
+			ID:   cg.preparing.leaseID,
+			Seq:  cg.preparing.seq,
+			Need: cg.preparing.need,
+		})
+		chargedLeaseIDs[cg.preparing.leaseID] = true
 	}
 	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.recoveredPrepCharges) > 0 {
 		keys := make([]string, 0, len(cg.recoveredPrepCharges))
@@ -1085,6 +1108,9 @@ func (d *Daemon) computeCapacityCharges(activeLeases []store.Lease, cg policyCgr
 			totals.gpuHolder = id
 		}
 	}
+	if d.cfg.Mode == contractv1.ModeCgroup && cg.preparing != nil {
+		add(cg.preparing.leaseID, cg.preparing.need)
+	}
 	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
 		add(cg.prepCleanup.leaseID, cg.prepCleanup.need)
 	}
@@ -1092,10 +1118,6 @@ func (d *Daemon) computeCapacityCharges(activeLeases []store.Lease, cg policyCgr
 		switch contractv1.LeaseState(l.State) {
 		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
 			add(l.ID, needFromLease(l))
-		case contractv1.LeaseStateQueued:
-			if d.cfg.Mode == contractv1.ModeCgroup && cg.preparing != nil && cg.preparing.LeaseID == l.ID {
-				add(l.ID, needFromLease(l))
-			}
 		default:
 		}
 	}
@@ -1596,12 +1618,12 @@ func findSessionBySecret(ctx context.Context, tx store.Tx, secretHash []byte) (s
 	var s store.Session
 	err := tx.QueryRowContext(ctx, `
 		SELECT id, secret_sha256, tenant, holder, ttl_s, bind_peer, peer_pid, peer_start_ticks,
-		       state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms
+		       state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms, gen
 		FROM sessions
 		WHERE secret_sha256 = ?`, secretHash).Scan(
 		&s.ID, &s.SecretSha256, &s.Tenant, &s.Holder, &s.TtlS, &s.BindPeer,
 		&s.PeerPid, &s.PeerStartTicks, &s.State, &s.EndReason,
-		&s.OpenedEpoch, &s.OpenedAtMs, &s.LastHeartbeatAtMs, &s.ExpiresAtMs, &s.EndedAtMs,
+		&s.OpenedEpoch, &s.OpenedAtMs, &s.LastHeartbeatAtMs, &s.ExpiresAtMs, &s.EndedAtMs, &s.Gen,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Session{}, false, nil

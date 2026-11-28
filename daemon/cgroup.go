@@ -521,15 +521,27 @@ func readSliceMemEvents(cgFS fs.FS, sliceName string) (sliceMemEvents, int64, er
 	if err != nil {
 		return sliceMemEvents{}, 0, err
 	}
-	curData, err := readFileBounded(cgFS, dir+"/memory.current", maxCgroupFileBytes)
+	cur, err := readSliceMemCurrent(cgFS, sliceName)
 	if err != nil {
 		return sliceMemEvents{}, 0, err
 	}
+	return ev, cur, nil
+}
+
+func readSliceMemCurrent(cgFS fs.FS, sliceName string) (int64, error) {
+	dir := sliceRelPath(sliceName)
+	if dir == "" || cgFS == nil {
+		return 0, errors.New("invalid slice name")
+	}
+	curData, err := readFileBounded(cgFS, dir+"/memory.current", maxCgroupFileBytes)
+	if err != nil {
+		return 0, err
+	}
 	cur, err := strconv.ParseInt(strings.TrimSpace(string(curData)), 10, 64)
 	if err != nil || cur < 0 {
-		return sliceMemEvents{}, 0, errors.New("malformed memory.current")
+		return 0, errors.New("malformed memory.current")
 	}
-	return ev, cur, nil
+	return cur, nil
 }
 
 func parseMemEvents(raw string) (sliceMemEvents, error) {

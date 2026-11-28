@@ -19,20 +19,30 @@ import (
 )
 
 type sliceObservation struct {
-	pop             slicePopulation
-	cgID            cgroupIdentity
-	usage           sliceUsage
-	memCurrentBytes int64
-	confirmGen      uint64
+	pop              slicePopulation
+	cgID             cgroupIdentity
+	identityReplaced bool
+	usage            sliceUsage
+	memCurrentBytes  int64
+	sliceGen         uint64
+	sessionGen       uint64
+	hasSessionGen    bool
 }
 
 type hostReadRequest struct {
-	readMem          bool
-	gpuScan          bool
-	expLeaseSlices   map[string]string
-	releaseSliceName string
-	closeSlices      map[string]string
-	revokeSliceName  string
+	readMem              bool
+	gpuScan              bool
+	expLeaseSlices       map[string]string
+	expLeaseSessions     map[string]string
+	releaseSliceName     string
+	releaseSessionID     string
+	closeSlices          map[string]string
+	closeSessionID       string
+	revokeSliceName      string
+	revokeSessionID      string
+	cgroupEventSlice     string
+	cgroupEventSessionID string
+	memEventSlice        string
 }
 
 type dueHostReads struct {
@@ -60,12 +70,15 @@ type memoryEventsPayload struct {
 	sliceName string
 	ev        sliceMemEvents
 	curBytes  int64
+	sliceGen  uint64
+	readErr   bool
 }
 
 type periodicReinspectResult struct {
 	modePrereqsOK   bool
+	sliceGens       map[string]uint64
 	invalidatedIDs  []string
-	emptyDrainUsage map[string]sliceUsage
+	emptyDrainUsage map[string]sliceObservation
 	missingDrainIDs []string
 	memEvents       map[string]memoryEventsPayload
 	countersLostIDs []string
@@ -84,6 +97,7 @@ type prepTask struct {
 type prepFinishData struct {
 	leaseID         string
 	sliceName       string
+	sliceGen        uint64
 	startedBootMs   int64
 	sliceOK         bool
 	sliceAbsent     bool
@@ -104,15 +118,17 @@ type prepFinishData struct {
 type orphanObservation struct {
 	name string
 	pop  slicePopulation
+	gen  uint64
 }
 
 type phaseBResult struct {
 	verifiedIDs       []string
 	verifiedGens      map[string]uint64
+	sliceGens         map[string]uint64
 	verifiedCgroup    map[string]cgroupIdentity
 	countersLostIDs   []string
 	missingDrainIDs   []string
-	emptyDrainUsage   map[string]sliceUsage
+	emptyDrainUsage   map[string]sliceObservation
 	memSamples        map[string]memoryEventsPayload
 	orphans           []orphanObservation
 	resolvedPrepUnits []string
@@ -126,11 +142,12 @@ type phaseBResult struct {
 type liveReconcileResult struct {
 	verifiedIDs     []string
 	verifiedGens    map[string]uint64
+	sliceGens       map[string]uint64
 	verifiedCgroup  map[string]cgroupIdentity
 	countersLostIDs []string
 	invalidatedIDs  []string
 	missingDrainIDs []string
-	emptyDrainUsage map[string]sliceUsage
+	emptyDrainUsage map[string]sliceObservation
 	memSamples      map[string]memoryEventsPayload
 	orphans         []orphanObservation
 	modePrereqsOK   bool
@@ -150,6 +167,7 @@ const (
 type prepCommitReply struct {
 	outcome         prepCommitOutcome
 	needCleanupHold bool
+	cleanupGen      uint64
 	resp            writerResp
 }
 
@@ -233,23 +251,102 @@ func (d *Daemon) enqueueStopSlice(req cleanupReq) {
 	}
 }
 
-func (d *Daemon) observeSliceForRelease(sliceName string) sliceObservation {
-	// Capture the per-slice confirm fence BEFORE reading CgroupFS (review 0013 principle 3).
-	confirmGen := d.sliceConfirmGen(sliceName)
+func (d *Daemon) observeSliceForRelease(sliceName, sessionID string) sliceObservation {
+	// Capture the durable slice and session generations BEFORE the first host read (review 0015 item 1).
+	sliceGen := d.currentSliceGen(sliceName)
+	var sessGen uint64
+	hasSessGen := false
+	if sessionID != "" {
+		sessGen = d.currentSessionGen(sessionID)
+		hasSessGen = true
+	}
+	cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 	pop, _ := readSlicePopulation(d.opts.CgroupFS, sliceName)
-	cgID, _ := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 	obs := sliceObservation{
-		pop:        pop,
-		cgID:       cgID,
-		confirmGen: confirmGen,
+		pop:           pop,
+		cgID:          cgBefore,
+		sliceGen:      sliceGen,
+		sessionGen:    sessGen,
+		hasSessionGen: hasSessGen,
 	}
 	if pop == popEmpty {
 		obs.usage = readSliceUsage(d.opts.CgroupFS, sliceName)
 		if obs.usage.measured && (obs.usage.memHighEvents > 0 || obs.usage.memMaxEvents > 0) {
-			if _, curBytes, err := readSliceMemEvents(d.opts.CgroupFS, sliceName); err == nil {
+			if curBytes, err := readSliceMemCurrent(d.opts.CgroupFS, sliceName); err == nil {
 				obs.memCurrentBytes = curBytes
 			}
 		}
+		cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+		if beforeErr != nil || afterErr != nil || !cgBefore.valid || !cgAfter.valid || cgBefore.replacedBy(cgAfter) {
+			obs.identityReplaced = true
+			obs.usage = sliceUsage{measured: false}
+		} else {
+			obs.cgID = cgAfter
+		}
+	} else if pop != popAbsent {
+		if cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName); afterErr == nil {
+			if beforeErr == nil && cgBefore.replacedBy(cgAfter) {
+				obs.identityReplaced = true
+			}
+			obs.cgID = cgAfter
+		}
+	}
+	return obs
+}
+
+func (d *Daemon) observeSliceForRevoke(sliceName, sessionID string) sliceObservation {
+	// Capture the durable slice and session generations BEFORE the first host read (review 0015 items 1 & 3).
+	sliceGen := d.currentSliceGen(sliceName)
+	var sessGen uint64
+	hasSessGen := false
+	if sessionID != "" {
+		sessGen = d.currentSessionGen(sessionID)
+		hasSessGen = true
+	}
+	cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+	obs := sliceObservation{
+		pop:           popPopulated,
+		cgID:          cgBefore,
+		sliceGen:      sliceGen,
+		sessionGen:    sessGen,
+		hasSessionGen: hasSessGen,
+	}
+	obs.usage = readSliceUsage(d.opts.CgroupFS, sliceName)
+	if obs.usage.measured && (obs.usage.memHighEvents > 0 || obs.usage.memMaxEvents > 0) {
+		if curBytes, err := readSliceMemCurrent(d.opts.CgroupFS, sliceName); err == nil {
+			obs.memCurrentBytes = curBytes
+		}
+	}
+	cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+	if beforeErr != nil || afterErr != nil || !cgBefore.valid || !cgAfter.valid || cgBefore.replacedBy(cgAfter) {
+		obs.identityReplaced = true
+		obs.usage = sliceUsage{measured: false}
+	} else {
+		obs.cgID = cgAfter
+	}
+	return obs
+}
+
+func (d *Daemon) observeEmptyDrainAtGen(sliceName string, sliceGen uint64, priorCG cgroupIdentity) sliceObservation {
+	cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+	obs := sliceObservation{
+		pop:      popEmpty,
+		cgID:     cgBefore,
+		sliceGen: sliceGen,
+	}
+	obs.usage = readSliceUsage(d.opts.CgroupFS, sliceName)
+	if obs.usage.measured && (obs.usage.memHighEvents > 0 || obs.usage.memMaxEvents > 0) {
+		if curBytes, err := readSliceMemCurrent(d.opts.CgroupFS, sliceName); err == nil {
+			obs.memCurrentBytes = curBytes
+		}
+	}
+	cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+	if beforeErr != nil || afterErr != nil || !cgBefore.valid || !cgAfter.valid ||
+		cgBefore.replacedBy(cgAfter) || (priorCG.valid && priorCG.replacedBy(cgAfter)) {
+		obs.identityReplaced = true
+		obs.usage = sliceUsage{measured: false}
+	} else {
+		obs.cgID = cgAfter
 	}
 	return obs
 }
@@ -273,11 +370,11 @@ func (d *Daemon) executeHostReadRequest(req hostReadRequest, dst *writerReq) {
 			dst.dueReads.expLeases = make(map[string]sliceObservation, len(req.expLeaseSlices))
 		}
 		for lid, sn := range req.expLeaseSlices {
-			dst.dueReads.expLeases[lid] = d.observeSliceForRelease(sn)
+			dst.dueReads.expLeases[lid] = d.observeSliceForRelease(sn, req.expLeaseSessions[lid])
 		}
 	}
 	if req.releaseSliceName != "" {
-		dst.releaseObs = d.observeSliceForRelease(req.releaseSliceName)
+		dst.releaseObs = d.observeSliceForRelease(req.releaseSliceName, req.releaseSessionID)
 		dst.hasReleaseObs = true
 	}
 	if len(req.closeSlices) > 0 {
@@ -285,14 +382,30 @@ func (d *Daemon) executeHostReadRequest(req hostReadRequest, dst *writerReq) {
 			dst.closeObs = make(map[string]sliceObservation, len(req.closeSlices))
 		}
 		for lid, sn := range req.closeSlices {
-			dst.closeObs[lid] = d.observeSliceForRelease(sn)
+			dst.closeObs[lid] = d.observeSliceForRelease(sn, req.closeSessionID)
 		}
 		dst.hasCloseObs = true
 	}
 	if req.revokeSliceName != "" {
-		dst.revokeCgID, _ = statCgroupIdentity(d.opts.CgroupFS, req.revokeSliceName)
-		dst.revokeUsage = readSliceUsage(d.opts.CgroupFS, req.revokeSliceName)
-		dst.hasRevokeUsage = true
+		dst.revokeObs = d.observeSliceForRevoke(req.revokeSliceName, req.revokeSessionID)
+		dst.hasRevokeObs = true
+	}
+	if req.cgroupEventSlice != "" {
+		dst.cgroupEventsEv.obs = d.observeSliceForRelease(req.cgroupEventSlice, req.cgroupEventSessionID)
+	}
+	if req.memEventSlice != "" {
+		gen := d.currentSliceGen(req.memEventSlice)
+		cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, req.memEventSlice)
+		mev, curBytes, err := readSliceMemEvents(d.opts.CgroupFS, req.memEventSlice)
+		cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, req.memEventSlice)
+		dst.memoryEventsEv.sliceGen = gen
+		if err != nil || beforeErr != nil || afterErr != nil || (cgBefore.valid && cgBefore.replacedBy(cgAfter)) {
+			dst.memoryEventsEv.readErr = true
+		} else {
+			dst.memoryEventsEv.readErr = false
+			dst.memoryEventsEv.ev = mev
+			dst.memoryEventsEv.curBytes = curBytes
+		}
 	}
 }
 
@@ -449,10 +562,12 @@ func (d *Daemon) eventWorkerLoop() {
 		case "cgroup.events":
 			snap := d.snap.Load()
 			isDraining := false
+			sessID := ""
 			if snap != nil {
 				for _, l := range snap.activeLeases {
 					if l.ID == leaseID && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
 						isDraining = true
+						sessID = l.SessionID
 						break
 					}
 				}
@@ -460,7 +575,7 @@ func (d *Daemon) eventWorkerLoop() {
 			if !isDraining {
 				return
 			}
-			obs := d.observeSliceForRelease(sliceName)
+			obs := d.observeSliceForRelease(sliceName, sessID)
 			mem, _ := readMemInfo(d.opts.ProcFS)
 			_ = d.sendWriter(d.lifeCtx, writerReq{
 				kind: cmdCgroupEventsResult,
@@ -490,8 +605,15 @@ func (d *Daemon) eventWorkerLoop() {
 			if !isCharged || alreadyAlerted {
 				return
 			}
+			gen := d.currentSliceGen(sliceName)
+			cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 			mev, curBytes, err := readSliceMemEvents(d.opts.CgroupFS, sliceName)
 			if err != nil {
+				return
+			}
+			cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+			if beforeErr != nil || afterErr != nil || (cgBefore.valid && cgBefore.replacedBy(cgAfter)) {
+				d.triggerReconcile()
 				return
 			}
 			_ = d.sendWriter(d.lifeCtx, writerReq{
@@ -501,6 +623,7 @@ func (d *Daemon) eventWorkerLoop() {
 					sliceName: sliceName,
 					ev:        mev,
 					curBytes:  curBytes,
+					sliceGen:  gen,
 				},
 			})
 		}
@@ -732,7 +855,7 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 	if err := ctx.Err(); err != nil {
 		return stopOutcomeFailed, err.Error()
 	}
-	if !d.tryBeginSliceStop(req.sliceName, req.gen, req.checkGen) {
+	if !d.tryBeginSliceStop(req.sliceName, req.trackGen, req.checkTrack) {
 		return stopOutcomeBusy, "slice stop blocked by active slice operation"
 	}
 	defer d.endSliceStop(req.sliceName)
@@ -876,7 +999,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 			mem:  readMem(),
 			prepCleanupDone: prepCleanupDonePayload{
 				sliceName: req.sliceName,
-				gen:       req.gen,
+				gen:       req.fenceGen,
 				outcome:   prepCleanupStopped,
 			},
 		})
@@ -888,7 +1011,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 			mem:  readMem(),
 			prepCleanupDone: prepCleanupDonePayload{
 				sliceName: req.sliceName,
-				gen:       req.gen,
+				gen:       req.fenceGen,
 				outcome:   prepCleanupOrphanPopulated,
 				errStr:    errStr,
 			},
@@ -901,7 +1024,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 			mem:  readMem(),
 			prepCleanupDone: prepCleanupDonePayload{
 				sliceName: req.sliceName,
-				gen:       req.gen,
+				gen:       req.fenceGen,
 				outcome:   prepCleanupOrphanUnreadable,
 				errStr:    errStr,
 			},
@@ -920,7 +1043,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 			kind: cmdPrepCleanupAlert,
 			prepCleanupAlert: prepCleanupAlertPayload{
 				sliceName: req.sliceName,
-				gen:       req.gen,
+				gen:       req.fenceGen,
 				errStr:    errStr,
 			},
 		})
@@ -1007,8 +1130,10 @@ func (d *Daemon) confirmSliceAbsent(ctx context.Context, sliceName string) (abse
 }
 
 // Inspect cleanup candidates under the same per-slice exclusion as ordinary
-// stops. Population is sampled again if cleanup fails.
+// stops, fenced by the durable slice generation captured before the first read (review 0015 item 1).
+// Population is sampled again if cleanup fails.
 func (d *Daemon) inspectOrphan(name string) (*orphanObservation, bool) {
+	genBefore := d.currentSliceGen(name)
 	outcome, _ := d.stopSliceIfEmptyOutcome(d.lifeCtx, cleanupReq{sliceName: name})
 	pop := popUnknown
 	switch outcome {
@@ -1024,7 +1149,7 @@ func (d *Daemon) inspectOrphan(name string) (*orphanObservation, bool) {
 		}
 	case stopOutcomeUnreadable:
 	}
-	return &orphanObservation{name, pop}, outcome == stopOutcomeStopped
+	return &orphanObservation{name: name, pop: pop, gen: genBefore}, outcome == stopOutcomeStopped
 }
 
 func (d *Daemon) runPhaseBOnce() bool {
@@ -1105,8 +1230,9 @@ func (d *Daemon) runPhaseBOnce() bool {
 
 	res := phaseBResult{
 		verifiedGens:    make(map[string]uint64),
+		sliceGens:       make(map[string]uint64),
 		verifiedCgroup:  make(map[string]cgroupIdentity),
-		emptyDrainUsage: make(map[string]sliceUsage),
+		emptyDrainUsage: make(map[string]sliceObservation),
 		memSamples:      make(map[string]memoryEventsPayload),
 
 		modePrereqsOK: prereqsOK,
@@ -1117,6 +1243,8 @@ func (d *Daemon) runPhaseBOnce() bool {
 	for _, l := range chargedLeases {
 		sliceName := leaseSliceName(enum.Class(l.Class), l.ID)
 		chargedSlices[sliceName] = true
+		durableGen := d.currentSliceGen(sliceName)
+		res.sliceGens[l.ID] = durableGen
 		// R6-23: Enforce the committed limits stored on the lease.
 		want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
 		// R7-5: A slice listed as inactive (not loaded/active) is checked with confirmSliceAbsent
@@ -1178,10 +1306,11 @@ func (d *Daemon) runPhaseBOnce() bool {
 					sliceName: sliceName,
 					ev:        ev,
 					curBytes:  curBytes,
+					sliceGen:  durableGen,
 				}
 			}
 			if pop == popEmpty {
-				res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
+				res.emptyDrainUsage[l.ID] = d.observeEmptyDrainAtGen(sliceName, durableGen, cgID)
 			}
 		case contractv1.LeaseStateGranted:
 			recreated := false
@@ -1258,6 +1387,7 @@ func (d *Daemon) runPhaseBOnce() bool {
 					sliceName: sliceName,
 					ev:        ev,
 					curBytes:  curBytes,
+					sliceGen:  durableGen,
 				}
 			}
 		default:
@@ -1330,8 +1460,11 @@ func (d *Daemon) runPhaseBOnce() bool {
 		}
 		res.missingDrainIDs = keptMissing
 	}
-	for lid := range res.emptyDrainUsage {
-		if pop, perr := readSlicePopulation(d.opts.CgroupFS, leaseSliceByID[lid]); perr != nil || pop != popEmpty {
+	for lid, obs := range res.emptyDrainUsage {
+		sn := leaseSliceByID[lid]
+		pop, perr := readSlicePopulation(d.opts.CgroupFS, sn)
+		cgNow, cgErr := statCgroupIdentity(d.opts.CgroupFS, sn)
+		if perr != nil || pop != popEmpty || cgErr != nil || (obs.cgID.valid && obs.cgID.replacedBy(cgNow)) {
 			delete(res.emptyDrainUsage, lid)
 		}
 	}
@@ -1367,7 +1500,7 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 	}
 	skipLeaseID := ""
 	if snap.preparing != nil {
-		skipLeaseID = snap.preparing.LeaseID
+		skipLeaseID = snap.preparing.leaseID
 	}
 
 	prereqsOK := readModePrerequisites(d.opts.CgroupFS)
@@ -1382,7 +1515,8 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 
 	res := periodicReinspectResult{
 		modePrereqsOK:   prereqsOK,
-		emptyDrainUsage: make(map[string]sliceUsage),
+		sliceGens:       make(map[string]uint64, len(chargedLeases)),
+		emptyDrainUsage: make(map[string]sliceObservation),
 		memEvents:       make(map[string]memoryEventsPayload),
 		cgIDs:           make(map[string]cgroupIdentity),
 	}
@@ -1390,6 +1524,8 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 
 	for _, l := range chargedLeases {
 		sliceName := leaseSliceName(enum.Class(l.Class), l.ID)
+		durableGen := d.currentSliceGen(sliceName)
+		res.sliceGens[l.ID] = durableGen
 		want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
 
 		inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
@@ -1430,8 +1566,10 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 			continue
 		}
 
-		if cgID, gerr := statCgroupIdentity(d.opts.CgroupFS, sliceName); gerr == nil {
-			res.cgIDs[l.ID] = cgID
+		var cgID cgroupIdentity
+		if id, gerr := statCgroupIdentity(d.opts.CgroupFS, sliceName); gerr == nil {
+			cgID = id
+			res.cgIDs[l.ID] = id
 		}
 
 		if !l.MemThrottleAlertedAtMs.Valid {
@@ -1441,12 +1579,13 @@ func (d *Daemon) runPeriodicReinspectOnce() {
 					sliceName: sliceName,
 					ev:        mev,
 					curBytes:  curBytes,
+					sliceGen:  durableGen,
 				}
 			}
 		}
 
 		if contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining && pop == popEmpty {
-			res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
+			res.emptyDrainUsage[l.ID] = d.observeEmptyDrainAtGen(sliceName, durableGen, cgID)
 		}
 	}
 
@@ -1483,7 +1622,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 	skipLeaseID := ""
 	skipCleanupSlice := ""
 	if snap.preparing != nil {
-		skipLeaseID = snap.preparing.LeaseID
+		skipLeaseID = snap.preparing.leaseID
 	}
 	if snap.prepCleanup != nil {
 		skipCleanupSlice = snap.prepCleanup.sliceName
@@ -1538,8 +1677,9 @@ func (d *Daemon) runLiveReconcileOnce() {
 
 	res := liveReconcileResult{
 		verifiedGens:    make(map[string]uint64),
+		sliceGens:       make(map[string]uint64),
 		verifiedCgroup:  make(map[string]cgroupIdentity),
-		emptyDrainUsage: make(map[string]sliceUsage),
+		emptyDrainUsage: make(map[string]sliceObservation),
 		memSamples:      make(map[string]memoryEventsPayload),
 		modePrereqsOK:   prereqsOK,
 		rescanGen:       rgenBefore,
@@ -1553,6 +1693,8 @@ func (d *Daemon) runLiveReconcileOnce() {
 		if l.ID == skipLeaseID {
 			continue
 		}
+		durableGen := d.currentSliceGen(sliceName)
+		res.sliceGens[l.ID] = durableGen
 		verified := l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == snap.epoch && !d.isConfirmBlockedInMem(l.ID)
 		exists := listedActiveSlices[sliceName]
 		want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
@@ -1606,10 +1748,11 @@ func (d *Daemon) runLiveReconcileOnce() {
 							sliceName: sliceName,
 							ev:        ev,
 							curBytes:  curBytes,
+							sliceGen:  durableGen,
 						}
 					}
 					if pop == popEmpty {
-						res.emptyDrainUsage[l.ID] = readSliceUsage(d.opts.CgroupFS, sliceName)
+						res.emptyDrainUsage[l.ID] = d.observeEmptyDrainAtGen(sliceName, durableGen, cgID)
 					}
 				} else {
 					invalidateLease(l)
@@ -1658,6 +1801,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 							sliceName: sliceName,
 							ev:        ev,
 							curBytes:  curBytes,
+							sliceGen:  durableGen,
 						}
 					}
 				} else {
@@ -1671,7 +1815,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 	// Re-check preparing lease and active cleanup hold before stopping any unleased slice.
 	if latest := d.snap.Load(); latest != nil {
 		if latest.preparing != nil {
-			skipLeaseID = latest.preparing.LeaseID
+			skipLeaseID = latest.preparing.leaseID
 		}
 		if latest.prepCleanup != nil {
 			skipCleanupSlice = latest.prepCleanup.sliceName
@@ -1725,8 +1869,11 @@ func (d *Daemon) runLiveReconcileOnce() {
 		}
 		res.missingDrainIDs = keptMissing
 	}
-	for lid := range res.emptyDrainUsage {
-		if pop, perr := readSlicePopulation(d.opts.CgroupFS, leaseSliceByID[lid]); perr != nil || pop != popEmpty {
+	for lid, obs := range res.emptyDrainUsage {
+		sn := leaseSliceByID[lid]
+		pop, perr := readSlicePopulation(d.opts.CgroupFS, sn)
+		cgNow, cgErr := statCgroupIdentity(d.opts.CgroupFS, sn)
+		if perr != nil || pop != popEmpty || cgErr != nil || (obs.cgID.valid && obs.cgID.replacedBy(cgNow)) {
 			delete(res.emptyDrainUsage, lid)
 		}
 	}
@@ -1766,6 +1913,8 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	defer releasePrep()
 
 	// R6-5: Serialize with any in-flight cleanup StopUnit on the same slice.
+	// Capture durable slice generation BEFORE the first host read (review 0015 item 1).
+	durableGenBefore := d.currentSliceGen(task.sliceName)
 	genBefore, rgenBefore, acquired := d.beginSlicePrep(prepCtx, task.sliceName)
 	var prepLockOnce sync.Once
 	releasePrepLock := func() {
@@ -1931,6 +2080,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		prepFinish: prepFinishData{
 			leaseID:         task.leaseID,
 			sliceName:       task.sliceName,
+			sliceGen:        durableGenBefore,
 			startedBootMs:   task.startedBootMs,
 			sliceOK:         sliceOK,
 			sliceAbsent:     sliceAbsent,
@@ -1950,7 +2100,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	// Release prep lock BEFORE enqueueing detached cleanup so stopSliceIfEmpty is not skipped.
 	releasePrepLock()
 
-	enqueueCleanup := func(hold bool) {
+	enqueueCleanup := func(hold bool, cleanupGen uint64) {
 		if orphanPopulated != "" {
 			// Never stop a populated orphan slice.
 			return
@@ -1963,8 +2113,9 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		if hold {
 			req := cleanupReq{
 				sliceName:   task.sliceName,
-				gen:         genBefore,
-				checkGen:    false,
+				trackGen:    genBefore,
+				checkTrack:  false,
+				fenceGen:    cleanupGen,
 				prepCleanup: true,
 			}
 			select {
@@ -1974,9 +2125,9 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			return
 		}
 		d.enqueueStopSlice(cleanupReq{
-			sliceName: task.sliceName,
-			gen:       genBefore,
-			checkGen:  true,
+			sliceName:  task.sliceName,
+			trackGen:   genBefore,
+			checkTrack: true,
 		})
 	}
 
@@ -1992,9 +2143,9 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	}
 	switch reply.outcome {
 	case prepOutcomeFailed:
-		enqueueCleanup(reply.needCleanupHold)
+		enqueueCleanup(reply.needCleanupHold, reply.cleanupGen)
 	case prepOutcomeAborted:
-		enqueueCleanup(reply.needCleanupHold)
+		enqueueCleanup(reply.needCleanupHold, reply.cleanupGen)
 	case prepOutcomeGranted:
 	}
 	deliver(reply.resp)

@@ -110,6 +110,12 @@ type Session struct {
 	LastHeartbeatAtMs int64
 	ExpiresAtMs       int64
 	EndedAtMs         sql.NullInt64
+	Gen               int64
+}
+
+type SliceGeneration struct {
+	Unit string
+	Gen  int64
 }
 
 type SlicePreparation struct {
