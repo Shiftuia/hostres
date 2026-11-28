@@ -8,6 +8,16 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-102 Recovery never releases; only the steady-state per-slice path releases charges
+- Date: 2026-11-28 · Decided by: Dima (review 0020; same class in two consecutive rounds, so D-099 forces a design change)
+- Decision:
+  - On restart the writer restores every charge from the store and releases none. Recovery does not end leases, drop GPU or memory charges, or delete orphan charges, whatever it observes. It may only mark leases for reinspection.
+  - Releases (drain end, orphan charge removal, GPU free) happen only in the steady-state writer path, which reads one slice, decides and commits in the same turn, then moves to the next. The first steady-state pass starts right after recovery commits and covers every marked lease.
+  - `confirm` (HTTP 200) rereads the slice's identity and effective limits in the writer turn that answers.
+  - A failed or ineffective limit correction, whether D-Bus returns an error or the kernel limits still differ after one correction, puts that lease into one explicit state, `enforcement_failed`: an alert is raised, the charge is kept, and admission is refused for that lease only, until an operator clear or a later successful correction. There is no silent retry loop.
+- Why: rounds 0016–0020 kept finding read-here/apply-there races inside recovery, because recovery both observed many slices and released charges in one decision. Removing release from recovery removes that class by construction. Cost: after a restart a freed resource can stay charged for up to one steady-state pass (≤10 s). This supersedes the release parts of D-101.
+- Status: active.
+
 ### D-101 Recovery is one pass without drain batching; per-turn work bound applies to steady state only
 - Date: 2026-11-28 · Decided by: Dima (`plan/f2-04l-part2.md`, review 0019)
 - Decision:
