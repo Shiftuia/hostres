@@ -8,7 +8,7 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
-### D-094 Design reviews check every read/apply boundary; two rounds of one class stop the patching
+### D-099 Design reviews check every read/apply boundary; two rounds of one class stop the patching
 - Date: 2026-11-28 · Decided by: Dima
 - Decision:
   - (1) Every design, spec and test-gate review asks the same question at each boundary where state is read in one place and applied in another (async worker, cache, snapshot, external call): what can change between the read and the apply? Prefer a design that makes the answer "nothing" by construction over one where correctness depends on remembering a check.
