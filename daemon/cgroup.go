@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -315,27 +314,123 @@ func readDirNamesStream(fsys fs.FS, dir string, fn func(name string) bool) error
 	return nil
 }
 
-// listLeaseSliceDirs enumerates lease slice directories under CgroupFS across all four class slices
-// (review 0013 principle 1). A missing class slice directory is skipped; other read errors fail closed.
-func listLeaseSliceDirs(cgFS fs.FS) ([]string, error) {
-	if cgFS == nil {
-		return nil, errors.New("nil CgroupFS")
+var leaseClassDirs = []string{
+	sliceRelPath("res-interactive.slice"),
+	sliceRelPath("res-prod.slice"),
+	sliceRelPath("res-work.slice"),
+	sliceRelPath("res-bg.slice"),
+}
+
+// cgroupDirCursor pages lease slice directory discovery across writer turns, reading at most
+// maxEntries entries per turn so recovery and live discovery remain bounded (0018 #4).
+type cgroupDirCursor struct {
+	classIdx int
+	dirFile  fs.ReadDirFile
+	fallback []string
+	fbIdx    int
+}
+
+func (c *cgroupDirCursor) close() {
+	if c.dirFile != nil {
+		_ = c.dirFile.Close()
+		c.dirFile = nil
 	}
-	var out []string
-	for _, cls := range []enum.Class{enum.ClassInteractive, enum.ClassProd, enum.ClassWork, enum.ClassBg} {
-		parentDir := sliceRelPath("res-" + string(cls) + ".slice")
-		err := readDirNamesStream(cgFS, parentDir, func(name string) bool {
-			if _, _, isLease := parseLeaseSliceName(name); isLease {
-				out = append(out, name)
+	c.fallback = nil
+	c.fbIdx = 0
+}
+
+func (c *cgroupDirCursor) reset() {
+	c.close()
+	c.classIdx = 0
+}
+
+func (c *cgroupDirCursor) step(cgFS fs.FS, maxEntries int) (names []string, done bool, err error) {
+	if cgFS == nil {
+		c.reset()
+		return nil, true, errors.New("nil CgroupFS")
+	}
+	if maxEntries <= 0 {
+		maxEntries = inspectionBatchSize
+	}
+	budget := maxEntries
+	for budget > 0 && c.classIdx < len(leaseClassDirs) {
+		if c.dirFile == nil && c.fallback == nil {
+			parentDir := leaseClassDirs[c.classIdx]
+			f, oerr := cgFS.Open(parentDir)
+			if oerr != nil {
+				if errors.Is(oerr, fs.ErrNotExist) {
+					c.classIdx++
+					continue
+				}
+				c.reset()
+				return nil, true, fmt.Errorf("read %s: %w", parentDir, oerr)
 			}
-			return true
-		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("read %s: %w", parentDir, err)
+			if rdf, ok := f.(fs.ReadDirFile); ok {
+				c.dirFile = rdf
+			} else {
+				_ = f.Close()
+				ents, rerr := fs.ReadDir(cgFS, parentDir)
+				if rerr != nil {
+					if errors.Is(rerr, fs.ErrNotExist) {
+						c.classIdx++
+						continue
+					}
+					c.reset()
+					return nil, true, fmt.Errorf("read %s: %w", parentDir, rerr)
+				}
+				c.fallback = make([]string, 0, len(ents))
+				for _, ent := range ents {
+					c.fallback = append(c.fallback, ent.Name())
+				}
+				c.fbIdx = 0
+			}
+		}
+
+		if c.dirFile != nil {
+			ents, rerr := c.dirFile.ReadDir(budget)
+			for _, ent := range ents {
+				if _, _, isLease := parseLeaseSliceName(ent.Name()); isLease {
+					names = append(names, ent.Name())
+				}
+			}
+			budget -= len(ents)
+			if errors.Is(rerr, io.EOF) {
+				c.close()
+				c.classIdx++
+				continue
+			}
+			if rerr != nil {
+				parentDir := leaseClassDirs[c.classIdx]
+				c.reset()
+				return nil, true, fmt.Errorf("read %s: %w", parentDir, rerr)
+			}
+			if len(ents) == 0 {
+				c.close()
+				c.classIdx++
+			}
+			continue
+		}
+
+		if c.fallback != nil {
+			end := min(c.fbIdx+budget, len(c.fallback))
+			for _, name := range c.fallback[c.fbIdx:end] {
+				if _, _, isLease := parseLeaseSliceName(name); isLease {
+					names = append(names, name)
+				}
+			}
+			budget -= end - c.fbIdx
+			c.fbIdx = end
+			if c.fbIdx >= len(c.fallback) {
+				c.close()
+				c.classIdx++
+			}
 		}
 	}
-	slices.Sort(out)
-	return slices.Compact(out), nil
+	if c.classIdx >= len(leaseClassDirs) {
+		c.close()
+		return names, true, nil
+	}
+	return names, false, nil
 }
 
 // statCgroupIdentity reads the cgroup directory's identity (kernfs dev/ino on Linux) (R6-3, R6-15).
@@ -507,6 +602,96 @@ func readSlicePopulation(cgFS fs.FS, sliceName string) (slicePopulation, error) 
 		}
 	}
 	return popUnknown, errors.New("cgroup.events missing populated field")
+}
+
+// sliceCgroupLimitsMatch verifies that the live cgroup v2 directory enforces the expected
+// CPUWeight, MemoryHigh, and MemoryMax limits directly from cgroupfs (0018 #5).
+func sliceCgroupLimitsMatch(cgFS fs.FS, sliceName string, want expectedSliceProps) bool {
+	dir := sliceRelPath(sliceName)
+	if dir == "" || cgFS == nil {
+		return false
+	}
+	cwData, err := readFileBounded(cgFS, dir+"/cpu.weight", maxCgroupFileBytes)
+	if err != nil {
+		return false
+	}
+	cw, err := strconv.ParseUint(strings.TrimSpace(string(cwData)), 10, 64)
+	if err != nil || cw != want.cpuWeight {
+		return false
+	}
+	checkMemFile := func(file string, wantBytes uint64) bool {
+		data, rerr := readFileBounded(cgFS, dir+"/"+file, maxCgroupFileBytes)
+		if rerr != nil {
+			return false
+		}
+		s := strings.TrimSpace(string(data))
+		if wantBytes == systemdUnsetUint64 {
+			return s == "max"
+		}
+		v, perr := strconv.ParseUint(s, 10, 64)
+		return perr == nil && v == wantBytes
+	}
+	return checkMemFile("memory.high", want.memHighByte) && checkMemFile("memory.max", want.memMaxByte)
+}
+
+type slicePopCheck struct {
+	pop              slicePopulation
+	popErr           error
+	cgBefore         cgroupIdentity
+	beforeErr        error
+	cgAfter          cgroupIdentity
+	afterErr         error
+	identityReplaced bool
+}
+
+// checkSlicePopulationInWriter brackets readSlicePopulation with two directory identity stats
+// so a single transient ENOENT or mid-read replacement never frees a charge (0018 #5, #6).
+func checkSlicePopulationInWriter(cgFS fs.FS, sliceName string) slicePopCheck {
+	cgBefore, beforeErr := statCgroupIdentity(cgFS, sliceName)
+	pop, popErr := readSlicePopulation(cgFS, sliceName)
+	res := slicePopCheck{
+		pop:       pop,
+		popErr:    popErr,
+		cgBefore:  cgBefore,
+		beforeErr: beforeErr,
+	}
+
+	if pop == popAbsent {
+		cgAfter, afterErr := statCgroupIdentity(cgFS, sliceName)
+		res.cgAfter = cgAfter
+		res.afterErr = afterErr
+		if beforeErr == nil || !errors.Is(beforeErr, fs.ErrNotExist) || afterErr == nil || !errors.Is(afterErr, fs.ErrNotExist) {
+			res.pop = popUnknown
+			if res.popErr == nil {
+				res.popErr = errors.New("inconsistent slice absence across stat and cgroup.events")
+			}
+			if beforeErr == nil && afterErr == nil && cgBefore.valid && cgAfter.valid && cgBefore.replacedBy(cgAfter) {
+				res.identityReplaced = true
+			}
+		}
+		return res
+	}
+
+	if pop == popUnknown || popErr != nil {
+		res.pop = popUnknown
+		return res
+	}
+
+	cgAfter, afterErr := statCgroupIdentity(cgFS, sliceName)
+	res.cgAfter = cgAfter
+	res.afterErr = afterErr
+	if beforeErr == nil && afterErr == nil && cgBefore.valid && cgAfter.valid && cgBefore.replacedBy(cgAfter) {
+		res.identityReplaced = true
+	}
+	if pop == popEmpty {
+		if beforeErr != nil || afterErr != nil || !cgBefore.valid || !cgAfter.valid || res.identityReplaced {
+			res.pop = popUnknown
+			if res.popErr == nil {
+				res.popErr = errors.New("slice identity changed during population check")
+			}
+		}
+	}
+	return res
 }
 
 // readSliceMemEvents reads memory.events and memory.current from a slice directory.
@@ -744,15 +929,15 @@ func parseCgroupV2Path(raw string) (string, error) {
 	return "", errors.New("no unified cgroup v2 entry")
 }
 
-// isCallerInSlice checks pinned rule 7: caller's path starts with CgroupRoot + "/" + <slice dir> + "/".
+// isCallerInSlice checks that callerCgroup is the lease slice itself or a descendant cgroup under it.
 func isCallerInSlice(cgroupRoot, sliceName, callerCgroup string) bool {
 	rel := sliceRelPath(sliceName)
 	if cgroupRoot == "" || rel == "" || callerCgroup == "" {
 		return false
 	}
 	root := strings.TrimRight(cgroupRoot, "/")
-	prefix := root + "/" + rel + "/"
-	return strings.HasPrefix(callerCgroup, prefix)
+	base := root + "/" + rel
+	return callerCgroup == base || strings.HasPrefix(callerCgroup, base+"/")
 }
 
 type drmFDInfo struct {

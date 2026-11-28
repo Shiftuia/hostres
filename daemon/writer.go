@@ -105,6 +105,9 @@ type writerState struct {
 	phaseASessionsRenewed       int
 	phaseASessionsEnded         int
 	phaseALeasesEnded           int
+	phaseBDeferredDrains        map[string]phaseBDeferredDrain
+	phaseBStoppedUnits          map[string]bool
+	phaseBOrphanedUnits         map[string]bool
 	preparing                   *activePrep
 	prepCleanup                 *prepCleanupHold
 	recoveredPrepCharges        map[string]orphanCharge
@@ -138,6 +141,9 @@ func newWriterState() writerState {
 		cpuCapacity:             defaultCPUCapacity,
 		paused:                  make(map[enum.Class]bool),
 		sessionHolders:          make(map[string]string),
+		phaseBDeferredDrains:    make(map[string]phaseBDeferredDrain),
+		phaseBStoppedUnits:      make(map[string]bool),
+		phaseBOrphanedUnits:     make(map[string]bool),
 		recoveredPrepCharges:    make(map[string]orphanCharge),
 		orphanCharges:           make(map[string]orphanCharge),
 		leaseRetryAt:            make(map[string]int64),
@@ -220,6 +226,18 @@ func (ws writerState) clone() writerState {
 	cp.sessionHolders = make(map[string]string, len(ws.sessionHolders))
 	for k, v := range ws.sessionHolders {
 		cp.sessionHolders[k] = v
+	}
+	cp.phaseBDeferredDrains = make(map[string]phaseBDeferredDrain, len(ws.phaseBDeferredDrains))
+	for k, v := range ws.phaseBDeferredDrains {
+		cp.phaseBDeferredDrains[k] = v
+	}
+	cp.phaseBStoppedUnits = make(map[string]bool, len(ws.phaseBStoppedUnits))
+	for k, v := range ws.phaseBStoppedUnits {
+		cp.phaseBStoppedUnits[k] = v
+	}
+	cp.phaseBOrphanedUnits = make(map[string]bool, len(ws.phaseBOrphanedUnits))
+	for k, v := range ws.phaseBOrphanedUnits {
+		cp.phaseBOrphanedUnits[k] = v
 	}
 	cp.leaseRetryAt = make(map[string]int64, len(ws.leaseRetryAt))
 	for k, v := range ws.leaseRetryAt {
@@ -495,12 +513,15 @@ const (
 	cmdApplyPhaseBBatch
 	cmdPlanPhaseBOrphans
 	cmdApplyPhaseBOrphans
+	cmdVerifyPhaseBIdentityBatch
 	cmdCommitPhaseB
 	cmdFinishPrep
 	cmdFinishPrepCleanup
 	cmdPrepCleanupAlert
+	cmdCheckSliceForStop
 	cmdGPUScanResult
 	cmdApplyLiveReconcileBatch
+	cmdDiscoverLiveOrphansStep
 	cmdApplyLiveOrphans
 	cmdApplyPeriodicBatch
 	cmdSliceRemoved
@@ -530,11 +551,14 @@ type writerReq struct {
 	phaseBBatch       phaseBBatchHint
 	phaseBPlanOrphans phaseBPlanOrphansReq
 	phaseBOrphans     phaseBOrphanBatchHint
+	phaseBVerifyBatch phaseBVerifyBatchReq
 	phaseBCommit      phaseBCommitReq
 	prepFinish        prepFinishHint
 	prepCleanupDone   prepCleanupDonePayload
 	prepCleanupAlert  prepCleanupAlertPayload
+	stopCheck         stopCheckReq
 	liveBatch         liveReconcileBatchHint
+	liveDiscoverStep  liveDiscoverOrphansStepReq
 	liveOrphans       liveOrphanBatchHint
 	periodicBatch     periodicBatchHint
 	sliceRemovedEv    sliceRemovedHint
@@ -563,13 +587,17 @@ func isExternalHTTPCmd(k writerCmdKind) bool {
 }
 
 // readMemInWriter samples /proc/meminfo synchronously inside the writer turn (D-097).
-// On read error it falls back to the last valid reading so admission degrades cleanly.
+// On read error it retains the last total for capacity reporting and treats available memory
+// as zero so new memory grants fail closed until meminfo is readable again (0018 #7).
 func (d *Daemon) readMemInWriter() memSnapshot {
 	if m, err := readMemInfo(d.opts.ProcFS); err == nil && m.totalMiB > 0 {
 		d.ws.lastValidMem = m
 		return m
 	}
-	return d.ws.lastValidMem
+	return memSnapshot{
+		totalMiB: d.ws.lastValidMem.totalMiB,
+		availMiB: 0,
+	}
 }
 
 func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
@@ -637,7 +665,12 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 }
 
 // runPhaseA commits reclaim phase A in a single store.Write transaction (ADR-0001 §8).
-func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerProbeResult) error {
+// Decision-relevant meminfo and cgroupfs facts are sampled synchronously in this turn (D-097, 0018).
+func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerProbeResult) (hostFacts, error) {
+	facts, err := readPhaseAHostFacts(d.cfg.Mode, bootID, d.opts.ProcFS, d.opts.DevFS, d.opts.CgroupFS)
+	if err != nil {
+		return hostFacts{}, err
+	}
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
@@ -645,7 +678,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 	// Draw all OS entropy outside the write transaction (R4-22).
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
-		return err
+		return hostFacts{}, err
 	}
 	instanceID := idSrc.Next(nowWallMs)
 	mem := memSnapshot{totalMiB: facts.memTotalMiB, availMiB: facts.memAvailMiB}
@@ -898,9 +931,14 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 				leasesEnded++
 			}
 		} else {
-			// Same boot, same manager: handle dead peers and durable pending_end_reason, then renew surviving sessions.
+			// Same boot, same manager: honor durable pending_end_reason first, then handle dead peers, then renew surviving sessions.
 			deadSessionIDs := make(map[string]bool)
 			for _, s := range activeSessions {
+				if s.PendingEndReason.Valid {
+					// Review 0016 #3 / 0018: never revive or overwrite a committed pending_end_reason across restart.
+					ws.sessionPendingEnd[s.ID] = contractv1.SessionEndReason(s.PendingEndReason.String)
+					continue
+				}
 				if s.BindPeer != 0 && peerProbe.deadSessions[s.ID] {
 					if d.cfg.Mode == contractv1.ModeCgroup {
 						// D-095, D-097: persist pending_end_reason='peer_exited' in Phase A and defer
@@ -930,11 +968,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 					}
 					deadSessionIDs[s.ID] = true
 					sessionsEnded++
-					continue
-				}
-				if s.PendingEndReason.Valid {
-					// Review 0016 #3: never revive a session with a committed pending_end_reason across restart.
-					ws.sessionPendingEnd[s.ID] = contractv1.SessionEndReason(s.PendingEndReason.String)
 					continue
 				}
 				newExpWall := nowWallMs + s.TtlS*1000
@@ -1139,14 +1172,14 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 	})
 	if err != nil {
 		d.recordWriteErr(ctx, err)
-		return err
+		return hostFacts{}, err
 	}
 
 	d.ws = ws
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
-	return nil
+	return facts, nil
 }
 
 func loadDrainingStartWallMs(ctx context.Context, tx store.Tx, leaseID string, fallbackMs int64) int64 {
@@ -1233,6 +1266,8 @@ func (d *Daemon) writerLoop() {
 		if timer != nil {
 			timer.Stop()
 		}
+		d.phaseBDirCursor.close()
+		d.liveDirCursor.close()
 	}()
 
 	for {
@@ -1829,6 +1864,8 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handleMemoryEventsHint(req)
 	case cmdPrepCleanupAlert:
 		return d.handlePrepCleanupAlert(req)
+	case cmdCheckSliceForStop:
+		return d.handleCheckSliceForStop(req)
 	case cmdGPUScanResult:
 		return d.handleGPUScanResult(req)
 	case cmdApplyPhaseBBatch:
@@ -1837,8 +1874,12 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handlePlanPhaseBOrphans(req)
 	case cmdApplyPhaseBOrphans:
 		return d.handleApplyPhaseBOrphans(req)
+	case cmdVerifyPhaseBIdentityBatch:
+		return d.handleVerifyPhaseBIdentityBatch(req)
 	case cmdApplyLiveReconcileBatch:
 		return d.handleApplyLiveReconcileBatch(req)
+	case cmdDiscoverLiveOrphansStep:
+		return d.handleDiscoverLiveOrphansStep(req)
 	case cmdApplyLiveOrphans:
 		return d.handleApplyLiveOrphans(req)
 	case cmdApplyPeriodicBatch:

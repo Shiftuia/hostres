@@ -116,21 +116,28 @@ type reconcileLeaseHint struct {
 	dbusErr     bool
 }
 
+type phaseBDeferredDrain struct {
+	leaseID   string
+	sliceName string
+	missing   bool
+	rescanGen uint64
+}
+
 type phaseBBatchHint struct {
 	hints []reconcileLeaseHint
 }
 
 type phaseBBatchReply struct {
-	verifiedIDs []string
-	endedCount  int
-	needRetry   bool
+	needRetry bool
 }
 
 type phaseBPlanOrphansReq struct {
+	reset             bool
 	listedLeaseSlices []string
 }
 
 type phaseBPlanOrphansReply struct {
+	done             bool
 	unleasedNames    []string
 	persistedPrepSet map[string]bool
 	chargedPrepUnits []string
@@ -146,33 +153,63 @@ type phaseBOrphanBatchReply struct {
 	orphanedUnits []string
 }
 
+type phaseBVerifyBatchReq struct {
+	leaseIDs []string
+}
+
+type phaseBVerifyBatchReply struct {
+	anyDirty bool
+}
+
 type phaseBCommitReq struct {
-	slicesKept     int
-	slicesStopped  int
-	slicesOrphaned int
-	leasesEndedB   int
-	rescanGen      uint64
+	rescanGen uint64
 }
 
 type phaseBCommitReply struct {
 	incomplete bool
+	moreDrains bool
+}
+
+type stopCheckReq struct {
+	sliceName   string
+	prepCleanup bool
+	opID        uint64
+}
+
+type stopCheckReply struct {
+	stale  bool
+	owned  bool
+	pop    slicePopulation
+	popErr string
+}
+
+type finishPrepCleanupReply struct {
+	needRetry bool
 }
 
 type liveReconcileBatchHint struct {
-	hints             []reconcileLeaseHint
-	listedLeaseSlices []string
-	discoverOrphans   bool
-	rescanGen         uint64
-	fullRescan        bool
-	dbusOK            bool
-	priorInvalidated  bool
-	priorStale        bool
+	hints            []reconcileLeaseHint
+	rescanGen        uint64
+	fullRescan       bool
+	finalizeRescan   bool
+	dbusOK           bool
+	priorInvalidated bool
+	priorStale       bool
 }
 
 type liveReconcileBatchReply struct {
 	anyInvalidated bool
 	anyStale       bool
-	unleasedNames  []string
+}
+
+type liveDiscoverOrphansStepReq struct {
+	reset             bool
+	listedLeaseSlices []string
+}
+
+type liveDiscoverOrphansStepReply struct {
+	done          bool
+	unleasedNames []string
 }
 
 type liveOrphanBatchHint struct {
@@ -359,55 +396,22 @@ func (d *Daemon) eventWorkerLoop() {
 			return
 		}
 
+		// D-097 / 0018 #3: forward every watcher notification to the writer without
+		// filtering against a potentially stale snapshot; the writer decides.
 		if ev.Removed {
-			var st contractv1.LeaseState
-			found := false
-			if snap := d.snap.Load(); snap != nil {
-				for _, l := range snap.activeLeases {
-					if l.ID == leaseID {
-						st = contractv1.LeaseState(l.State)
-						found = true
-						break
-					}
-				}
-			}
-			if !found {
-				return
-			}
-			switch st {
-			case contractv1.LeaseStateQueued:
-				d.bumpSliceRemoval(sliceName, leaseID, false)
-				return
-			case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-				d.bumpSliceRemoval(sliceName, leaseID, true)
-				_ = d.sendWriter(d.lifeCtx, writerReq{
-					kind: cmdSliceRemoved,
-					sliceRemovedEv: sliceRemovedHint{
-						leaseID:   leaseID,
-						sliceName: sliceName,
-					},
-				})
-				return
-			default:
-				return
-			}
+			d.bumpSliceRemoval(sliceName, leaseID, true)
+			_ = d.sendWriter(d.lifeCtx, writerReq{
+				kind: cmdSliceRemoved,
+				sliceRemovedEv: sliceRemovedHint{
+					leaseID:   leaseID,
+					sliceName: sliceName,
+				},
+			})
+			return
 		}
 
 		switch fileName {
 		case "cgroup.events":
-			snap := d.snap.Load()
-			isDraining := false
-			if snap != nil {
-				for _, l := range snap.activeLeases {
-					if l.ID == leaseID && contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
-						isDraining = true
-						break
-					}
-				}
-			}
-			if !isDraining {
-				return
-			}
 			_ = d.sendWriter(d.lifeCtx, writerReq{
 				kind: cmdCgroupEventsHint,
 				cgroupEventsEv: cgroupEventsHint{
@@ -416,22 +420,6 @@ func (d *Daemon) eventWorkerLoop() {
 				},
 			})
 		case "memory.events":
-			snap := d.snap.Load()
-			eligible := false
-			if snap != nil {
-				for _, l := range snap.activeLeases {
-					if l.ID == leaseID {
-						st := contractv1.LeaseState(l.State)
-						if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) && !l.MemThrottleAlertedAtMs.Valid {
-							eligible = true
-						}
-						break
-					}
-				}
-			}
-			if !eligible {
-				return
-			}
 			_ = d.sendWriter(d.lifeCtx, writerReq{
 				kind: cmdMemoryEventsHint,
 				memoryEventsEv: memoryEventsHint{
@@ -637,6 +625,7 @@ type stopSliceOutcome int
 const (
 	stopOutcomeFailed stopSliceOutcome = iota
 	stopOutcomeBusy
+	stopOutcomeStale
 	stopOutcomeStopped
 	stopOutcomeAlreadyAbsent
 	stopOutcomePopulated
@@ -644,9 +633,25 @@ const (
 	stopOutcomeUnreadable
 )
 
+func (d *Daemon) checkSliceForStopInWriter(ctx context.Context, req cleanupReq) (stopCheckReply, bool) {
+	resp := d.sendWriter(ctx, writerReq{
+		kind: cmdCheckSliceForStop,
+		stopCheck: stopCheckReq{
+			sliceName:   req.sliceName,
+			prepCleanup: req.prepCleanup,
+			opID:        req.opID,
+		},
+	})
+	if resp.apiErr != nil {
+		return stopCheckReply{}, false
+	}
+	r, ok := resp.body.(stopCheckReply)
+	return r, ok
+}
+
 // stopSliceIfEmptyOutcome performs the D-Bus stop of an unleased, empty slice (mode "fail", R6-5, R6-21).
-// Pre-stop population/ConsistsOf guards prevent issuing StopUnit against a populated slice;
-// under D-097 the writer always authoritatively re-reads cgroupfs before releasing any durable charge.
+// All cgroup.events checks run synchronously in the writer via cmdCheckSliceForStop (D-097, 0018);
+// the worker issues only D-Bus calls and reports their outcome as a hint.
 func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (stopSliceOutcome, string) {
 	if err := ctx.Err(); err != nil {
 		return stopOutcomeFailed, err.Error()
@@ -656,14 +661,23 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 	}
 	defer d.endSliceStop(req.sliceName)
 
-	pop, err := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
-	if pop == popPopulated {
+	pre, ok := d.checkSliceForStopInWriter(ctx, req)
+	if !ok {
+		return stopOutcomeFailed, "failed to check slice population in writer"
+	}
+	if pre.stale {
+		return stopOutcomeStale, ""
+	}
+	if pre.owned {
+		return stopOutcomeBusy, "slice owned by active lease or preparation"
+	}
+	if pre.pop == popPopulated {
 		return stopOutcomePopulated, "slice is populated"
 	}
-	if err != nil || pop == popUnknown {
-		errStr := "cgroup.events unreadable"
-		if err != nil {
-			errStr = err.Error()
+	if pre.pop == popUnknown {
+		errStr := pre.popErr
+		if errStr == "" {
+			errStr = "cgroup.events unreadable"
 		}
 		return stopOutcomeUnreadable, errStr
 	}
@@ -680,40 +694,37 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 		return stopOutcomeFailed, perr.Error()
 	}
 	if !sliceLoadedAndActive(props) {
-		popNow, perrNow := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
-		if popNow == popAbsent {
+		if !req.prepCleanup && pre.pop == popAbsent {
 			d.disarmSliceWatches(req.sliceName)
-			return stopOutcomeAlreadyAbsent, ""
 		}
-		if popNow == popPopulated {
-			return stopOutcomePopulated, "slice is populated"
-		}
-		if perrNow != nil || popNow == popUnknown {
-			errStr := "cgroup.events unreadable"
-			if perrNow != nil {
-				errStr = perrNow.Error()
-			}
-			return stopOutcomeUnreadable, errStr
-		}
-		return stopOutcomeFailed, "slice inactive with lingering cgroup"
+		return stopOutcomeAlreadyAbsent, ""
 	}
 	if hasNonEmptyConsistsOf(props) {
 		return stopOutcomeConsistsOf, "slice has active child units"
 	}
 
-	// Re-check cgroup population immediately before StopUnit so we never stop a populated slice.
-	pop2, err2 := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
-	if pop2 == popPopulated {
+	// Re-check cgroup population in the writer immediately before StopUnit so we never stop a populated slice.
+	pre2, ok2 := d.checkSliceForStopInWriter(stopCtx, req)
+	if !ok2 {
+		return stopOutcomeFailed, "failed to recheck slice population in writer"
+	}
+	if pre2.stale {
+		return stopOutcomeStale, ""
+	}
+	if pre2.owned {
+		return stopOutcomeBusy, "slice owned by active lease or preparation"
+	}
+	if pre2.pop == popPopulated {
 		return stopOutcomePopulated, "slice is populated"
 	}
-	if err2 != nil || pop2 == popUnknown {
-		errStr := "cgroup.events unreadable"
-		if err2 != nil {
-			errStr = err2.Error()
+	if pre2.pop == popUnknown {
+		errStr := pre2.popErr
+		if errStr == "" {
+			errStr = "cgroup.events unreadable"
 		}
 		return stopOutcomeUnreadable, errStr
 	}
-	if pop2 != popEmpty {
+	if pre2.pop != popEmpty {
 		return stopOutcomeFailed, "slice disappeared before StopUnit"
 	}
 
@@ -732,10 +743,13 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 		if jobRes != "done" {
 			return stopOutcomeFailed, "stop job " + jobRes
 		}
-		d.disarmSliceWatches(req.sliceName)
+		if !req.prepCleanup {
+			d.disarmSliceWatches(req.sliceName)
+		}
 		return stopOutcomeStopped, ""
 	case <-stopCtx.Done():
-		// Verify whether systemd reports the slice gone before counting it stopped (R6-21).
+		// Verify over D-Bus whether systemd reports the unit inactive (R6-21, D-097).
+		// The writer always re-reads cgroupfs before releasing any durable charge.
 		checkCtx, _, relCheck := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 		p, cerr := d.opts.Systemd.GetUnitProperties(checkCtx, req.sliceName)
 		relCheck()
@@ -745,20 +759,11 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 			}
 			return stopOutcomeFailed, cerr.Error()
 		}
-		popAfter, perrAfter := readSlicePopulation(d.opts.CgroupFS, req.sliceName)
-		if !sliceLoadedAndActive(p) && popAfter == popAbsent {
-			d.disarmSliceWatches(req.sliceName)
-			return stopOutcomeStopped, ""
-		}
-		if popAfter == popPopulated {
-			return stopOutcomePopulated, "slice is populated"
-		}
-		if perrAfter != nil || popAfter == popUnknown {
-			errStr := "cgroup.events unreadable"
-			if perrAfter != nil {
-				errStr = perrAfter.Error()
+		if !sliceLoadedAndActive(p) {
+			if !req.prepCleanup {
+				d.disarmSliceWatches(req.sliceName)
 			}
-			return stopOutcomeUnreadable, errStr
+			return stopOutcomeStopped, ""
 		}
 		return stopOutcomeFailed, "stop job timed out"
 	}
@@ -771,10 +776,12 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 		return
 	}
 	switch out {
+	case stopOutcomeStale:
+		return
 	case stopOutcomeStopped, stopOutcomeAlreadyAbsent, stopOutcomePopulated, stopOutcomeConsistsOf, stopOutcomeUnreadable:
 		// Under D-097, deliver D-Bus completion as a hint fenced by operation ID;
 		// the writer re-reads cgroupfs synchronously before releasing or transferring the hold.
-		_ = d.sendWriter(d.lifeCtx, writerReq{
+		resp := d.sendWriter(d.lifeCtx, writerReq{
 			kind: cmdFinishPrepCleanup,
 			prepCleanupDone: prepCleanupDonePayload{
 				sliceName:         req.sliceName,
@@ -784,6 +791,14 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 				errStr:            errStr,
 			},
 		})
+		if r, ok := resp.body.(finishPrepCleanupReply); ok && r.needRetry {
+			// 0018 #8: writer retained the hold (e.g. replacement empty slice); fall through
+			// to the cancellable retry path with the same operation ID instead of a lossy enqueue.
+			if errStr == "" {
+				errStr = "slice still present after StopUnit"
+			}
+			break
+		}
 		return
 	case stopOutcomeFailed, stopOutcomeBusy:
 	}
@@ -865,7 +880,7 @@ func (d *Daemon) cgroupWorkerLoop() {
 
 func (d *Daemon) inspectOrphanDBus(name string) *orphanDBusHint {
 	out, _ := d.stopSliceIfEmptyOutcome(d.lifeCtx, cleanupReq{sliceName: name})
-	if out == stopOutcomeBusy {
+	if out == stopOutcomeBusy || out == stopOutcomeStale {
 		return nil
 	}
 	return &orphanDBusHint{
@@ -994,18 +1009,11 @@ func (d *Daemon) runPhaseBOnce() bool {
 	if d.lifeCtx.Err() != nil {
 		return false
 	}
-	if err := d.checkManagerIdentity(); err != nil {
-		return false
-	}
 	if err := d.ensureClassSlices(d.lifeCtx); err != nil {
 		d.setCgroupHealth(false, false)
 		return false
 	}
 
-	keptLeases := make(map[string]bool)
-	stoppedUnits := make(map[string]bool)
-	orphanedUnits := make(map[string]bool)
-	leasesEndedB := 0
 	epoch := d.currentEpoch()
 
 	for {
@@ -1052,8 +1060,9 @@ func (d *Daemon) runPhaseBOnce() bool {
 				if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
 					continue
 				}
-				verified := l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == epoch && !d.isConfirmBlockedInMem(l.ID)
-				if !verified || !keptLeases[l.ID] {
+				verified := l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == epoch &&
+					!d.isLeaseUnverifiedInMem(l.ID) && d.isLeaseVerifiedForRescan(l.ID, rgenBefore)
+				if !verified {
 					chargedToInspect = append(chargedToInspect, l)
 				}
 			}
@@ -1086,26 +1095,35 @@ func (d *Daemon) runPhaseBOnce() bool {
 			if !ok {
 				return false
 			}
-			for _, vid := range br.verifiedIDs {
-				keptLeases[vid] = true
-			}
-			leasesEndedB += br.endedCount
 			if br.needRetry {
 				return false
 			}
 		}
 
-		// Discover unleased slice candidates in the writer (merging ListUnits, host cgroup dirs, and DB rows).
-		planResp := d.sendWriter(d.lifeCtx, writerReq{
-			kind:              cmdPlanPhaseBOrphans,
-			phaseBPlanOrphans: phaseBPlanOrphansReq{listedLeaseSlices: listedLeaseSlices},
-		})
-		if planResp.apiErr != nil {
-			return false
-		}
-		plan, ok := planResp.body.(phaseBPlanOrphansReply)
-		if !ok {
-			return false
+		// Page unleased slice discovery across bounded writer turns (0018 #4).
+		var plan phaseBPlanOrphansReply
+		for first := true; ; first = false {
+			if d.lifeCtx.Err() != nil {
+				return false
+			}
+			planResp := d.sendWriter(d.lifeCtx, writerReq{
+				kind: cmdPlanPhaseBOrphans,
+				phaseBPlanOrphans: phaseBPlanOrphansReq{
+					reset:             first,
+					listedLeaseSlices: listedLeaseSlices,
+				},
+			})
+			if planResp.apiErr != nil {
+				return false
+			}
+			step, ok := planResp.body.(phaseBPlanOrphansReply)
+			if !ok {
+				return false
+			}
+			if step.done {
+				plan = step
+				break
+			}
 		}
 
 		// Process unleased candidates in bounded batches.
@@ -1138,14 +1156,6 @@ func (d *Daemon) runPhaseBOnce() bool {
 			if oResp.apiErr != nil {
 				return false
 			}
-			if or, ok := oResp.body.(phaseBOrphanBatchReply); ok {
-				for _, u := range or.stoppedUnits {
-					stoppedUnits[u] = true
-				}
-				for _, u := range or.orphanedUnits {
-					orphanedUnits[u] = true
-				}
-			}
 		}
 		if len(plan.unleasedNames) == 0 && len(plan.chargedPrepUnits) > 0 {
 			oResp := d.sendWriter(d.lifeCtx, writerReq{
@@ -1159,23 +1169,62 @@ func (d *Daemon) runPhaseBOnce() bool {
 			}
 		}
 
-		// Attempt to commit reclaim_done. The writer refuses while any charged lease is unverified,
-		// replaced, or dirtied, keeping the recovery gate closed until complete (0016 finding #2, D-097).
+		// Page live cgroupfs identity verification across bounded writer turns (0018 #4)
+		// before the final reclaim_done commit.
+		var verifyIDs []string
+		if err := d.opts.Store.Read(d.lifeCtx, func(tx store.Tx) error {
+			active, err := store.NewQueries(tx).ListActiveLeases(d.lifeCtx)
+			if err != nil {
+				return err
+			}
+			for _, l := range active {
+				st := contractv1.LeaseState(l.State)
+				if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) &&
+					l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == epoch {
+					verifyIDs = append(verifyIDs, l.ID)
+				}
+			}
+			return nil
+		}); err != nil {
+			return false
+		}
+		anyDirty := false
+		for i := 0; i < len(verifyIDs); i += inspectionBatchSize {
+			if d.lifeCtx.Err() != nil {
+				return false
+			}
+			end := min(i+inspectionBatchSize, len(verifyIDs))
+			vResp := d.sendWriter(d.lifeCtx, writerReq{
+				kind:              cmdVerifyPhaseBIdentityBatch,
+				phaseBVerifyBatch: phaseBVerifyBatchReq{leaseIDs: verifyIDs[i:end]},
+			})
+			if vResp.apiErr != nil {
+				return false
+			}
+			if vr, ok := vResp.body.(phaseBVerifyBatchReply); ok && vr.anyDirty {
+				anyDirty = true
+			}
+		}
+		if anyDirty {
+			continue
+		}
+
+		// Attempt to commit reclaim_done. The writer verifies completeness from epoch/rescanGen/dirty marks
+		// and derives all reclaim counts from committed dispositions (0018 #1, #2, #4).
 		commitResp := d.sendWriter(d.lifeCtx, writerReq{
-			kind: cmdCommitPhaseB,
-			phaseBCommit: phaseBCommitReq{
-				slicesKept:     len(keptLeases),
-				slicesStopped:  len(stoppedUnits),
-				slicesOrphaned: len(orphanedUnits),
-				leasesEndedB:   leasesEndedB,
-				rescanGen:      rgenBefore,
-			},
+			kind:         cmdCommitPhaseB,
+			phaseBCommit: phaseBCommitReq{rescanGen: rgenBefore},
 		})
 		if commitResp.apiErr != nil {
 			return false
 		}
-		if cr, ok := commitResp.body.(phaseBCommitReply); ok && cr.incomplete {
-			continue
+		if cr, ok := commitResp.body.(phaseBCommitReply); ok {
+			if cr.incomplete {
+				continue
+			}
+			if cr.moreDrains {
+				d.triggerReconcile()
+			}
 		}
 		d.setCgroupHealth(true, true)
 		return true
@@ -1186,9 +1235,6 @@ func (d *Daemon) runPhaseBOnce() bool {
 // every 10 s on the injected clock: D-Bus GetUnitProperties in the worker, cgroupfs in the writer (D-097).
 func (d *Daemon) runPeriodicReinspectOnce() {
 	if d.lifeCtx.Err() != nil {
-		return
-	}
-	if err := d.checkManagerIdentity(); err != nil {
 		return
 	}
 	snap := d.snap.Load()
@@ -1263,9 +1309,6 @@ func (d *Daemon) runLiveReconcileOnce() {
 	if d.lifeCtx.Err() != nil {
 		return
 	}
-	if err := d.checkManagerIdentity(); err != nil {
-		return
-	}
 	snap := d.snap.Load()
 	if snap == nil || snap.recovering {
 		return
@@ -1321,7 +1364,8 @@ func (d *Daemon) runLiveReconcileOnce() {
 				continue
 			}
 			sn := leaseSliceName(enum.Class(l.Class), l.ID)
-			verified := l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == snap.epoch && !d.isConfirmBlockedInMem(l.ID)
+			verified := l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == snap.epoch &&
+				!d.isLeaseUnverifiedInMem(l.ID) && d.isLeaseVerifiedForRescan(l.ID, rgenBefore)
 			if !listedActiveSlices[sn] || !verified || fullRescan {
 				chargedToInspect = append(chargedToInspect, l)
 			}
@@ -1333,22 +1377,22 @@ func (d *Daemon) runLiveReconcileOnce() {
 
 	anyInvalidated := false
 	anyStale := false
-	var unleasedNames []string
 
 	if len(chargedToInspect) == 0 {
 		resp := d.sendWriter(d.lifeCtx, writerReq{
 			kind: cmdApplyLiveReconcileBatch,
 			liveBatch: liveReconcileBatchHint{
-				listedLeaseSlices: listedLeaseSlices,
-				discoverOrphans:   true,
-				rescanGen:         rgenBefore,
-				fullRescan:        fullRescan,
-				dbusOK:            true,
+				rescanGen:      rgenBefore,
+				fullRescan:     fullRescan,
+				finalizeRescan: true,
+				dbusOK:         true,
 			},
 		})
+		if resp.apiErr != nil {
+			return
+		}
 		if br, ok := resp.body.(liveReconcileBatchReply); ok {
 			anyStale = br.anyStale
-			unleasedNames = br.unleasedNames
 		}
 	} else {
 		for i := 0; i < len(chargedToInspect); i += inspectionBatchSize {
@@ -1371,25 +1415,48 @@ func (d *Daemon) runLiveReconcileOnce() {
 				hints:            hints,
 				rescanGen:        rgenBefore,
 				fullRescan:       fullRescan,
+				finalizeRescan:   isLast,
 				dbusOK:           true,
 				priorInvalidated: anyInvalidated,
 				priorStale:       anyStale,
-			}
-			if isLast {
-				req.listedLeaseSlices = listedLeaseSlices
-				req.discoverOrphans = true
 			}
 			resp := d.sendWriter(d.lifeCtx, writerReq{
 				kind:      cmdApplyLiveReconcileBatch,
 				liveBatch: req,
 			})
+			if resp.apiErr != nil {
+				return
+			}
 			if br, ok := resp.body.(liveReconcileBatchReply); ok {
 				anyInvalidated = anyInvalidated || br.anyInvalidated
 				anyStale = anyStale || br.anyStale
-				if isLast {
-					unleasedNames = br.unleasedNames
-				}
 			}
+		}
+	}
+
+	// Page live orphan discovery across bounded writer turns (0018 #4).
+	var unleasedNames []string
+	for first := true; ; first = false {
+		if d.lifeCtx.Err() != nil {
+			return
+		}
+		dResp := d.sendWriter(d.lifeCtx, writerReq{
+			kind: cmdDiscoverLiveOrphansStep,
+			liveDiscoverStep: liveDiscoverOrphansStepReq{
+				reset:             first,
+				listedLeaseSlices: listedLeaseSlices,
+			},
+		})
+		if dResp.apiErr != nil {
+			return
+		}
+		step, ok := dResp.body.(liveDiscoverOrphansStepReply)
+		if !ok {
+			return
+		}
+		if step.done {
+			unleasedNames = step.unleasedNames
+			break
 		}
 	}
 
@@ -1423,11 +1490,6 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		if task.waitCh != nil {
 			task.waitCh <- resp
 		}
-	}
-
-	if err := d.checkManagerIdentity(); err != nil {
-		deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}})
-		return
 	}
 
 	want := computeExpectedSliceProps(task.cpuTokens, task.memMiB, d.cfg.MemMaxPct)

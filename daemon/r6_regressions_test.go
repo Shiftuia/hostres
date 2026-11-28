@@ -161,6 +161,21 @@ func (h *r6FakeHost) createSliceLocked(name string, cw, mh, mm uint64, populated
 	h.cgFiles[dir+"/memory.events"] = []byte("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
 	h.cgFiles[dir+"/cpu.pressure"] = []byte("some avg10=0.00 avg60=0.00 avg300=0.00 total=10\n")
 	h.cgFiles[dir+"/memory.pressure"] = []byte("some avg10=0.00 avg60=0.00 avg300=0.00 total=20\n")
+	h.writeLimitsLocked(dir, cw, mh, mm)
+}
+
+func (h *r6FakeHost) writeLimitsLocked(dir string, cw, mh, mm uint64) {
+	if dir == "" {
+		return
+	}
+	h.cgFiles[dir+"/cpu.weight"] = fmt.Appendf(nil, "%d\n", cw)
+	for file, v := range map[string]uint64{"memory.high": mh, "memory.max": mm} {
+		if v == systemdUnsetUint64 {
+			h.cgFiles[dir+"/"+file] = []byte("max\n")
+		} else {
+			h.cgFiles[dir+"/"+file] = fmt.Appendf(nil, "%d\n", v)
+		}
+	}
 }
 
 func (h *r6FakeHost) setPopulated(name string, populated bool, notify bool) {
@@ -311,6 +326,7 @@ func (h *r6FakeHost) SetUnitProperties(_ context.Context, name string, _ bool, p
 			}
 		}
 	}
+	h.writeLimitsLocked(sliceRelPath(name), u.cpuWeight, u.memHigh, u.memMax)
 	return nil
 }
 

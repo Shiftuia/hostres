@@ -56,13 +56,15 @@ func TestIsCallerInSliceS2dCases(t *testing.T) {
 	if !isCallerInSlice(root, slice, sliceCG+"/faro-run.service") {
 		t.Fatal("unit inside lease slice should be accepted")
 	}
+	if !isCallerInSlice(root, slice, sliceCG) {
+		t.Fatal("exact lease slice path should be accepted")
+	}
 	rejected := []string{
 		root + "/app.slice/acceptance-test.service",
 		root + "/" + sliceRelPath(otherSlice) + "/hs-render-1.scope",
 		root + "/res.slice/res-work.slice/x.service",
 		sliceCG + "x/faro-run.service",
 		"/user.slice/user-1001.slice/user@1001.service/" + sliceRelPath(slice) + "/faro-run.service",
-		sliceCG, // slice directory itself, not a child unit
 	}
 	for _, cg := range rejected {
 		if isCallerInSlice(root, slice, cg) {
@@ -158,11 +160,27 @@ func (m *miniCgroupHost) StartTransientUnit(_ context.Context, name, _ string, p
 	m.cgFiles[dir+"/memory.peak"] = "0\n"
 	m.cgFiles[dir+"/cpu.pressure"] = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
 	m.cgFiles[dir+"/memory.pressure"] = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+	m.writeLimitsLocked(dir, pm)
 	m.mu.Unlock()
 	if ch != nil {
 		ch <- "done"
 	}
 	return 1, nil
+}
+
+func (m *miniCgroupHost) writeLimitsLocked(dir string, pm map[string]any) {
+	if cw, ok := uint64Prop(pm, "CPUWeight"); ok {
+		m.cgFiles[dir+"/cpu.weight"] = fmt.Sprintf("%d\n", cw)
+	}
+	for prop, file := range map[string]string{"MemoryHigh": "memory.high", "MemoryMax": "memory.max"} {
+		if v, ok := uint64Prop(pm, prop); ok {
+			if v == systemdUnsetUint64 {
+				m.cgFiles[dir+"/"+file] = "max\n"
+			} else {
+				m.cgFiles[dir+"/"+file] = fmt.Sprintf("%d\n", v)
+			}
+		}
+	}
 }
 
 func (m *miniCgroupHost) StopUnit(_ context.Context, name, _ string, ch chan<- string) (int, error) {
@@ -191,6 +209,7 @@ func (m *miniCgroupHost) SetUnitProperties(_ context.Context, name string, _ boo
 	for _, p := range props {
 		pm[p.Name] = p.Value
 	}
+	m.writeLimitsLocked(sliceRelPath(name), pm)
 	return nil
 }
 

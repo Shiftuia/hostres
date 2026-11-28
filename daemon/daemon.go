@@ -99,6 +99,7 @@ type Daemon struct {
 	watcherRescanPending bool
 	unverifiedInMem      map[string]bool
 	invalidationPending  map[string]bool
+	verifiedRescanGen    map[string]uint64
 
 	// Monotonic generation counter for GPU scan worker results (R6-14).
 	gpuScanGenSeq atomic.Uint64
@@ -121,6 +122,12 @@ type Daemon struct {
 
 	// ws is owned exclusively by the writer goroutine (and Phase A before it starts).
 	ws writerState
+
+	// Paged cgroupfs directory discovery cursors owned exclusively by the writer goroutine (0018 #4).
+	phaseBDirCursor      cgroupDirCursor
+	phaseBDiscoveredDirs map[string]bool
+	liveDirCursor        cgroupDirCursor
+	liveDiscoveredDirs   map[string]bool
 
 	// Optional test hooks (zero values use production defaults).
 	randRead              func([]byte) (int, error)
@@ -187,6 +194,7 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		sliceTrack:          make(map[string]*sliceTrackState),
 		unverifiedInMem:     make(map[string]bool),
 		invalidationPending: make(map[string]bool),
+		verifiedRescanGen:   make(map[string]uint64),
 		notifyCh:            make(chan struct{}),
 		dbWritable:          true,
 	}
@@ -284,6 +292,7 @@ func (d *Daemon) bumpSliceRemoval(sliceName, leaseID string, markInvalidation bo
 	gen := st.gen
 	if leaseID != "" {
 		d.unverifiedInMem[leaseID] = true
+		delete(d.verifiedRescanGen, leaseID)
 		if markInvalidation {
 			d.invalidationPending[leaseID] = true
 		}
@@ -299,6 +308,7 @@ func (d *Daemon) markLeaseUnverifiedInMem(leaseID string) {
 	d.sliceMu.Lock()
 	d.unverifiedInMem[leaseID] = true
 	d.invalidationPending[leaseID] = true
+	delete(d.verifiedRescanGen, leaseID)
 	d.sliceMu.Unlock()
 }
 
@@ -309,6 +319,7 @@ func (d *Daemon) markLeaseUnverifiedOnlyInMem(leaseID string) {
 	}
 	d.sliceMu.Lock()
 	d.unverifiedInMem[leaseID] = true
+	delete(d.verifiedRescanGen, leaseID)
 	d.sliceMu.Unlock()
 }
 
@@ -333,6 +344,7 @@ func (d *Daemon) bumpWatcherRescan(activeLeaseIDs []string) uint64 {
 	for _, lid := range activeLeaseIDs {
 		d.unverifiedInMem[lid] = true
 		d.invalidationPending[lid] = true
+		delete(d.verifiedRescanGen, lid)
 	}
 	d.sliceMu.Unlock()
 	return rg
@@ -343,6 +355,27 @@ func (d *Daemon) isWatcherRescanPending() bool {
 	v := d.watcherRescanPending
 	d.sliceMu.Unlock()
 	return v
+}
+
+func (d *Daemon) isLeaseUnverifiedInMem(leaseID string) bool {
+	d.sliceMu.Lock()
+	v := d.unverifiedInMem[leaseID]
+	d.sliceMu.Unlock()
+	return v
+}
+
+func (d *Daemon) isLeaseVerifiedForRescan(leaseID string, rgen uint64) bool {
+	d.sliceMu.Lock()
+	v, ok := d.verifiedRescanGen[leaseID]
+	d.sliceMu.Unlock()
+	return ok && v == rgen
+}
+
+func (d *Daemon) isLeaseVerifiedAtOrAfterRescan(leaseID string, rgen uint64) bool {
+	d.sliceMu.Lock()
+	v, ok := d.verifiedRescanGen[leaseID]
+	d.sliceMu.Unlock()
+	return ok && v >= rgen
 }
 
 func (d *Daemon) markSliceVerifiedInMem(leaseID, sliceName string, gen, rgen uint64, allowDuringRescan bool) bool {
@@ -357,6 +390,7 @@ func (d *Daemon) markSliceVerifiedInMem(leaseID, sliceName string, gen, rgen uin
 	}
 	delete(d.unverifiedInMem, leaseID)
 	delete(d.invalidationPending, leaseID)
+	d.verifiedRescanGen[leaseID] = rgen
 	return true
 }
 
@@ -493,6 +527,7 @@ func (d *Daemon) pruneLeaseInMem(leaseID, sliceName string) {
 	if leaseID != "" {
 		delete(d.unverifiedInMem, leaseID)
 		delete(d.invalidationPending, leaseID)
+		delete(d.verifiedRescanGen, leaseID)
 	}
 	if sliceName != "" {
 		if st, ok := d.sliceTrack[sliceName]; ok && !st.prepActive && !st.stopActive && d.canPruneSliceTrackLocked(sliceName) {
@@ -510,7 +545,7 @@ func (d *Daemon) pruneTerminalInMem(snap *readSnapshot) {
 	}
 	d.sliceMu.Lock()
 	defer d.sliceMu.Unlock()
-	if len(d.unverifiedInMem) == 0 && len(d.invalidationPending) == 0 && len(d.sliceTrack) == 0 {
+	if len(d.unverifiedInMem) == 0 && len(d.invalidationPending) == 0 && len(d.verifiedRescanGen) == 0 && len(d.sliceTrack) == 0 {
 		return
 	}
 	activeIDs := make(map[string]bool, len(snap.activeLeases)+2)
@@ -535,6 +570,11 @@ func (d *Daemon) pruneTerminalInMem(snap *readSnapshot) {
 	for lid := range d.invalidationPending {
 		if !activeIDs[lid] {
 			delete(d.invalidationPending, lid)
+		}
+	}
+	for lid := range d.verifiedRescanGen {
+		if !activeIDs[lid] {
+			delete(d.verifiedRescanGen, lid)
 		}
 	}
 	for sn, st := range d.sliceTrack {
@@ -621,50 +661,53 @@ func (d *Daemon) getSSEPageSize() int {
 	return defaultSSEPageSize
 }
 
-func readHostFacts(ctx context.Context, mode contractv1.Mode, procFS, devFS, cgFS fs.FS) (hostFacts, error) {
+// readBootIDCtx reads /proc/sys/kernel/random/boot_id interruptibly during startup
+// before checkModeSwitchConflict (R4-4). Decision-relevant meminfo and cgroupfs reads
+// run synchronously inside runPhaseA (D-097, 0018).
+func readBootIDCtx(ctx context.Context, procFS fs.FS) (string, error) {
 	type result struct {
-		facts hostFacts
-		err   error
+		bootID string
+		err    error
 	}
 	ch := make(chan result, 1)
 	go func() {
 		bootID, err := readBootID(procFS)
-		if err != nil {
-			ch <- result{err: err}
-			return
-		}
-		mem, err := readMemInfo(procFS)
-		if err != nil {
-			ch <- result{err: err}
-			return
-		}
-		hasGPU, renderMinor := readGPU(devFS)
-		facts := hostFacts{
-			bootID:      bootID,
-			memTotalMiB: mem.totalMiB,
-			memAvailMiB: mem.availMiB,
-			hasGPU:      hasGPU,
-			renderMinor: renderMinor,
-		}
-		if mode == contractv1.ModeCgroup {
-			mgrPID, mgrTicks, err := readManagerIdentity(cgFS, procFS)
-			if err != nil {
-				ch <- result{err: err}
-				return
-			}
-			facts.hasManager = true
-			facts.managerPID = mgrPID
-			facts.managerStartTicks = mgrTicks
-			facts.modePrereqsOK = readModePrerequisites(cgFS)
-		}
-		ch <- result{facts: facts}
+		ch <- result{bootID: bootID, err: err}
 	}()
 	select {
 	case res := <-ch:
-		return res.facts, res.err
+		return res.bootID, res.err
 	case <-ctx.Done():
-		return hostFacts{}, ctx.Err()
+		return "", ctx.Err()
 	}
+}
+
+// readPhaseAHostFacts synchronously reads meminfo, GPU presence, and cgroupfs manager/delegation
+// facts inside the Phase A writer turn that consumes them (D-097, 0018).
+func readPhaseAHostFacts(mode contractv1.Mode, bootID string, procFS, devFS, cgFS fs.FS) (hostFacts, error) {
+	mem, err := readMemInfo(procFS)
+	if err != nil {
+		return hostFacts{}, err
+	}
+	hasGPU, renderMinor := readGPU(devFS)
+	facts := hostFacts{
+		bootID:      bootID,
+		memTotalMiB: mem.totalMiB,
+		memAvailMiB: mem.availMiB,
+		hasGPU:      hasGPU,
+		renderMinor: renderMinor,
+	}
+	if mode == contractv1.ModeCgroup {
+		mgrPID, mgrTicks, err := readManagerIdentity(cgFS, procFS)
+		if err != nil {
+			return hostFacts{}, err
+		}
+		facts.hasManager = true
+		facts.managerPID = mgrPID
+		facts.managerStartTicks = mgrTicks
+		facts.modePrereqsOK = readModePrerequisites(cgFS)
+	}
+	return facts, nil
 }
 
 type peerProbeResult struct {
@@ -871,8 +914,8 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Read host facts from ProcFS/DevFS/CgroupFS outside any write transaction, interruptibly (ADR-0001 §8, R4-4, R4-20).
-	facts, err := readHostFacts(startCtx, d.cfg.Mode, d.opts.ProcFS, d.opts.DevFS, d.opts.CgroupFS)
+	// Read boot_id interruptibly so Stop can cancel startup before mode check or Phase A (R4-4).
+	bootID, err := readBootIDCtx(startCtx, d.opts.ProcFS)
 	if err != nil {
 		d.setStartupFailure(err.Error())
 		cleanup()
@@ -884,7 +927,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 
 	// R6-6: Refuse mode change before mutating DB if incompatible leases survive on this boot.
-	if err := d.checkModeSwitchConflict(startCtx, facts.bootID); err != nil {
+	if err := d.checkModeSwitchConflict(startCtx, bootID); err != nil {
 		d.setStartupFailure(err.Error())
 		cleanup()
 		return err
@@ -902,7 +945,8 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	if err := d.runPhaseA(startCtx, facts, peerProbe); err != nil {
+	facts, err := d.runPhaseA(startCtx, bootID, peerProbe)
+	if err != nil {
 		d.setStartupFailure(err.Error())
 		cleanup()
 		return fmt.Errorf("daemon: phase A: %w", err)

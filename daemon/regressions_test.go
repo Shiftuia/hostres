@@ -577,7 +577,7 @@ func TestTimerFailures(t *testing.T) {
 		h.awaitFatal("expiry commit fault")
 	})
 
-	t.Run("failed timer meminfo read preserves last valid sample", func(t *testing.T) {
+	t.Run("failed timer meminfo read denies memory grant until readable", func(t *testing.T) {
 		fms := &failMemInfoFS{}
 		h := newRegHarness(t, func(rh *regHarness) {
 			rh.procWrap = func(inner fs.FS) fs.FS {
@@ -605,27 +605,42 @@ func TestTimerFailures(t *testing.T) {
 		qv, _ := contractv1.Decode("lease.schema.json", rawQ)
 		qid := string(qv.(*contractv1.LeaseView).LeaseID)
 
-		// Break meminfo during the timer-driven expiry of sec1 and wait on the daemon's broadcast channel.
+		// Break meminfo during the timer-driven expiry of sec1: sec1 expires, but Q must stay queued
+		// (0018 #7: unreadable meminfo treats available memory as zero instead of using a cached sample).
 		fms.failMem.Store(true)
 		ch := h.d.subscribe()
 		h.clk.Advance(31 * time.Second)
-
-		granted := false
-		for !granted {
-			if snap := h.d.snap.Load(); snap != nil {
-				for _, l := range snap.activeLeases {
-					if l.ID == qid && l.State == string(contractv1.LeaseStateGranted) {
-						granted = true
-						break
-					}
+		for {
+			snap := h.d.snap.Load()
+			if snap != nil && len(snap.activeLeases) == 1 && snap.activeLeases[0].ID == qid {
+				if snap.activeLeases[0].State != string(contractv1.LeaseStateQueued) {
+					t.Fatalf("Q state = %s during meminfo outage, want queued", snap.activeLeases[0].State)
 				}
+				break
 			}
-			if !granted {
-				<-ch
-				ch = h.d.subscribe()
-			}
+			<-ch
+			ch = h.d.subscribe()
+		}
+
+		// A CPU-only lease can still grant during the outage, and once meminfo recovers Q grants too.
+		st, _ = h.submitLease(sec2, map[string]any{
+			"request_id": "cpu-only", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
+		})
+		if st != http.StatusCreated {
+			t.Fatalf("submit cpu-only: %d", st)
 		}
 		fms.failMem.Store(false)
+		st, rawNext := h.submitLease(sec2, map[string]any{
+			"request_id": "trigger-pass", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
+		})
+		if st != http.StatusCreated {
+			t.Fatalf("submit trigger-pass: %d %s", st, rawNext)
+		}
+		_, rawGotQ := h.getLease(sec2, qid)
+		gotQ, _ := contractv1.Decode("lease.schema.json", rawGotQ)
+		if gotQ.(*contractv1.LeaseView).State != contractv1.LeaseStateGranted {
+			t.Fatalf("Q state after meminfo recovery = %s, want granted", gotQ.(*contractv1.LeaseView).State)
+		}
 	})
 }
 
