@@ -155,6 +155,15 @@ func TestPhaseADeadPeerReceiptHonorsCountersLost(t *testing.T) {
 	h.stop()
 	h.host.exitProcess(pid)
 	h.restartDown(time.Second)
+	h.wantLeaseDuringRecovery(id, "granted")
+	if n := h.dbInt("SELECT count(*) FROM pragma_table_info('sessions') WHERE name = 'pending_end_reason'"); n == 0 {
+		t.Error("dead-peer recovery has no durable pending_end_reason")
+	} else if reason := h.dbString("SELECT coalesce(pending_end_reason, '') FROM sessions WHERE id = ?", p.id); reason != "peer_exited" {
+		t.Errorf("phase A pending_end_reason = %q, want peer_exited", reason)
+	}
+	reclaimed := h.restoreDBus()
+	h.awaitState(p, id, "expired")
+	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(h.allEvents(), "lease_expired", id), "dead-peer lease expiry"))
 
 	v := checkTerminalEvent(t, h, p, id, "lease_expired", "granted")
 	wantState(t, v, "expired", "session_expired")
@@ -207,27 +216,22 @@ func waitCgroupRead(t *testing.T, gate *cgroupReadGate) {
 	}
 }
 
-// cancelVerifiedPreparation aborts the writer's final grant recheck. The worker has
-// already sampled an empty slice and cannot finish until the returned function runs.
-func cancelVerifiedPreparation(t *testing.T, h *harness, v sess, memMiB int) (id, slice string, submitted <-chan reply, resume func()) {
+// Cancel after systemd created the slice, while its property inspection is outstanding.
+func cancelPreparingLease(t *testing.T, h *harness, v sess, memMiB int) (id, slice string, submitted <-chan reply, resume func()) {
 	t.Helper()
-	startGate := make(chan struct{})
-	resumeStart := sync.OnceFunc(func() { close(startGate) })
-	t.Cleanup(resumeStart)
-	h.host.queuePlan(jobPlan{gate: startGate})
+	inspection := make(chan struct{})
+	resume = sync.OnceFunc(func() { close(inspection) })
+	t.Cleanup(resume)
+	h.host.queuePlan(jobPlan{inspectGate: inspection})
 	mark := h.host.mark()
 	sub := h.submitAsync(v, leaseReq("L", "work", 4, memMiB, "exclusive"))
 	id, call := h.startedPrep(mark, v, "L", "work")
-	sample := h.host.gateCgroupRead(slicePath(call.unit) + "/cgroup.events")
-	resumeSample := sync.OnceFunc(func() { close(sample.resume) })
-	t.Cleanup(resumeSample)
-	resumeStart()
-	waitCgroupRead(t, sample)
+	h.host.awaitCall(t, call.seq, "GetUnitProperties", call.unit, false)
 	h.wantCapacityCharge(4, int64(memMiB), id)
 	r := h.release(v, id, "abandoned")
 	ok2xx(t, r, "cancel preparing lease")
 	wantState(t, h.getLease(v, id), "cancelled", "client_cancel")
-	return id, call.unit, sub, resumeSample
+	return id, call.unit, sub, resume
 }
 
 // Review 0014 exotic blocker: a cancelled preparation retains ownership across detached
@@ -236,19 +240,14 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 	t.Run("populated cleanup blocks slots restart", func(t *testing.T) {
 		h := newHarness(t)
 		v, g := h.open("variants", 600), h.open("video-studio", 600)
-		id, slice, sub, resumePrep := cancelVerifiedPreparation(t, h, v, 0)
+		id, slice, sub, resumePrep := cancelPreparingLease(t, h, v, 0)
 		h.host.placeUnitUnseen(slice, "stray.scope")
-		cleanup := h.host.gateCgroupRead(slicePath(slice) + "/cgroup.events")
-		resumeCleanup := sync.OnceFunc(func() { close(cleanup.resume) })
-		defer resumeCleanup()
 		mark, before := h.host.mark(), h.maxEventSeq()
-		resumePrep()
-		waitCgroupRead(t, cleanup)
 		retained := h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ? AND lease_id = ?", slice, id) == 1
 		if !retained {
 			t.Error("preparation ownership disappeared before detached cleanup verified the slice")
 		}
-		resumeCleanup()
+		resumePrep()
 		wantState(t, recv(t, sub, "submit cancelled preparation").obj, "cancelled", "client_cancel")
 		if retained {
 			h.waitEvent(before, "charged orphan after detached cleanup", func(e map[string]any) bool {
@@ -280,7 +279,7 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 	t.Run("empty cleanup retains ownership through stop", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("variants", 600)
-		id, slice, sub, resumePrep := cancelVerifiedPreparation(t, h, v, 0)
+		id, slice, sub, resumePrep := cancelPreparingLease(t, h, v, 0)
 		stopGate := make(chan struct{})
 		resumeStop := sync.OnceFunc(func() { close(stopGate) })
 		defer resumeStop()

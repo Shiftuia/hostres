@@ -47,23 +47,18 @@ func TestTerminalReleaseRecordsThrottleAfterPhaseBSample(t *testing.T) {
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	id := str(t, l, "lease_id")
 	slice := h.placeIn(l, "payload.scope")
-	const other = "res-work-L0193a5c0000070008000000000003301.slice"
-	h.host.placeUnit(other, "other.scope")
 	requireThrottleReceiptInSameCommit(t, h)
 	h.restartDown(time.Second)
 	finish := beginRecoveryOperation(t, "release", func() reply { return h.release(f, id, "success") })
 	h.wantLeaseDuringRecovery(id, "granted")
-	before, mark := h.maxEventSeq(), h.host.mark()
-	gate := h.host.gateCgroupRead(slicePath(other) + "/cgroup.events")
+	before := h.maxEventSeq()
+	gate := h.host.gateCgroupRead(slicePath(slice) + "/memory.events")
 	resume := sync.OnceFunc(func() { close(gate.resume) })
 	defer resume()
 	h.clk.awaitTimer(t, 0, "", h.clk.Boot()+5*time.Second, "phase B retry")
 	h.host.setDown(false)
 	h.clk.Advance(5 * time.Second)
 	waitCgroupRead(t, gate)
-	if len(h.host.cgReadsSince(mark, slicePath(slice)+"/memory.events")) == 0 {
-		t.Fatal("phase B did not sample L's memory.events before inspecting the other slice")
-	}
 	// L's payload crosses memory.high and exits after phase B sampled high=0.
 	// Lose both notifications so the terminal observation is the first to see the growth.
 	h.host.growMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
@@ -118,7 +113,7 @@ func requireThrottleReceiptInSameCommit(t *testing.T, h *harness) {
 func TestCancelledPreparationRetainsChargeUntilCleanup(t *testing.T) {
 	h := newHarness(t)
 	v := h.open("variants", 600)
-	id, slice, submitted, resumePrep := cancelVerifiedPreparation(t, h, v, 1024)
+	id, slice, submitted, resumePrep := cancelPreparingLease(t, h, v, 1024)
 	h.wantCapacityCharge(4, 1024, id)
 
 	stopGate := make(chan struct{})
@@ -147,19 +142,18 @@ func TestStaleReconcileKeepsNewGPUOrphanCharge(t *testing.T) {
 	id := str(t, queued, "lease_id")
 	slice := leaseSlice("prod", id)
 	h.host.createSlice(slice, 400, unset, unset)
-	// Live reconcile visits the prod leftover before this work slice. Hold the
-	// second observation after the prod StopUnit and before the batch can commit.
 	const other = "res-work-L0193a5c0000070008000000000003301.slice"
 	h.host.placeUnit(other, "other.scope")
-	gate := h.host.gateCgroupRead(slicePath(other) + "/cgroup.events")
-	resume := sync.OnceFunc(func() { close(gate.resume) })
+	// Hold delivery of the stop job after systemd has removed the old directory.
+	job := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(job) })
 	defer resume()
+	h.host.setPlan(slice, jobPlan{stopJobGate: job})
 	mark, before := h.host.mark(), h.maxEventSeq()
 	h.clk.Advance(5 * time.Minute)
 	ok2xx(t, h.heartbeat(v), "heartbeat holder")
 	ok2xx(t, h.heartbeat(g), "heartbeat request owner")
 	h.clk.Advance(5 * time.Minute)
-	waitCgroupRead(t, gate)
 	h.host.awaitStopped(t, mark, slice)
 
 	// Before the old absence reaches the writer, the queued request's new
@@ -172,15 +166,16 @@ func TestStaleReconcileKeepsNewGPUOrphanCharge(t *testing.T) {
 			return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == unit
 		})
 	}
+	resume()
 	waitOrphan(slice)
+	waitOrphan(other) // witness the rescan in the durable event stream before checking charges
 	h.wantCapacityCharge(4, 0, id)
 	competitor := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
 	competitorID := str(t, competitor, "lease_id")
 	wantState(t, competitor, "queued", "")
 	wantReason(t, primary(t, competitor), "gpu_held", "gpu", 1, id)
 
-	resume()
-	waitOrphan(other) // The reconciliation reached the writer.
+	h.restart(time.Second)
 	if n := h.dbInt(`SELECT count(*) FROM orphan_slices
 		WHERE unit = ? AND lease_id = ? AND populated = 1 AND charged = 1`, slice, id); n != 1 {
 		t.Errorf("stale absence deleted the newer durable GPU orphan %s", slice)

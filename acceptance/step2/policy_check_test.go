@@ -6,7 +6,7 @@ package acceptance_test
 //
 // Interpretations pinned here (README "Pinned semantics"):
 //   - a lease needs a kind when its amount is > 0 (GPU: exclusive); kinds it does not need are never checked;
-//   - paused classes are skipped by the walk and reserve nothing; every other queued interactive request
+//   - paused classes are skipped by the walk and reserve nothing; every other tenant-eligible queued interactive request
 //     reserves every kind it needs (FR-32), and a request that does not fit reserves the kinds it does not fit on;
 //     a request in its 5 s retry follows the same rule: it is not eligible, and it reserves only what that rule
 //     says (amendment 2c, R3-1);
@@ -86,7 +86,7 @@ func (p *postState) reservedBefore(order []policy.Queued, q policy.Queued) map[c
 		if x.ID == p.prepID || slices.ContainsFunc(p.fresh, func(f policy.Queued) bool { return f.ID == x.ID }) {
 			continue
 		}
-		if p.s.Paused[x.Need.Class] {
+		if p.s.Paused[x.Need.Class] || p.tenantLimited(x.Need) {
 			continue
 		}
 		all := x.Need.Class == contractv1.ClassInteractive
@@ -495,7 +495,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 	}
 	for _, r := range p.fresh {
 		for _, x := range order[:pos[r.ID]] {
-			if seen[x.ID] != "Waits" || x.ID == prePrep || s.Paused[x.Need.Class] {
+			if seen[x.ID] != "Waits" || x.ID == prePrep || s.Paused[x.Need.Class] || p.tenantLimited(x.Need) {
 				continue
 			}
 			for _, k := range kinds {

@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
+
 	"testing"
 	"testing/iotest"
 	"time"
@@ -151,7 +151,7 @@ func TestThrottleGrowthSurvivesRestart(t *testing.T) {
 	}
 }
 
-func TestConfirmInvalidatesStaleTerminalObservation(t *testing.T) {
+func TestConfirmedPayloadDrainsOnTerminalRequest(t *testing.T) {
 	for _, op := range []struct {
 		name, reason string
 		finish       func(*harness, sess, string) reply
@@ -179,26 +179,13 @@ func TestConfirmInvalidatesStaleTerminalObservation(t *testing.T) {
 				nextID := str(t, n, "lease_id")
 				wantState(t, n, "queued", "")
 
-				// Freeze the empty population sample after the fake takes it. The slice
-				// stays the same while a payload enters it and successfully confirms.
-				gate := h.host.gateCgroupRead(slicePath(slice) + "/cgroup.events")
-				resume := sync.OnceFunc(func() { close(gate.resume) })
-				defer resume()
-				done := make(chan reply, 1)
-				go func() { done <- op.finish(h, f, id) }()
-				select {
-				case <-gate.entered:
-				case <-time.After(livenessLimit):
-					t.Fatalf("%s did not sample the lease slice", op.name)
-				}
 				h.placeIn(l, unit)
 				r := h.confirm(id)
-				ok2xx(t, r, phase+" while terminal operation is sampling")
+				ok2xx(t, r, phase)
 				if got := str(t, r.obj, "confirmed_at"); confirmedAt != "" && got != confirmedAt {
 					t.Fatalf("replayed confirmed_at = %v, want %v", got, confirmedAt)
 				}
-				resume()
-				ok2xx(t, recv(t, done, op.name), op.name)
+				ok2xx(t, op.finish(h, f, id), op.name)
 				wantState(t, h.getLease(f, id), "draining", op.reason)
 				n = h.getLease(g, nextID)
 				wantState(t, n, "queued", "")

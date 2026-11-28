@@ -5,10 +5,8 @@ package acceptance_test
 // holds the state they share: a unit started over the fake D-Bus gets a cgroup directory, a payload placed in a
 // slice makes it populated, and a removed slice tells its watchers.
 //
-// The seam rule (§15, S-15 step 7): every call of these ports goes through guard, which fails the test when the
-// call runs inside a store write transaction. The hook is the goroutine's own stack: store.(*Store).Write runs its
-// callback synchronously, so a port called from a transaction callback has a frame of that function below it.
-// The implementation needs no extra seam for this (README "Seam rule").
+// D-097 allows cgroupfs, meminfo and pinned placement reads in the writer turn. Other ports have
+// to run outside Store.Write, which the fake identifies from its caller stack.
 
 import (
 	"bytes"
@@ -59,7 +57,8 @@ type jobPlan struct {
 	// closed, so no inspection of the slice can complete while a test holds it.
 	inspectGate chan struct{}
 	// stopGate (by name, or from a queued plan): StopUnit of the unit blocks until it is closed or its ctx ends.
-	stopGate chan struct{}
+	stopGate    chan struct{}
+	stopJobGate chan struct{} // delay the job result after the stop took effect
 }
 
 // holdInspection blocks a GetUnitProperties or SetUnitProperties of name while its plan's inspectGate is open.
@@ -136,10 +135,12 @@ type fakeHost struct {
 	readGate   *cgroupReadGate
 
 	// ProcFS
-	proc       map[string][]byte
-	procLinks  map[string]string // symlinks: <pid>/fd/<n> → target
-	procDenied map[string]bool   // paths (and everything under them) another uid's process hides: EACCES
-	procReads  []string
+	proc           map[string][]byte
+	procLinks      map[string]string // symlinks: <pid>/fd/<n> → target
+	procDenied     map[string]bool   // paths (and everything under them) another uid's process hides: EACCES
+	procReads      []string
+	writerMemReads int
+	placementGate  *cgroupReadGate // delay delivery of one pinned peer placement sample
 
 	// PidWatcher: live processes, pid → start ticks
 	pids     map[int]int64
@@ -153,9 +154,12 @@ type cgRead struct {
 }
 
 type cgroupReadGate struct {
-	path    string
-	entered chan struct{}
-	resume  chan struct{}
+	writer    bool            // set before entered is closed
+	pinned    bool            // placement sampled through the peer pin
+	remaining map[string]bool // batch probe: stop on the last distinct file
+	path      string
+	entered   chan struct{}
+	resume    chan struct{}
 }
 
 func newFakeHost(t *testing.T, clk *fakeClock) *fakeHost {
@@ -313,9 +317,9 @@ func (f *fakeHost) finish() {
 	close(f.dead)
 }
 
-// guard is the §15 seam rule. It is called first by every port method of every fake.
+// guard is the §15 seam rule. D-097 exempts cgroupfs reads.
 func (f *fakeHost) guard(op string) {
-	if !inWriteTx() {
+	if !onStack(storeWriteFn) {
 		return
 	}
 	f.mu.Lock()
@@ -327,17 +331,21 @@ func (f *fakeHost) guard(op string) {
 	}
 }
 
-const storeWriteFn = "github.com/Shiftuia/hostres/store.(*Store).Write"
+const (
+	storeWriteFn = modulePath + "/store.(*Store).Write"
+	writerLoopFn = modulePath + "/daemon.(*Daemon).writerLoop"
+	pinnedReadFn = modulePath + "/daemon.(*peerPin).readCgroup"
+)
 
-// inWriteTx reports whether the calling goroutine runs inside store.(*Store).Write, i.e. in a transaction
-// callback. It reads only the goroutine's stack (runtime.Callers); no regex.
-func inWriteTx() bool {
+// Inspect only the calling goroutine, including inlined frames. A writer turn
+// may sample a file before opening its SQL transaction.
+func onStack(name string) bool {
 	pcs := make([]uintptr, 4096)
 	n := runtime.Callers(2, pcs)
 	frames := runtime.CallersFrames(pcs[:n])
 	for {
 		fr, more := frames.Next()
-		if fr.Function == storeWriteFn || strings.HasPrefix(fr.Function, storeWriteFn+".") {
+		if fr.Function == name || strings.HasPrefix(fr.Function, name+".") {
 			return true
 		}
 		if !more {
@@ -551,6 +559,24 @@ func (f *fakeHost) gateCgroupRead(path string) *cgroupReadGate {
 	gate := &cgroupReadGate{path: path, entered: make(chan struct{}), resume: make(chan struct{})}
 	f.readGate = gate
 	return gate
+}
+
+// gateLastCgroupRead pauses the first inspection of the last unvisited file,
+// independent of the order in which recovery or periodic inspection visits leases.
+func (f *fakeHost) gateLastCgroupRead(paths map[string]bool) *cgroupReadGate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gate := &cgroupReadGate{remaining: paths, entered: make(chan struct{}), resume: make(chan struct{})}
+	f.readGate = gate
+	return gate
+}
+
+func (g *cgroupReadGate) reached(path string) bool {
+	if g.remaining == nil {
+		return g.path == path
+	}
+	delete(g.remaining, path)
+	return len(g.remaining) == 0
 }
 
 // setCaller sets the cgroup that /proc/<test pid>/cgroup reports. Every request the test process sends,
@@ -838,8 +864,8 @@ func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, mode string, 
 	plan, ok := f.plans[name]
 	if !ok && isLeaseSlice(name) && len(f.next) > 0 {
 		plan, f.next = f.next[0], f.next[1:]
-		if plan.inspectGate != nil || plan.stopGate != nil { // later calls on this unit meet the same gates
-			f.plans[name] = jobPlan{inspectGate: plan.inspectGate, stopGate: plan.stopGate}
+		if plan.inspectGate != nil || plan.stopGate != nil || plan.stopJobGate != nil { // later calls on this unit meet the same gates
+			f.plans[name] = jobPlan{inspectGate: plan.inspectGate, stopGate: plan.stopGate, stopJobGate: plan.stopJobGate}
 		}
 	}
 	f.mu.Unlock()
@@ -914,7 +940,8 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- 
 		return 0, err
 	}
 	f.mu.Lock()
-	stopGate := f.plans[name].stopGate
+	plan := f.plans[name]
+	stopGate := plan.stopGate
 	f.mu.Unlock()
 	if stopGate != nil {
 		select {
@@ -958,7 +985,18 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- 
 	job := f.jobSeq
 	f.notifyLocked()
 	f.mu.Unlock()
-	s.deliver(ch, "done", 0)
+	if plan.stopJobGate != nil {
+		go func() {
+			select {
+			case <-plan.stopJobGate:
+				s.deliver(ch, "done", 0)
+			case <-ctx.Done():
+			case <-f.dead:
+			}
+		}()
+	} else {
+		s.deliver(ch, "done", 0)
+	}
 	s.end(c, nil)
 	return job, nil
 }
@@ -1048,7 +1086,6 @@ type cgroupFS struct{ f *fakeHost }
 
 func (c cgroupFS) Open(name string) (fs.File, error) {
 	f := c.f
-	f.guard("CgroupFS.Open " + name)
 	f.mu.Lock()
 	f.seq++
 	f.cgReads = append(f.cgReads, cgRead{path: name, at: f.clk.Boot(), seq: f.seq})
@@ -1064,8 +1101,9 @@ func (c cgroupFS) Open(name string) (fs.File, error) {
 		m[p] = &fstest.MapFile{Data: bytes.Clone(d), Mode: 0o444}
 	}
 	gate := f.readGate
-	if gate != nil && gate.path == name {
+	if gate != nil && gate.reached(name) {
 		f.readGate = nil
+		gate.writer = onStack(writerLoopFn) || onStack(storeWriteFn)
 		close(gate.entered)
 	} else {
 		gate = nil
@@ -1144,9 +1182,16 @@ var _ fs.ReadLinkFS = procFS{}
 // snapshot records the access and returns a copy of /proc, or EACCES for a path another uid hides.
 func (p procFS) snapshot(op, name string) (fstest.MapFS, error) {
 	f := p.f
-	f.guard("ProcFS." + op + " " + name)
+	meminfo := op == "open" && name == "meminfo"
+	pinned := op == "open" && name == strconv.Itoa(selfPID)+"/cgroup" && onStack(pinnedReadFn)
+	if !meminfo && !pinned {
+		f.guard("ProcFS." + op + " " + name)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if meminfo && (onStack(writerLoopFn) || onStack(storeWriteFn)) {
+		f.writerMemReads++
+	}
 	f.procReads = append(f.procReads, name)
 	for d := range f.procDenied {
 		if name == d || strings.HasPrefix(name, d+"/") {
@@ -1167,6 +1212,25 @@ func (p procFS) Open(name string) (fs.File, error) {
 	m, err := p.snapshot("open", name)
 	if err != nil {
 		return nil, err
+	}
+	// ProcFS.snapshot already captured the bytes the open will return.
+	p.f.mu.Lock()
+	gate := p.f.placementGate
+	if gate != nil && gate.path == name {
+		p.f.placementGate = nil
+		gate.writer = onStack(writerLoopFn) || onStack(storeWriteFn)
+		gate.pinned = onStack(pinnedReadFn)
+		close(gate.entered)
+	} else {
+		gate = nil
+	}
+	p.f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate.resume:
+		case <-p.f.dead:
+			return nil, fs.ErrClosed
+		}
 	}
 	return m.Open(name)
 }

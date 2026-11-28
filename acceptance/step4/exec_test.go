@@ -1,7 +1,7 @@
 package acceptance_test
 
 // hostres exec's own rules (argv, env, the binary), the cgroup grant and slice shape of ADR-0001 §4, and the
-// §15 seam rule: its hook works, and a whole lease life uses every port, never inside a write transaction.
+// §15 seam rule: its hook works, and a whole lease life uses every port, with cgroupfs and the designated procfs reads allowed inside a write transaction.
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,8 +159,7 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 	}
 }
 
-// TestSeamRuleHook: the hook the §15 seam rule relies on. A port called from inside a store.Write callback is
-// caught; the same call outside is not. Spec: ADR-0001 §15; S-15 step 7.
+// D-097 permits cgroupfs, meminfo and pinned placement reads inside Store.Write. The other guarded ports still fail the seam check.
 func TestSeamRuleHook(t *testing.T) {
 	h := newHarness(t)
 	h.host.mu.Lock()
@@ -176,6 +176,7 @@ func TestSeamRuleHook(t *testing.T) {
 	}
 	err := h.st.Write(ctx, func(store.Tx) error {
 		_, _ = (procFS{h.host}).Open("meminfo")
+		_, _ = (procFS{h.host}).Open(strconv.Itoa(selfPID) + "/cgroup") // unpinned
 		_, _ = (cgroupFS{h.host}).Open("init.scope/cgroup.procs")
 		_, _ = (fakeSystemd{h.host}).ListUnits(ctx)
 		_, _ = (fakePidWatcher{h.host}).Open(mgrPID, mgrTicks)
@@ -187,15 +188,15 @@ func TestSeamRuleHook(t *testing.T) {
 	h.host.mu.Lock()
 	v := append([]string(nil), h.host.violations...)
 	h.host.mu.Unlock()
-	if len(v) != 4 {
-		t.Fatalf("violations %v: want the 4 calls made inside the transaction, and not the one outside", v)
+	if len(v) != 3 || !strings.HasPrefix(v[0], "ProcFS.") || !strings.HasPrefix(v[1], "Systemd.") || !strings.HasPrefix(v[2], "PidWatcher.") {
+		t.Fatalf("violations %v: want only ProcFS, Systemd and PidWatcher inside the transaction", v)
 	}
 }
 
-// TestPortsAreUsedOutsideWriteTransactions: one lease life on the fakes, a restart included, uses every port, and
+// TestLeaseLifecyclePortBoundaries: one lease life on the fakes, a restart included, uses every port, and
 // the seam rule (which fails the test from inside guard) never fires. With the writer blocked by a held D-Bus
 // call the heartbeat would hang: S-3 step 3 checks that. Spec: ADR-0001 §1, §7.1, §8, §13, §15.
-func TestPortsAreUsedOutsideWriteTransactions(t *testing.T) {
+func TestLeaseLifecyclePortBoundaries(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 512, "none"))

@@ -252,3 +252,32 @@ S-9 checks HTTP 200 and both release receipts. It isolates L's release after pha
 ### Questions
 
 - Does D-095 also gate queue wait timeouts? Its wording covers all terminal transitions, and [FR-14](../../docs/PROJECT_SPEC.md) calls for a try-once request to end in the first qualifying scheduler pass. The [scheduler](../../policy/pass.go) treats recovery as a blocker and can time out the request in that pass. One option is to clarify that queue wait timeouts follow FR-14 during recovery and scope D-095 to terminal operations that use reconciled lease or session state. These tests leave that policy choice open.
+
+## Amendment 4j, writer-owned reads
+
+Part 1 was verified against `e3741aa`, including the trap-hunt amendments. After `go clean -testcache`, `make check` reported `0 issues.` from lint and exited at `go test -race ./...`. Eighteen top-level tests failed across the step 2 and step 4 acceptance packages. All other packages passed. The separate contract check passed for 21 schemas and 108 examples.
+
+| Failing test | Observation on HEAD |
+| --- | --- |
+| `TestTenantLimitedInteractiveRequestReservesNothing` | In slots and cgroup modes, a tenant-limited interactive request reserves CPU, memory and GPU. A fitting lower-class request misses admission. |
+| `TestPolicyProperties` | The D-079 reservation oracle finds spurious waits in slots and cgroup modes, both at seed 1. |
+| `TestPolicyCadenceIndependent` | The same oracle fails in slots at seed 0 and cgroup at seed 3. |
+| `TestAdmissionReadsMeminfoInWriter` | A memory grant commits without a writer-side meminfo read. |
+| `TestSameBootCrashKeepsRecentGrantMemoryCharge` | After a same-tick crash and restart, the broker grants 3,072 MiB even though its recent 4,096 MiB grant leaves the request 1,024 MiB below the live floor. |
+| `TestFailedPendingExpiryCommitCannotReturnGone` | The heartbeat returns HTTP 410 despite the injected constraint that prevents a pending-end commit. |
+| `TestPhaseADeadPeerReceiptHonorsCountersLost` | Phase A expires the charged lease and writes its receipt before phase B. |
+| `TestCancelDuringDetachedStopReleasesHold` | Systemd stops the slice, but the queued GPU competitor never receives its grant. |
+| `TestExpiryReportedDuringRecoverySurvivesAnotherRestart` | The session has no durable pending reason. A second restart changes the heartbeat from HTTP 410 to HTTP 200. |
+| `TestTerminalWarningSurvivesUnreadablePSI` | The reset receipt survives, but the independently observed memory.high event produces zero warnings. |
+| `TestTerminalPopulationRecheckedBeforeFreeingGPU` | Release, session close, expiry and drain completion each free a populated GPU slice. Both same-inode entry and directory replacement reproduce it. |
+| `TestPinnedPlacementCannotCrossReverification` | First and replayed confirms both accept placement sampled before the peer moved and the replacement was verified. |
+| `TestPhaseBWaitsForDirtySliceVerification` | The broker publishes reclaim_done, opens recovery and starts admission while the replacement inspection is outstanding. |
+| `TestLateStopJobKeepsReplacementCharged` | A successful job for the old slice allows a competing GPU grant while the replacement is populated. |
+| `TestLargeInspectionsCommitAcrossTurns` | Periodic inspection and recovery each visit all 50 leases before committing any of their throttle warnings. |
+| `TestRetiredSliceDoesNotKeepGenerationHistory` | Retention deletes the lease and leaves its slice generation. |
+| `TestFinalUsageReadBelongsToWriter` | The final CPU usage read runs outside the writer turn. |
+| `TestGrantP99DuringCloseAndRescan` | The race-enabled suite measures 158.95 ms p99 against NFR-7’s strict 100 ms budget. The ordinary Go test measures 15.36 ms p99. |
+
+The latency test takes 100 independent fitting enqueues. Each overlaps a session close and a watcher-triggered live rescan. Timing covers the Unix-socket request through the granted response body and includes waiting for a grant if the enqueue first returns queued. The percentile uses nearest rank and a monotonic wall clock.
+
+The separate control run passed S-3’s heartbeat during blocked D-Bus, S-9’s zero-D-Bus release, S-15b’s deferred release, and the revoke receipt during host replacement. The fake identifies writer-owned reads from the writer loop or Store.Write stack frames and checks pinned placement through the peer pin. The recent-grant crash test uses zero fake downtime so it does not set the duration of the memory lag window.

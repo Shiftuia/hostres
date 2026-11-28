@@ -386,10 +386,11 @@ const (
 )
 
 type reply struct {
-	status int
-	raw    []byte
-	obj    map[string]any // the JSON body (numbers as json.Number)
-	hdr    http.Header
+	sentAt, receivedAt time.Time // HTTP round trip, excluding test schema validation
+	status             int
+	raw                []byte
+	obj                map[string]any // the JSON body (numbers as json.Number)
+	hdr                http.Header
 }
 
 func (r reply) code() string { s, _ := r.obj["code"].(string); return s }
@@ -402,10 +403,10 @@ func (r reply) String() string { return fmt.Sprintf("HTTP %d %s", r.status, r.ra
 // Hostres-Contract with major 1.
 func (h *harness) do(sock sockKind, method, path, secret, reqSchema string, body any, respSchema string) reply {
 	h.t.Helper()
-	return h.doHeader(sock, method, path, secret, reqSchema, body, respSchema, contractValue)
+	return h.doContext(context.Background(), sock, method, path, secret, reqSchema, body, respSchema)
 }
 
-func (h *harness) doHeader(sock sockKind, method, path, secret, reqSchema string, body any, respSchema, version string) reply {
+func (h *harness) doContext(parent context.Context, sock sockKind, method, path, secret, reqSchema string, body any, respSchema string) reply {
 	h.t.Helper()
 	var payload []byte
 	switch b := body.(type) {
@@ -423,7 +424,7 @@ func (h *harness) doHeader(sock sockKind, method, path, secret, reqSchema string
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(parent, callTimeout)
 	defer cancel()
 	var rd io.Reader
 	if payload != nil {
@@ -436,7 +437,7 @@ func (h *harness) doHeader(sock sockKind, method, path, secret, reqSchema string
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set(contractHeader, version)
+	req.Header.Set(contractHeader, contractValue)
 	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
@@ -444,6 +445,7 @@ func (h *harness) doHeader(sock sockKind, method, path, secret, reqSchema string
 	if sock == adminSocket {
 		cl = h.adm
 	}
+	sentAt := time.Now()
 	resp, err := cl.Do(req)
 	if err != nil {
 		h.t.Fatalf("%s %s: %v", method, path, err)
@@ -453,7 +455,7 @@ func (h *harness) doHeader(sock sockKind, method, path, secret, reqSchema string
 	if err != nil {
 		h.t.Fatalf("%s %s: read body: %v", method, path, err)
 	}
-	r := reply{status: resp.StatusCode, raw: raw, hdr: resp.Header}
+	r := reply{status: resp.StatusCode, raw: raw, hdr: resp.Header, sentAt: sentAt, receivedAt: time.Now()}
 	h.repMu.Lock()
 	h.replies = append(h.replies, proxied{method: method, path: req.URL.Path, at: h.clk.Boot(), status: r.status, body: raw})
 	h.repMu.Unlock()

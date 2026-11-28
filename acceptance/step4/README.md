@@ -62,7 +62,7 @@ func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
 - **Watcher.** `Add` takes a file or a directory of CgroupFS. A change of a watched `cgroup.events` sends an event; removing a directory sends `Removed` for every watch at or under it. The watcher also implements the optional overflow signal the implementation reads, `Rescan() <-chan struct{}`: a receive means watch events were lost (`IN_Q_OVERFLOW`), and the daemon re-reads every watched slice (R7-3).
 
 ### Seam rule (§15, S-15 step 7)
-Every fake port method fails the test when it runs **inside a store write transaction**. The hook needs no production seam: `store.(*Store).Write` runs its callback synchronously, so the fake looks for that frame on its own goroutine's stack (`runtime.Callers`; `TestSeamRuleHook` proves it). The implementation must call ports only outside `Write` callbacks, and must not wait inside a callback on a goroutine that calls them; S-3 step 3 (heartbeats and releases commit while a D-Bus call hangs) catches the second form.
+D-097 permits cgroupfs reads inside the writer turn that consumes them. The same exception covers `/proc/meminfo` and confirm’s pinned peer placement. The fake systemd, watcher registration, other procfs reads and pid watcher check their goroutine's stack for `store.(*Store).Write`. S-3 also requires heartbeats and releases to commit while a D-Bus call hangs.
 
 ## Pinned semantics (step 3's twelve rules hold; these add to them)
 1. **Lifecycle.** `Start` returns after phase A. Phase B runs after it: it creates `res.slice` (`CPUWeight 400`) and the class slices (`interactive` 1000, `prod` 300, `work` 100, `bg` 0 = `idle` on D-Bus), lists units, verifies, and commits **one `reclaim_done` per start**, also on a fresh database. While D-Bus fails it retries every 5 s of boot clock. The harness waits for `reclaim_done` unless the fake is down.
@@ -151,7 +151,7 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestS11TerminalEventsCarryUsage` (5 holding paths incl. crash-only failed commits, step 2) | terminal_test.go | **S-11** incl. `draining` and D-093 crash-only; §3, §13 (V-2); FR-26, FR-65, FR-87, pinned rule 20 |
 | `TestS13ResetReceipt` (S-13, 13b, 13c) | reclaim_test.go | **S-13, 13b, 13c**; §8, §13 (V-8); FR-61, FR-62, FR-87 |
 | `TestS15ConfirmWaitsForSliceVerification` (steps 1–4, 15b, 15c, step 7) | reclaim_test.go | **S-15, 15b, 15c, seam rule**; §7.2 (V-13), §8, §15; FR-20, FR-62, FR-63 |
-| `TestSeamRuleHook`, `TestPortsAreUsedOutsideWriteTransactions` | exec_test.go | §15 seam rule; §1, §7.1, §8, §13 |
+| `TestSeamRuleHook`, `TestLeaseLifecyclePortBoundaries` | exec_test.go | §15 seam rule; §1, §7.1, §8, §13 |
 | `TestCgroupGrantAndSliceShape` | exec_test.go | §2 grant, §4, §8 class slices, §14 health; FR-13, FR-44, FR-78 |
 | `TestExecArgvAndEnv`, `TestExecBinary` | exec_test.go | client-integration §0 (2, 77); §1, §7.2 |
 | `TestGPUScanReportsUnleasedHolders` | coverage_test.go | **GPU scan**; §6, §14; FR-52, FR-85 |
