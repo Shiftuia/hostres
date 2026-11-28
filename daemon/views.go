@@ -790,6 +790,12 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		slices.Sort(keys)
 		for _, k := range keys {
 			pc := cg.recoveredPrepCharges[k]
+			if snap.PrepHold == nil {
+				snap.PrepHold = &policy.Preparation{
+					LeaseID:   pc.leaseID,
+					StartedMs: pc.startedBootMs,
+				}
+			}
 			if chargedLeaseIDs[pc.leaseID] {
 				continue
 			}

@@ -392,6 +392,19 @@ func (d *Daemon) markSliceVerifiedInMem(leaseID, sliceName string, gen, rgen uin
 	return true
 }
 
+func (d *Daemon) markSliceInspectedInMem(leaseID, sliceName string, gen, rgen uint64) bool {
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	st := d.getSliceTrackLocked(sliceName)
+	if st.gen != gen || d.rescanGen != rgen {
+		return false
+	}
+	d.unverifiedInMem[leaseID] = true
+	delete(d.invalidationPending, leaseID)
+	d.verifiedRescanGen[leaseID] = rgen
+	return true
+}
+
 func (d *Daemon) finishWatcherRescan(rgen uint64) {
 	d.sliceMu.Lock()
 	if d.rescanGen == rgen {

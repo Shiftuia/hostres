@@ -64,15 +64,13 @@ func TestR10_WriterReReadsOrphanBeforeClearing(t *testing.T) {
 	// Inject a stale live-reconcile orphan absence hint while the slice is still populated in cgroupfs:
 	// the writer re-reads cgroupfs synchronously and keeps the charged orphan intact.
 	resp := h.d.sendWriter(context.Background(), writerReq{
-		kind: cmdApplyLiveOrphans,
-		liveOrphans: liveOrphanBatchHint{
-			hints: []orphanDBusHint{
-				{name: slice, dbusConfirmedGone: true},
-			},
+		kind: cmdInspectSteadyUnleased,
+		steadyUnleased: steadyUnleasedHint{
+			hint: orphanDBusHint{name: slice, dbusConfirmedGone: true},
 		},
 	})
 	if resp.apiErr != nil {
-		t.Fatalf("cmdApplyLiveOrphans: %v", resp.apiErr)
+		t.Fatalf("cmdInspectSteadyUnleased: %v", resp.apiErr)
 	}
 
 	var orphanCount int

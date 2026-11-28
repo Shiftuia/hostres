@@ -105,6 +105,7 @@ CREATE TABLE leases (
     mem_max_mib         INTEGER CHECK (mem_max_mib IS NULL OR mem_max_mib >= mem_high_mib),
     -- persisted cgroup recovery state (ADR-0005): survives restarts
     counters_lost       INTEGER NOT NULL DEFAULT 0 CHECK (counters_lost IN (0, 1)),
+    enforcement_failed  INTEGER NOT NULL DEFAULT 0 CHECK (enforcement_failed IN (0, 1)),
     cgroup_dev          INTEGER CHECK (cgroup_dev IS NULL OR cgroup_dev >= 0),
     cgroup_ino          INTEGER CHECK (cgroup_ino IS NULL OR cgroup_ino >= 0),
     mem_high_baseline   INTEGER CHECK (mem_high_baseline IS NULL OR mem_high_baseline >= 0),
@@ -125,6 +126,8 @@ CREATE TABLE leases (
     CHECK (retry_at_boot_ms IS NULL OR state = 'queued'),
     CHECK (verified_epoch IS NULL OR mode = 'cgroup'),
     CHECK (counters_lost = 0 OR mode = 'cgroup'),
+    CHECK (enforcement_failed = 0 OR mode = 'cgroup'),
+    CHECK (enforcement_failed = 0 OR verified_epoch IS NULL),
     CHECK (cgroup_dev IS NULL OR mode = 'cgroup'),
     CHECK ((cgroup_dev IS NULL) = (cgroup_ino IS NULL)),
     CHECK (mem_high_baseline IS NULL OR mode = 'cgroup'),

@@ -101,7 +101,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
-       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
+       counters_lost, enforcement_failed, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE id = ?
@@ -142,6 +142,7 @@ func (q *Queries) GetLeaseByID(ctx context.Context, id string) (Lease, error) {
 		&i.MemHighMib,
 		&i.MemMaxMib,
 		&i.CountersLost,
+		&i.EnforcementFailed,
 		&i.CgroupDev,
 		&i.CgroupIno,
 		&i.MemHighBaseline,
@@ -161,7 +162,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
-       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
+       counters_lost, enforcement_failed, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE session_id = ? AND request_id = ?
@@ -207,6 +208,7 @@ func (q *Queries) GetLeaseBySessionRequest(ctx context.Context, arg GetLeaseBySe
 		&i.MemHighMib,
 		&i.MemMaxMib,
 		&i.CountersLost,
+		&i.EnforcementFailed,
 		&i.CgroupDev,
 		&i.CgroupIno,
 		&i.MemHighBaseline,
@@ -521,7 +523,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        enqueued_at_ms, granted_at_ms, granted_boot_ms, confirmed_at_ms, ended_at_ms, rev,
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
-       counters_lost, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
+       counters_lost, enforcement_failed, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
        zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
 FROM leases
 WHERE state IN ('queued', 'granted', 'draining')
@@ -569,6 +571,7 @@ func (q *Queries) ListActiveLeases(ctx context.Context) ([]Lease, error) {
 			&i.MemHighMib,
 			&i.MemMaxMib,
 			&i.CountersLost,
+			&i.EnforcementFailed,
 			&i.CgroupDev,
 			&i.CgroupIno,
 			&i.MemHighBaseline,

@@ -69,6 +69,7 @@ type Lease struct {
 	MemHighMib             sql.NullInt64
 	MemMaxMib              sql.NullInt64
 	CountersLost           int64
+	EnforcementFailed      int64
 	CgroupDev              sql.NullInt64
 	CgroupIno              sql.NullInt64
 	MemHighBaseline        sql.NullInt64
