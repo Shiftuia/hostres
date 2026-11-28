@@ -54,7 +54,8 @@ func TestPhaseBCompletesAfterWatcherOverflow(t *testing.T) {
 	if calls := h.host.callsSince(mark, "GetUnitProperties", slice); len(calls) < 2 {
 		t.Error("phase B completed without reinspecting the slice after the overflow")
 	}
-	h.host.setCaller(sliceCgroup(slice))
+	h.host.placeUnit(slice, "faro-L.scope")
+	h.host.setCaller(sliceCgroup(slice) + "/faro-L.scope") // rule 7: a descendant of the slice, never the slice itself
 	ok2xx(t, h.confirm(id), "confirm after overflow recovery")
 }
 
@@ -234,7 +235,8 @@ func TestPhaseBRejectsPropertiesOfReplacedSlice(t *testing.T) {
 		h.clk.Advance(5 * time.Second)
 	}
 	h.awaitPhaseB()
-	h.host.setCaller(sliceCgroup(slice))
+	h.host.placeUnit(slice, "faro-L.scope")
+	h.host.setCaller(sliceCgroup(slice) + "/faro-L.scope") // rule 7: a descendant of the slice, never the slice itself
 	ok2xx(t, h.confirm(id), "confirm after inspecting and correcting the replacement")
 }
 

@@ -127,6 +127,7 @@ type fakeHost struct {
 	down         bool            // every call fails with errDBusDown
 	failStop     bool
 	failSet      bool
+	kernelStuck  map[string]bool    // SetUnitProperties updates D-Bus but never the kernel's limit files
 	plans        map[string]jobPlan // by unit name
 	next         []jobPlan          // for the next lease-slice starts that have no plan by name, in order
 	jobSeq       int
@@ -165,6 +166,8 @@ type cgroupReadGate struct {
 	writer    bool            // set before entered is closed
 	pinned    bool            // placement sampled through the peer pin
 	remaining map[string]bool // batch probe: stop on the last distinct file
+	when      func() bool     // batch probe: a file counts only while when() holds (evaluated under fakeHost.mu; no port calls)
+	hit       string          // the file whose open stopped the gate
 	path      string
 	entered   chan struct{}
 	resume    chan struct{}
@@ -597,12 +600,33 @@ func (f *fakeHost) gateLastCgroupRead(paths map[string]bool) *cgroupReadGate {
 	return gate
 }
 
+// gateLastCgroupReadWhen is gateLastCgroupRead, except that a file counts as visited only while when() holds.
+// A test uses it to skip earlier phases that read the same files (when must not call a host port).
+func (f *fakeHost) gateLastCgroupReadWhen(paths map[string]bool, when func() bool) *cgroupReadGate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gate := &cgroupReadGate{remaining: paths, when: when, entered: make(chan struct{}), resume: make(chan struct{})}
+	f.readGate = gate
+	return gate
+}
+
 func (g *cgroupReadGate) reached(path string) bool {
 	if g.remaining == nil {
-		return g.path == path
+		if g.path != path {
+			return false
+		}
+		g.hit = path
+		return true
+	}
+	if !g.remaining[path] || (g.when != nil && !g.when()) {
+		return false
 	}
 	delete(g.remaining, path)
-	return len(g.remaining) == 0
+	if len(g.remaining) > 0 {
+		return false
+	}
+	g.hit = path
+	return true
 }
 
 // setCaller sets the cgroup that /proc/<test pid>/cgroup reports. Every request the test process sends,
@@ -663,6 +687,31 @@ func (f *fakeHost) setPid(pid int, ticks int64) {
 	defer f.mu.Unlock()
 	f.pids[pid] = ticks
 	f.proc[strconv.Itoa(pid)+"/stat"] = []byte(statLine(pid, "hostres", ticks))
+}
+
+// skewKernelLimits rewrites the kernel's limit files of the slice while the unit keeps the limits D-Bus
+// reports: the configured-versus-effective gap systemd cannot see.
+func (f *fakeHost) skewKernelLimits(slice string, u fakeUnit) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writeLimitsLocked(slicePath(slice), u)
+	f.notifyLocked()
+}
+
+// stickKernelLimits makes every later SetUnitProperties of the slice change D-Bus only.
+func (f *fakeHost) stickKernelLimits(slice string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kernelStuck == nil {
+		f.kernelStuck = map[string]bool{}
+	}
+	f.kernelStuck[slice] = true
+}
+
+func (f *fakeHost) cgroupFile(slice, file string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.TrimSpace(string(f.cg[slicePath(slice)+"/"+file]))
 }
 
 func (f *fakeHost) setFailSet(v bool) {
@@ -1050,7 +1099,7 @@ func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, runtime
 		err = errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
 	default:
 		s.applyLocked(u, c.props)
-		if dir := slicePath(name); f.dirs[dir] {
+		if dir := slicePath(name); f.dirs[dir] && !f.kernelStuck[name] {
 			f.writeLimitsLocked(dir, *u)
 		}
 	}

@@ -281,3 +281,27 @@ Part 1 was verified against `e3741aa`, including the trap-hunt amendments. After
 The latency test takes 100 independent fitting enqueues. Each overlaps a session close and a watcher-triggered live rescan. Timing covers the Unix-socket request through the granted response body and includes waiting for a grant if the enqueue first returns queued. The percentile uses nearest rank and a monotonic wall clock.
 
 The separate control run passed S-3’s heartbeat during blocked D-Bus, S-9’s zero-D-Bus release, S-15b’s deferred release, and the revoke receipt during host replacement. The fake identifies writer-owned reads from the writer loop or Store.Write stack frames and checks pinned placement through the peer pin. The recent-grant crash test uses zero fake downtime so it does not set the duration of the memory lag window.
+
+## Amendment 4l, recovery without batching (review 0019, plan/f2-04l-part1.md)
+
+Part 1 changes only `acceptance/`. Six new tests (`amend4l_test.go`) fail on `926ce01`; every other step-4 test passes, including a16's two confirms, now placed in a child scope.
+
+| Failing test | Observation on HEAD |
+| --- | --- |
+| `TestPhaseBFinishesAfterDirtyMarkOnMissingDrain` (overflow, delivered removal) | The drain is confirmed absent, but its dirty mark stays. Phase B neither commits nor arms a retry within 10 s. |
+| `TestFinalRecoveryNeverReleasesSliceRepopulatedDuringLaterRead` | The final transaction samples A empty, A's slice fills while B is read, and A is still released. The GPU goes to the queued exclusive lease while A's slice is populated. |
+| `TestPhaseBReleasesEveryEmptyDrainWithinRecovery` | Twelve empty drains at restart: the tail beyond the first eight keeps its charge after `reclaim_done`, and the last lease id holds the GPU. |
+| `TestPhaseBCorrectsKernelLimitMismatchOnce` | Zero `SetUnitProperties` calls. D-Bus matches, so the writer's mismatch only makes phase B retry. |
+| `TestPersistentKernelLimitMismatchIsAlertedAfterOneCorrection` | Zero corrections and no `enforcement_error`. |
+| `TestConfirmRejectsTheExactSlicePath` | A caller in the slice's own path is confirmed (HTTP 200). |
+
+How the tests are built:
+- **Rank 2** is order-independent. The fake stops the last of the two drains' `cgroup.events` reads that happen after both are verified, then fills the other slice. If the other drain is already released at that point (committed before the later read), the test passes. If it is still draining, it must end the pass draining, still charged, and the GPU must not be granted twice. The fake now has `gateLastCgroupReadWhen`, `skewKernelLimits`, `stickKernelLimits` and `cgroupFile`; `reached` keeps its old behaviour when `when` is unset.
+- **Rank 1** holds the drain's first `GetUnitProperties`, delivers the overflow or the removal, resumes, and allows up to three 5 s retries.
+- **Rank 3** advances the clock only for the 5 s phase-B retry. Nothing waits for the 10 s reinspection.
+- **Kernel mismatch.** One test lets the fake's `SetUnitProperties` fix the kernel files, the other leaves them stuck. The alert is `enforcement_error` with `operation = set_property` and the slice as unit. The tests do not say whether phase B commits after the alert.
+- **Placement.** README rule 7 is unchanged apart from the explicit rejection. The unit assertion `exact lease slice path should be accepted` is in `daemon/cgroup_test.go`, outside `acceptance/`, so Part 2 restores it.
+
+### Questions
+
+- `TestPhaseBIdentityChecksAndDiscoveryAreBoundedPerWriterTurn` (4j, `recovery_work_test.go`) still requires at most 8 identity reads and 8 discovered directories per phase-B writer turn. D-101 drops paged reads and bounded final scans, and the plan forbids weakening assertions, so the test is untouched. Part 2 must either keep the paging that test pins or ask for it to be relaxed with D-101.

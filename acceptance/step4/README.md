@@ -76,7 +76,7 @@ D-097 permits cgroupfs reads inside the writer turn that consumes them. The same
 4. **Cgroup events before calls.** An event the watcher delivered before a call (the fake's send has returned) is handled before that call is answered, like due work (step-3 rule 1).
 5. **Retries.** After a failed preparation the next attempt runs **5 s** later on the boot clock, not before. A failed writer commit (grant, cleanup, terminal transition, or alert) is never retried or rolled back in-process: it exits crash-only (rule 20).
 6. **Order at a lease end.** The receipt files are read from CgroupFS before the terminal commit; the slice is stopped only after it.
-7. **Placement.** The confirm reads `<peer pid>/cgroup` from ProcFS (pid from `SO_PEERCRED`). The caller is under the lease slice iff its path starts with `CgroupRoot + "/" + <slice dir> + "/"`.
+7. **Placement.** The confirm reads `<peer pid>/cgroup` from ProcFS (pid from `SO_PEERCRED`). The caller is under the lease slice iff its path starts with `CgroupRoot + "/" + <slice dir> + "/"`: a caller in the slice's own path is rejected (`not_placed`) (4l).
 8. **Slice right** = loaded and active, `CPUWeight = clamp(cpu_tokens × 100, 1, 10000)` (100 when `cpu_tokens = 0`), `MemoryHigh = mem_mib` MiB and `MemoryMax = ⌈mem_mib × mem_max_pct / 100⌉` MiB in bytes, both not set when `mem_mib = 0`. `leases.verified_epoch` (DDL) records the start whose inspection verified it; tests read it.
 9. **One 10 s preparation deadline, on `Options.Clock`** (review 0010 R6-11).
    - It runs from the preparation's start and covers the start, the job wait and the inspection.
@@ -134,6 +134,8 @@ D-097 permits cgroupfs reads inside the writer turn that consumes them. The same
 24. **Charges and retry deadlines** (4h, review 0014 smaller gaps). Both capacity views count the scheduler's lease, orphan and preparation charges, including GPU holds, while phase B is waiting and after it commits. An ordinary failed preparation retains its original 5 s boot-clock retry deadline across a same-boot restart.
 25. **Fenced observations** (4i, review 0015). A stale absence observation cannot erase a newer charged orphan. A revoke that reads across a cgroup identity change returns a reset receipt. The terminal release records and alerts on throttle growth after phase B's sample.
 26. **Elapsed deadlines and in-flight charges** (4i, review 0015). A heartbeat cannot renew an elapsed TTL during recovery. Both capacity views charge a running preparation through cancellation and its cleanup until the durable record releases the charge.
+27. **Recovery without batches** (4l, review 0019). The final recovery pass reads a drain's slice, decides its terminal disposition and commits it before it reads the next slice. A disposition is never taken from an observation held across another slice's read, so a slice that fills while a later one is read keeps its charge and the GPU. Every empty drain at restart ends within the pass, with no wait for the 10 s reinspection. A drain confirmed absent clears the lease's overflow or removal mark in the commit that stages it, so recovery still finishes.
+28. **Kernel-limit mismatch** (4l, review 0019). When the kernel files of a slice differ from the configured limits while systemd reports the configured ones, recovery corrects them with one `SetUnitProperties`. If the mismatch survives that one correction, it emits one `enforcement_error` (`set_property`, the slice) and does not correct again.
 
 ## Deterministic time
 The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go` is carried over unchanged).
@@ -176,6 +178,11 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestCancelledPreparationRetainsChargeUntilCleanup` | amend4i_test.go | review 0015 finding 3; pinned rule 26 |
 | `TestStaleReconcileKeepsNewGPUOrphanCharge` | amend4i_test.go | review 0015 exotic blocker; pinned rule 25 |
 | `TestRevokeDuringSliceReplacementReturnsResetReceipt` | amend4i_test.go | review 0015 exotic major; pinned rule 25 |
+| `TestPhaseBFinishesAfterDirtyMarkOnMissingDrain` (overflow, delivered removal) | amend4l_test.go | review 0019 rank 1; pinned rule 27 |
+| `TestFinalRecoveryNeverReleasesSliceRepopulatedDuringLaterRead` | amend4l_test.go | review 0019 rank 2; pinned rule 27 |
+| `TestPhaseBReleasesEveryEmptyDrainWithinRecovery` | amend4l_test.go | review 0019 rank 3; pinned rule 27 |
+| `TestPhaseBCorrectsKernelLimitMismatchOnce`, `TestPersistentKernelLimitMismatchIsAlertedAfterOneCorrection` | amend4l_test.go | review 0019 kernel-limit mismatch; pinned rule 28 |
+| `TestConfirmRejectsTheExactSlicePath` | amend4l_test.go | review 0019 slice placement; pinned rule 7 |
 
 ### Tests that fail until the 4f implementation follows (amendment 4a7)
 | test | fails because |
