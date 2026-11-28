@@ -8,6 +8,20 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-095 Recovery gate: defer terminal transitions until phase B commits
+- Date: 2026-11-28 · Decided by: Gemini 4 Neon (implementing `plan/f2-04h-fix.md`)
+- Decision: in cgroup mode, nothing reaches a terminal lease or session transition before phase B commits `reclaim_done`. Release, revoke, and session close HTTP handlers defer outside the writer until phase B commits (waking on the post-commit broadcast; returning `503 daemon_recovering` if the daemon stops while waiting, or canceling if the client context ends; writer handlers also fail closed with `503 daemon_recovering` if invoked directly during recovery). Session TTL expiry and inotify drain-end notifications wait until phase B commits. Phase A's own expiry of dead peer-bound sessions honours persisted `counters_lost`, checks cgroup identity replacement, and applies throttle growth against persisted baselines.
+- Why: review 0014 majors 1–2 showed that terminal transitions running before phase B could discard a downtime throttle warning or certify replacement slice counters. Deferring outside the writer keeps the writer non-blocking, avoids spurious 503 churn on client release/close during brief D-Bus recovery, and ensures every terminal transition acts on reconciled state. Rejected: answering `503 daemon_recovering` on HTTP release/revoke/close (the other option in `plan/f2-04h-fix.md`).
+- Source: `plan/f2-04h-fix.md` item 1, `docs/reviews/0014-f2-step4g-review.md`, [ADR-0005 §8](adr/0005-daemon.md)
+- Status: active
+
+### D-094 Pre-deploy schema stays in `0001_init.sql`; forward migrations mandatory from first deploy
+- Date: 2026-11-28 · Decided by: orchestrator
+- Decision: because hostres has never been deployed and no version-1 database exists in production, schema edits stay in `db/migrations/0001_init.sql` until the first deploy (Ф2 step 5). From the first deploy onward, `0001_init.sql` is frozen and every schema change must ship as a numbered forward migration with a startup upgrade test.
+- Why: review 0014 major 3 flagged editing `0001_init.sql` in place; maintaining throwaway migrations before any real database exists adds churn without protecting real state.
+- Source: `plan/f2-04h-fix.md` item 4, `docs/reviews/0014-f2-step4g-review.md` major 3
+- Status: active
+
 ### D-093 Fix by consequence, not by rarity; exotic failures get one generic fail-closed path and go to a register
 - Date: 2026-11-27 · Decided by: Dima + orchestrator
 - Decision: (1) **Silent corruption is always fixed**, however rare: a wrong grant, lost accounting, a task stuck with nobody seeing it. (2) **Exotic environment failures** (disk full, I/O errors, a failed database commit, clock jumps) get one generic treatment: crash-only, then restart and recover from the database. There is no bespoke recovery per case. For hostres this means crash-only on a failed SQLite commit: the writer does not roll back in memory; the daemon exits non-zero, systemd restarts it (`hostres.service`, step 5) and startup reconcile rebuilds state from the database. In-process rollback code is removed. (3) **Odd inputs our own tools never produce** (NUL in text, precision beyond what core compares, oversized multibyte paths) are rejected at the boundary by one general validation. (4) Reviewers tag every finding `realistic` or `exotic`. Exotic findings are fixed only if they cause silent corruption; otherwise they are closed by (2)/(3) or accepted. (5) **Every exotic failure we know of is recorded** in `docs/exotic-failures.md`, whether it was found in review, planning or tests. Each entry gives the failure, the current handling, the consequence, the source, and what doing it properly would take, so that it can be picked up later.

@@ -32,13 +32,14 @@ var allSwitchKeys = []contractv1.SwitchKey{
 }
 
 type policyCgroupInput struct {
-	recovering        bool
-	enforcementDown   bool
-	preparing         *policy.Preparation
-	prepCleanup       *prepCleanupHold
-	orphanCharges     map[string]orphanCharge
-	retryAt           map[string]int64
-	prepFailedLeaseID string
+	recovering           bool
+	enforcementDown      bool
+	preparing            *policy.Preparation
+	prepCleanup          *prepCleanupHold
+	recoveredPrepCharges map[string]orphanCharge
+	orphanCharges        map[string]orphanCharge
+	retryAt              map[string]int64
+	prepFailedLeaseID    string
 }
 
 // readSnapshot is an immutable snapshot published atomically by the writer after each commit (R4-6).
@@ -57,6 +58,7 @@ type readSnapshot struct {
 	recovering              bool
 	preparing               *policy.Preparation
 	prepCleanup             *prepCleanupHold
+	recoveredPrepCharges    map[string]orphanCharge
 	orphanCharges           map[string]orphanCharge
 	retryAt                 map[string]int64
 	modePrereqsOK           bool
@@ -93,12 +95,13 @@ func (s *readSnapshot) cgroupInput() policyCgroupInput {
 		return policyCgroupInput{}
 	}
 	return policyCgroupInput{
-		recovering:      s.recovering,
-		enforcementDown: !s.modePrereqsOK,
-		preparing:       s.preparing,
-		prepCleanup:     s.prepCleanup,
-		orphanCharges:   s.orphanCharges,
-		retryAt:         s.retryAt,
+		recovering:           s.recovering,
+		enforcementDown:      !s.modePrereqsOK,
+		preparing:            s.preparing,
+		prepCleanup:          s.prepCleanup,
+		recoveredPrepCharges: s.recoveredPrepCharges,
+		orphanCharges:        s.orphanCharges,
+		retryAt:              s.retryAt,
 	}
 }
 
@@ -736,6 +739,25 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		default:
 		}
 	}
+	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.recoveredPrepCharges) > 0 {
+		keys := make([]string, 0, len(cg.recoveredPrepCharges))
+		for k := range cg.recoveredPrepCharges {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			pc := cg.recoveredPrepCharges[k]
+			if chargedLeaseIDs[pc.leaseID] {
+				continue
+			}
+			snap.Charged = append(snap.Charged, policy.Charged{
+				ID:   pc.leaseID,
+				Seq:  pc.seq,
+				Need: pc.need,
+			})
+			chargedLeaseIDs[pc.leaseID] = true
+		}
+	}
 	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.orphanCharges) > 0 {
 		keys := make([]string, 0, len(cg.orphanCharges))
 		for k := range cg.orphanCharges {
@@ -1040,6 +1062,68 @@ func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot, psi *hostPSI)
 	return status, err
 }
 
+type capacityChargeTotals struct {
+	cpu       int
+	mem       int64
+	gpuHolder string
+}
+
+// computeCapacityCharges computes CPU, memory, and exclusive-GPU charges from the exact same
+// charge set the scheduler uses: granted/draining leases, active/cleanup/recovered preparations,
+// and charged orphans (deduplicated by lease ID).
+func (d *Daemon) computeCapacityCharges(activeLeases []store.Lease, cg policyCgroupInput) capacityChargeTotals {
+	var totals capacityChargeTotals
+	chargedIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+len(cg.recoveredPrepCharges)+2)
+	add := func(id string, need policy.Need) {
+		if chargedIDs[id] {
+			return
+		}
+		chargedIDs[id] = true
+		totals.cpu += need.CPU
+		totals.mem += need.MemMiB
+		if need.GPU && totals.gpuHolder == "" {
+			totals.gpuHolder = id
+		}
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
+		add(cg.prepCleanup.leaseID, cg.prepCleanup.need)
+	}
+	for _, l := range activeLeases {
+		switch contractv1.LeaseState(l.State) {
+		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
+			add(l.ID, needFromLease(l))
+		case contractv1.LeaseStateQueued:
+			if d.cfg.Mode == contractv1.ModeCgroup && cg.preparing != nil && cg.preparing.LeaseID == l.ID {
+				add(l.ID, needFromLease(l))
+			}
+		default:
+		}
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.recoveredPrepCharges) > 0 {
+		keys := make([]string, 0, len(cg.recoveredPrepCharges))
+		for k := range cg.recoveredPrepCharges {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			pc := cg.recoveredPrepCharges[k]
+			add(pc.leaseID, pc.need)
+		}
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.orphanCharges) > 0 {
+		keys := make([]string, 0, len(cg.orphanCharges))
+		for k := range cg.orphanCharges {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			oc := cg.orphanCharges[k]
+			add(oc.leaseID, oc.need)
+		}
+	}
+	return totals
+}
+
 func (d *Daemon) buildStatusFromData(
 	instanceID, bootID string,
 	hasGPU bool,
@@ -1063,51 +1147,21 @@ func (d *Daemon) buildStatusFromData(
 ) (contractv1.Status, error) {
 	pSnap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, published, gpuLockBoot, cg)
 
-	var chargedCPU int
-	var chargedMem int64
+	charges := d.computeCapacityCharges(activeLeases, cg)
+	chargedCPU := charges.cpu
+	chargedMem := charges.mem
 	var gpuHolder any
-	var chargedRows, queuedRows []store.Lease
-	chargedIDs := make(map[string]bool, len(activeLeases)+len(cg.orphanCharges)+1)
-	if d.cfg.Mode == contractv1.ModeCgroup && cg.prepCleanup != nil {
-		chargedCPU += cg.prepCleanup.need.CPU
-		chargedMem += cg.prepCleanup.need.MemMiB
-		if cg.prepCleanup.need.GPU {
-			gpuHolder = cg.prepCleanup.leaseID
-		}
-		chargedIDs[cg.prepCleanup.leaseID] = true
+	if charges.gpuHolder != "" {
+		gpuHolder = charges.gpuHolder
 	}
+	var chargedRows, queuedRows []store.Lease
 	for _, l := range activeLeases {
 		switch contractv1.LeaseState(l.State) {
 		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-			chargedCPU += int(l.CpuTokens)
-			chargedMem += l.MemMib
-			if l.Gpu == string(contractv1.GPUExclusive) {
-				gpuHolder = l.ID
-			}
-			chargedIDs[l.ID] = true
 			chargedRows = append(chargedRows, l)
 		case contractv1.LeaseStateQueued:
 			queuedRows = append(queuedRows, l)
 		default:
-		}
-	}
-	if d.cfg.Mode == contractv1.ModeCgroup && len(cg.orphanCharges) > 0 {
-		keys := make([]string, 0, len(cg.orphanCharges))
-		for k := range cg.orphanCharges {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			oc := cg.orphanCharges[k]
-			if chargedIDs[oc.leaseID] {
-				continue
-			}
-			chargedCPU += oc.need.CPU
-			chargedMem += oc.need.MemMiB
-			if oc.need.GPU && gpuHolder == nil {
-				gpuHolder = oc.leaseID
-			}
-			chargedIDs[oc.leaseID] = true
 		}
 	}
 
@@ -1264,9 +1318,6 @@ func (d *Daemon) buildMetrics(mem memSnapshot) (contractv1.Metrics, error) {
 	nowWall := d.opts.Clock.Wall()
 
 	classes := snap.metricsSinceStart
-	var chargedCPU int
-	var chargedMem int64
-	var gpuHeld bool
 	for _, l := range snap.activeLeases {
 		cm := classMetricsPtr(&classes, enum.Class(l.Class))
 		switch contractv1.LeaseState(l.State) {
@@ -1278,14 +1329,10 @@ func (d *Daemon) buildMetrics(mem memSnapshot) (contractv1.Metrics, error) {
 			if cm != nil {
 				cm.Charged++
 			}
-			chargedCPU += int(l.CpuTokens)
-			chargedMem += l.MemMib
-			if l.Gpu == string(contractv1.GPUExclusive) {
-				gpuHeld = true
-			}
 		default:
 		}
 	}
+	charges := d.computeCapacityCharges(snap.activeLeases, snap.cgroupInput())
 
 	return contractv1.Metrics{
 		HostID:       contractv1.HostID(d.cfg.HostID),
@@ -1297,10 +1344,10 @@ func (d *Daemon) buildMetrics(mem memSnapshot) (contractv1.Metrics, error) {
 		Classes:      classes,
 		Capacity: contractv1.MetricsCapacity{
 			CPUCapacityTokens: snap.cpuCapacity,
-			CPUChargedTokens:  chargedCPU,
+			CPUChargedTokens:  charges.cpu,
 			MemBudgetMiB:      int(mem.totalMiB - d.cfg.MemReserveMiB),
-			MemChargedMiB:     int(chargedMem),
-			GPUHeld:           gpuHeld,
+			MemChargedMiB:     int(charges.mem),
+			GPUHeld:           charges.gpuHolder != "",
 		},
 		Alerts: snap.metricsAlerts,
 	}, nil

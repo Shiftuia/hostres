@@ -19,10 +19,11 @@ import (
 )
 
 type sliceObservation struct {
-	pop        slicePopulation
-	cgID       cgroupIdentity
-	usage      sliceUsage
-	confirmGen uint64
+	pop             slicePopulation
+	cgID            cgroupIdentity
+	usage           sliceUsage
+	memCurrentBytes int64
+	confirmGen      uint64
 }
 
 type hostReadRequest struct {
@@ -85,6 +86,7 @@ type prepFinishData struct {
 	sliceName       string
 	startedBootMs   int64
 	sliceOK         bool
+	sliceAbsent     bool
 	needCleanupHold bool
 	failOp          contractv1.EnforcementPayloadOperation
 	failErr         string
@@ -105,19 +107,20 @@ type orphanObservation struct {
 }
 
 type phaseBResult struct {
-	verifiedIDs     []string
-	verifiedGens    map[string]uint64
-	verifiedCgroup  map[string]cgroupIdentity
-	countersLostIDs []string
-	missingDrainIDs []string
-	emptyDrainUsage map[string]sliceUsage
-	memSamples      map[string]memoryEventsPayload
-	orphans         []orphanObservation
-	modePrereqsOK   bool
-	rescanGen       uint64
-	slicesKept      int
-	slicesStopped   int
-	slicesOrphaned  int
+	verifiedIDs       []string
+	verifiedGens      map[string]uint64
+	verifiedCgroup    map[string]cgroupIdentity
+	countersLostIDs   []string
+	missingDrainIDs   []string
+	emptyDrainUsage   map[string]sliceUsage
+	memSamples        map[string]memoryEventsPayload
+	orphans           []orphanObservation
+	resolvedPrepUnits []string
+	modePrereqsOK     bool
+	rescanGen         uint64
+	slicesKept        int
+	slicesStopped     int
+	slicesOrphaned    int
 }
 
 type liveReconcileResult struct {
@@ -242,6 +245,11 @@ func (d *Daemon) observeSliceForRelease(sliceName string) sliceObservation {
 	}
 	if pop == popEmpty {
 		obs.usage = readSliceUsage(d.opts.CgroupFS, sliceName)
+		if obs.usage.measured && (obs.usage.memHighEvents > 0 || obs.usage.memMaxEvents > 0) {
+			if _, curBytes, err := readSliceMemEvents(d.opts.CgroupFS, sliceName); err == nil {
+				obs.memCurrentBytes = curBytes
+			}
+		}
 	}
 	return obs
 }
@@ -282,6 +290,7 @@ func (d *Daemon) executeHostReadRequest(req hostReadRequest, dst *writerReq) {
 		dst.hasCloseObs = true
 	}
 	if req.revokeSliceName != "" {
+		dst.revokeCgID, _ = statCgroupIdentity(d.opts.CgroupFS, req.revokeSliceName)
 		dst.revokeUsage = readSliceUsage(d.opts.CgroupFS, req.revokeSliceName)
 		dst.hasRevokeUsage = true
 	}
@@ -1268,8 +1277,13 @@ func (d *Daemon) runPhaseBOnce() bool {
 	for _, o := range persistedOrphans {
 		candidateSet[o.Unit] = true
 	}
+	persistedPrepSet := make(map[string]bool, len(persistedPreps))
 	for _, p := range persistedPreps {
 		candidateSet[p.Unit] = true
+		persistedPrepSet[p.Unit] = true
+		if chargedSlices[p.Unit] {
+			res.resolvedPrepUnits = append(res.resolvedPrepUnits, p.Unit)
+		}
 	}
 	for _, l := range queuedLeases {
 		candidateSet[leaseSliceName(enum.Class(l.Class), l.ID)] = true
@@ -1291,8 +1305,12 @@ func (d *Daemon) runPhaseBOnce() bool {
 			if obs.pop != popAbsent {
 				res.slicesOrphaned++
 			}
+			if persistedPrepSet[name] {
+				res.resolvedPrepUnits = append(res.resolvedPrepUnits, name)
+			}
 		}
 	}
+	slices.Sort(res.resolvedPrepUnits)
 
 	// R6-7: Re-verify drain absences and empties right before sending to the writer
 	// so observations cannot go stale behind other leases' D-Bus inspections.
@@ -1915,6 +1933,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			sliceName:       task.sliceName,
 			startedBootMs:   task.startedBootMs,
 			sliceOK:         sliceOK,
+			sliceAbsent:     sliceAbsent,
 			needCleanupHold: needCleanupHold,
 			failOp:          failOp,
 			failErr:         failErr,
@@ -1975,7 +1994,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	case prepOutcomeFailed:
 		enqueueCleanup(reply.needCleanupHold)
 	case prepOutcomeAborted:
-		enqueueCleanup(false)
+		enqueueCleanup(reply.needCleanupHold)
 	case prepOutcomeGranted:
 	}
 	deliver(reply.resp)

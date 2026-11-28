@@ -495,10 +495,58 @@ func (d *Daemon) httpHeartbeat(w http.ResponseWriter, r *http.Request, sid strin
 	writeJSON(w, res.status, res.body)
 }
 
+// waitForPhaseB defers terminal-transition HTTP requests (release, session close, revoke)
+// outside the writer until cgroup phase B has committed, so every terminal transition acts on
+// reconciled slice identity, counter continuity, and throttle state (review 0014, ADR-0005).
+func (d *Daemon) waitForPhaseB(w http.ResponseWriter, ctx context.Context) *apiError {
+	if d.cfg.Mode != contractv1.ModeCgroup {
+		return nil
+	}
+	if snap := d.snap.Load(); snap != nil && !snap.recovering {
+		return nil
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	for {
+		ch := d.subscribe()
+		snap := d.snap.Load()
+		if snap != nil && !snap.recovering {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-d.stopCh:
+			return &apiError{
+				status:      http.StatusServiceUnavailable,
+				code:        contractv1.ErrorCodeDaemonRecovering,
+				message:     "daemon stopping",
+				retryAfterS: 1,
+			}
+		case <-ctx.Done():
+			if d.isStopping() {
+				return &apiError{
+					status:      http.StatusServiceUnavailable,
+					code:        contractv1.ErrorCodeDaemonRecovering,
+					message:     "daemon stopping",
+					retryAfterS: 1,
+				}
+			}
+			return &apiError{
+				status:  http.StatusInternalServerError,
+				code:    contractv1.ErrorCodeInternal,
+				message: "request canceled",
+			}
+		}
+	}
+}
+
 func (d *Daemon) httpCloseSession(w http.ResponseWriter, r *http.Request, sid string) {
 	val, err := contractv1.DecodeReader("session-close.schema.json", r.Body)
 	if err != nil {
 		writeAPIError(w, invalidRequestFromDecode(err))
+		return
+	}
+	if apiErr := d.waitForPhaseB(w, r.Context()); apiErr != nil {
+		writeAPIError(w, apiErr)
 		return
 	}
 	mem, apiErr := d.readMemForCmd()
@@ -784,6 +832,10 @@ func (d *Daemon) httpReleaseLease(w http.ResponseWriter, r *http.Request, id str
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
+	if apiErr := d.waitForPhaseB(w, r.Context()); apiErr != nil {
+		writeAPIError(w, apiErr)
+		return
+	}
 	mem, apiErr := d.readMemForCmd()
 	if apiErr != nil {
 		writeAPIError(w, apiErr)
@@ -865,6 +917,10 @@ func (d *Daemon) httpRevokeLease(w http.ResponseWriter, r *http.Request, id stri
 	val, err := contractv1.DecodeReader("revoke-request.schema.json", r.Body)
 	if err != nil {
 		writeAPIError(w, invalidRequestFromDecode(err))
+		return
+	}
+	if apiErr := d.waitForPhaseB(w, r.Context()); apiErr != nil {
+		writeAPIError(w, apiErr)
 		return
 	}
 	mem, apiErr := d.readMemForCmd()

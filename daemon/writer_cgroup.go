@@ -109,13 +109,14 @@ func (ws *writerState) cgroupInputWithFailed(prepFailedLeaseID string) policyCgr
 		cleanup = &cp
 	}
 	return policyCgroupInput{
-		recovering:        ws.recovering,
-		enforcementDown:   !ws.modePrereqsOK,
-		preparing:         prep,
-		prepCleanup:       cleanup,
-		orphanCharges:     ws.orphanCharges,
-		retryAt:           ws.leaseRetryAt,
-		prepFailedLeaseID: prepFailedLeaseID,
+		recovering:           ws.recovering,
+		enforcementDown:      !ws.modePrereqsOK,
+		preparing:            prep,
+		prepCleanup:          cleanup,
+		recoveredPrepCharges: ws.recoveredPrepCharges,
+		orphanCharges:        ws.orphanCharges,
+		retryAt:              ws.leaseRetryAt,
+		prepFailedLeaseID:    prepFailedLeaseID,
 	}
 }
 
@@ -190,6 +191,10 @@ func (d *Daemon) publishSnapshotNoTx() {
 		cp.prepCleanup = &pc
 	} else {
 		cp.prepCleanup = nil
+	}
+	cp.recoveredPrepCharges = make(map[string]orphanCharge, len(d.ws.recoveredPrepCharges))
+	for k, v := range d.ws.recoveredPrepCharges {
+		cp.recoveredPrepCharges[k] = v
 	}
 	cp.orphanCharges = make(map[string]orphanCharge, len(d.ws.orphanCharges))
 	for k, v := range d.ws.orphanCharges {
@@ -535,18 +540,38 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 				return err
 			}
 			verifiedCommitted = append(verifiedCommitted, verifiedEntry{id: lid, slice: sn})
-			if cgID, ok := res.verifiedCgroup[lid]; ok && cgID.valid {
-				if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
-					next.leaseCountersLost[lid] = true
-					if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
-						return err
-					}
+		}
+		cgIDs := make([]string, 0, len(res.verifiedCgroup))
+		for lid := range res.verifiedCgroup {
+			cgIDs = append(cgIDs, lid)
+		}
+		slices.Sort(cgIDs)
+		for _, lid := range cgIDs {
+			cgID := res.verifiedCgroup[lid]
+			if !cgID.valid {
+				continue
+			}
+			l, lerr := q.GetLeaseByID(req.ctx, lid)
+			if lerr != nil {
+				if errors.Is(lerr, sql.ErrNoRows) {
+					continue
 				}
-				next.leaseCgroupID[lid] = cgID
-				if cgroupIDDiffersFromLease(l, cgID) {
-					if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
-						return err
-					}
+				return lerr
+			}
+			st := contractv1.LeaseState(l.State)
+			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+				continue
+			}
+			if prevID, had := next.leaseCgroupID[lid]; had && prevID.replacedBy(cgID) {
+				next.leaseCountersLost[lid] = true
+				if err := persistLeaseCountersLostTx(req.ctx, tx, lid); err != nil {
+					return err
+				}
+			}
+			next.leaseCgroupID[lid] = cgID
+			if cgroupIDDiffersFromLease(l, cgID) {
+				if err := persistLeaseCgroupIDTx(req.ctx, tx, lid, cgID); err != nil {
+					return err
 				}
 			}
 		}
@@ -618,9 +643,13 @@ func (d *Daemon) handleFinishPhaseB(req writerReq) writerResp {
 		if err := recordOrphansTx(req.ctx, tx, idSrc, &next, res.orphans, nowWallMs); err != nil {
 			return err
 		}
-		// All preparations from prior starts have been inspected by phase B; clear them before runPassTx.
-		if err := q.ClearSlicePreparations(req.ctx); err != nil {
-			return err
+		// Delete only persisted preparation rows that phase B resolved in this same transaction
+		// (confirmed absent/stopped, owned by a charged lease, or atomically converted to orphan_slices).
+		for _, unit := range res.resolvedPrepUnits {
+			if err := q.DeleteSlicePreparation(req.ctx, unit); err != nil {
+				return err
+			}
+			delete(next.recoveredPrepCharges, unit)
 		}
 
 		next.recovering = false
@@ -826,7 +855,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 					       mode = 'cgroup', cpu_weight = ?, mem_high_mib = ?, mem_max_mib = ?,
 					       verified_epoch = ?, cgroup_dev = ?, cgroup_ino = ?,
 					       mem_high_baseline = ?, mem_max_baseline = ?,
-					       wait_mark_boot_ms = NULL, published_reasons_json = NULL,
+					       wait_mark_boot_ms = NULL, published_reasons_json = NULL, retry_at_boot_ms = NULL,
 					       rev = rev + 1
 					WHERE id = ? AND state = 'queued'`,
 					nowWallMs, nowBootMs, int64(pf.wantProps.cpuWeight), memHighNull, memMaxNull,
@@ -872,24 +901,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				}
 				outcome = prepOutcomeGranted
 			} else {
-				if err := q.DeleteSlicePreparation(req.ctx, pf.sliceName); err != nil {
-					return err
-				}
-				outcome = prepOutcomeAborted
-			}
-		} else {
-			// Slice could not be made: emit one enforcement_error (ADR-0001 §7.1 step 4, pinned rule 5).
-			// R6-13: If this is a try-once request (wait_timeout_s == 0), end it in this pass via
-			// one-shot prepFailedLeaseID without ever inserting a retry timer into next.leaseRetryAt.
-			if l.WaitTimeoutS.Valid && l.WaitTimeoutS.Int64 == 0 {
-				delete(next.leaseRetryAt, l.ID)
-				prepFailedLeaseID = l.ID
-			} else {
-				next.leaseRetryAt[l.ID] = nowBootMs + prepRetryDelayMs
-			}
-			// Pinned rules 9 & 18: when inspection could not verify or prove absence (and slice is not
-			// an orphan), keep capacity charged and block any other preparation until cleanup confirms.
-			if needCleanupHold {
+				// Ownership is durable until proven gone (review 0014): keep slice_preparations
+				// through detached cleanup so a populated stray atomically becomes a charged orphan
+				// and a restart before cleanup completes cannot grant a conflicting lease.
 				next.prepCleanup = &prepCleanupHold{
 					leaseID:       l.ID,
 					sliceName:     pf.sliceName,
@@ -898,9 +912,41 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 					gen:           pf.verifiedGen,
 					startedBootMs: pf.startedBootMs,
 				}
+				outcome = prepOutcomeAborted
+			}
+		} else {
+			// Slice could not be made: emit one enforcement_error (ADR-0001 §7.1 step 4, pinned rule 5).
+			// R6-13: If this is a try-once request (wait_timeout_s == 0), end it in this pass via
+			// one-shot prepFailedLeaseID without ever inserting a retry timer into next.leaseRetryAt.
+			if contractv1.LeaseState(l.State) != contractv1.LeaseStateQueued {
+				delete(next.leaseRetryAt, l.ID)
+			} else if l.WaitTimeoutS.Valid && l.WaitTimeoutS.Int64 == 0 {
+				delete(next.leaseRetryAt, l.ID)
+				prepFailedLeaseID = l.ID
 			} else {
+				retryAt := nowBootMs + prepRetryDelayMs
+				next.leaseRetryAt[l.ID] = retryAt
+				if _, err := tx.ExecContext(req.ctx, `
+					UPDATE leases SET retry_at_boot_ms = ?
+					WHERE id = ? AND state = 'queued'`, retryAt, l.ID); err != nil {
+					return err
+				}
+			}
+			// Pinned rules 9 & 18 (review 0014): delete slice_preparations only when the slice is
+			// verified absent or atomically converted to a durable orphan in this transaction.
+			// Otherwise keep slice_preparations and hold capacity until detached cleanup completes.
+			if !needCleanupHold && (pf.sliceAbsent || pf.orphanPopulated != "") {
 				if err := q.DeleteSlicePreparation(req.ctx, pf.sliceName); err != nil {
 					return err
+				}
+			} else {
+				next.prepCleanup = &prepCleanupHold{
+					leaseID:       l.ID,
+					sliceName:     pf.sliceName,
+					need:          needFromLease(l),
+					seq:           l.Seq,
+					gen:           pf.verifiedGen,
+					startedBootMs: pf.startedBootMs,
 				}
 			}
 			op := pf.failOp
@@ -2006,6 +2052,10 @@ func (d *Daemon) handleWatcherRescanCmd(req writerReq) writerResp {
 }
 
 func (d *Daemon) handleCgroupEventsCmd(req writerReq) writerResp {
+	// Recovery gate (review 0014): no terminal transition may commit before phase B finishes.
+	if d.cfg.Mode == contractv1.ModeCgroup && d.ws.recovering {
+		return writerResp{status: http.StatusOK}
+	}
 	ev := req.cgroupEventsEv
 	// R6-1: Fail closed on populated or unknown cgroup.events; on popAbsent trigger reconcile to confirm with systemd (R6-7).
 	// Review 0013 principle 3: ignore stale empty observations taken before the last confirm on this slice.

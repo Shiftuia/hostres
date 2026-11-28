@@ -73,6 +73,7 @@ type Lease struct {
 	CgroupIno              sql.NullInt64
 	MemHighBaseline        sql.NullInt64
 	MemMaxBaseline         sql.NullInt64
+	RetryAtBootMs          sql.NullInt64
 	ZombieAlertedAtMs      sql.NullInt64
 	HoldOverdueAlertedAtMs sql.NullInt64
 	WaitLongAlertedAtMs    sql.NullInt64

@@ -104,6 +104,7 @@ CREATE TABLE leases (
     cgroup_ino          INTEGER CHECK (cgroup_ino IS NULL OR cgroup_ino >= 0),
     mem_high_baseline   INTEGER CHECK (mem_high_baseline IS NULL OR mem_high_baseline >= 0),
     mem_max_baseline    INTEGER CHECK (mem_max_baseline IS NULL OR mem_max_baseline >= 0),
+    retry_at_boot_ms    INTEGER CHECK (retry_at_boot_ms IS NULL OR retry_at_boot_ms >= 0),
     -- "exactly once" alert markers (only their nullness is checked)
     zombie_alerted_at_ms        INTEGER,
     hold_overdue_alerted_at_ms  INTEGER,
@@ -116,6 +117,7 @@ CREATE TABLE leases (
     CHECK ((state IN ('queued', 'granted')) = (end_reason IS NULL)),
     CHECK ((state IN ('queued', 'granted', 'draining')) = (ended_at_ms IS NULL)),
     CHECK ((state = 'queued') = (wait_mark_boot_ms IS NOT NULL)),
+    CHECK (retry_at_boot_ms IS NULL OR state = 'queued'),
     CHECK (verified_epoch IS NULL OR mode = 'cgroup'),
     CHECK (counters_lost = 0 OR mode = 'cgroup'),
     CHECK (cgroup_dev IS NULL OR mode = 'cgroup'),
