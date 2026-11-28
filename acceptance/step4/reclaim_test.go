@@ -56,10 +56,6 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	wantState(t, h.getLease(f, M), "queued", "")
 
 	ok2xx(t, h.heartbeat(f), "heartbeat") // step 3
-	if r := h.release(f, M, "abandoned"); r.status != http.StatusOK || r.obj["state"] != "cancelled" {
-		t.Fatalf("release of M: %v, want 200 cancelled", r)
-	}
-	wantState(t, h.getLease(f, M), "cancelled", "client_cancel")
 	h.placeIn(l, "faro-L2.service")
 	before := h.maxEventSeq()
 	r := h.confirm(L)
@@ -81,31 +77,37 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	wantReason(t, primary(t, n), "daemon_recovering", "", 0)
 
 	mark := h.host.mark() // step 4
-	rel := h.release(f, L, "success")
-	if rel.status != http.StatusOK || rel.obj["state"] != "draining" {
-		t.Fatalf("release of L with a populated slice: %v, want draining(client_release)", rel)
-	}
-	if cs := h.host.callsSince(mark, "", slice); len(cs) != 0 {
-		t.Fatalf("the release made D-Bus calls on L's slice: %v", opsOn(cs))
-	}
-	if len(h.host.cgReadsSince(mark, slicePath(slice)+"/cgroup.events")) == 0 {
-		t.Fatal("the release did not read the slice's emptiness from cgroupfs")
-	}
+	cancelQueued := beginRecoveryOperation(t, "cancel queued M", func() reply { return h.release(f, M, "abandoned") })
+	releaseRunning := beginRecoveryOperation(t, "release populated L", func() reply { return h.release(f, L, "success") })
+	h.wantLeaseDuringRecovery(M, "queued")
+	h.wantLeaseDuringRecovery(L, "granted")
 
 	h.host.setDown(false) // step 5
 	h.clk.Advance(5 * time.Second)
-	h.awaitPhaseB()
+	reclaimed := h.awaitPhaseB()
+	cancelled := cancelQueued()
+	ok2xx(t, cancelled, "cancel M after recovery")
+	wantState(t, h.getLease(f, M), "cancelled", "client_cancel")
+	rel := releaseRunning()
+	ok2xx(t, rel, "release L after recovery")
+	wantState(t, rel.obj, "draining", "client_release")
 	wantState(t, h.getLease(f, L), "draining", "client_release")
 	if !h.verifiedInThisStart(L) {
 		t.Fatal("phase B did not record L's slice verified")
 	}
+	if cs := h.host.callsSince(mark, "StopUnit", slice); len(cs) != 0 {
+		t.Fatalf("the populated slice was sent to StopUnit during recovery: %v", cs)
+	}
+	events := h.eventsSince(before)
+	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(events, "lease_cancelled", M), "M cancellation"))
+	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(events, "lease_draining", L), "L entering drain"))
 	h.awaitState(f, N, "granted")
 	h.repMu.Lock()
 	h.replies = h.replies[n0:]
 	h.repMu.Unlock()
 	for _, x := range h.replies503(p) {
-		if !strings.HasSuffix(x, "/confirm") {
-			t.Fatalf("503 on %s after phase A: only confirms of unverified slices may answer 503", x)
+		if !strings.HasSuffix(x, "/confirm") && x != "/v1/leases/"+L+"/release" && x != "/v1/leases/"+M+"/release" {
+			t.Fatalf("503 on %s after phase A: want the unverified confirm or a gated release", x)
 		}
 	}
 }

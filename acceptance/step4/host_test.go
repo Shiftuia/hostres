@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -127,6 +128,8 @@ type fakeHost struct {
 	// CgroupFS (paths relative to the user manager's cgroup directory)
 	cg         map[string][]byte
 	dirs       map[string]bool
+	dirInodes  map[string]uint64
+	nextInode  uint64
 	unreadable map[string]bool
 	cgReads    []cgRead
 	watcher    *fakeWatcher // the running daemon's
@@ -169,6 +172,7 @@ func (f *fakeHost) bootLocked(bootID string) {
 	f.units = map[string]*fakeUnit{}
 	f.omitFromList = map[string]bool{}
 	f.cg, f.dirs = map[string][]byte{}, map[string]bool{}
+	f.dirInodes = map[string]uint64{}
 	f.dirs["init.scope"], f.dirs["app.slice"] = true, true
 	f.cg["init.scope/cgroup.procs"] = []byte(strconv.Itoa(mgrPID) + "\n")
 	f.cg["cgroup.controllers"] = []byte("cpu memory pids\n") // delegated to the user manager (ADR-0001 Context)
@@ -374,6 +378,8 @@ func (f *fakeHost) mkSliceLocked(name string) string {
 			continue
 		}
 		f.dirs[dir] = true
+		f.nextInode++
+		f.dirInodes[dir] = f.nextInode
 		f.writeUsageLocked(dir, usage{})
 		f.cg[dir+"/cgroup.events"] = []byte("populated 0\nfrozen 0\n")
 		f.cg[dir+"/cgroup.controllers"] = []byte("cpu memory pids\n")
@@ -400,6 +406,7 @@ func (f *fakeHost) removeDirLocked(dir string) {
 	for p := range f.dirs {
 		if p == dir || strings.HasPrefix(p, dir+"/") {
 			delete(f.dirs, p)
+			delete(f.dirInodes, p)
 		}
 	}
 	if w := f.watcher; w != nil {
@@ -422,13 +429,13 @@ func (f *fakeHost) populatedLocked(dir string) bool {
 	return false
 }
 
-func (f *fakeHost) setPopulatedLocked(dir string) {
+func (f *fakeHost) setPopulatedLocked(dir string, notify bool) {
 	v := "0"
 	if f.populatedLocked(dir) {
 		v = "1"
 	}
 	f.cg[dir+"/cgroup.events"] = []byte("populated " + v + "\nfrozen 0\n")
-	if w := f.watcher; w != nil && w.paths[dir+"/cgroup.events"] {
+	if w := f.watcher; notify && w != nil && w.paths[dir+"/cgroup.events"] {
 		w.sendLocked(daemon.CgroupEvent{Path: dir + "/cgroup.events"})
 	}
 }
@@ -439,6 +446,15 @@ func (f *fakeHost) setPopulatedLocked(dir string) {
 // systemd-run --slice): a missing slice is created implicitly with default properties, the unit's cgroup holds
 // the payload, and the slice becomes populated (ADR-0001 §7.2, §15 "implicit slice creation").
 func (f *fakeHost) placeUnit(slice, unit string) {
+	f.placeUnitWithNotification(slice, unit, true)
+}
+
+// placeUnitUnseen also models a placement whose cgroup.events notification was lost.
+func (f *fakeHost) placeUnitUnseen(slice, unit string) {
+	f.placeUnitWithNotification(slice, unit, false)
+}
+
+func (f *fakeHost) placeUnitWithNotification(slice, unit string, notify bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.units[slice]; !ok {
@@ -447,7 +463,7 @@ func (f *fakeHost) placeUnit(slice, unit string) {
 	dir := f.mkSliceLocked(slice)
 	f.dirs[dir+"/"+unit] = true
 	f.cg[dir+"/"+unit+"/cgroup.events"] = []byte("populated 1\nfrozen 0\n")
-	f.setPopulatedLocked(dir)
+	f.setPopulatedLocked(dir, notify)
 	f.notifyLocked()
 }
 
@@ -458,7 +474,7 @@ func (f *fakeHost) unitExits(slice, unit string) {
 	dir := slicePath(slice)
 	f.removeDirLocked(dir + "/" + unit)
 	if f.dirs[dir] {
-		f.setPopulatedLocked(dir)
+		f.setPopulatedLocked(dir, true)
 	}
 	f.notifyLocked()
 }
@@ -471,11 +487,7 @@ func (f *fakeHost) unitExitsUnseen(slice, unit string) {
 	dir := slicePath(slice)
 	f.removeDirLocked(dir + "/" + unit)
 	if f.dirs[dir] {
-		v := "0"
-		if f.populatedLocked(dir) {
-			v = "1"
-		}
-		f.cg[dir+"/cgroup.events"] = []byte("populated " + v + "\nfrozen 0\n")
+		f.setPopulatedLocked(dir, false)
 	}
 	f.notifyLocked()
 }
@@ -1031,7 +1043,7 @@ func (c cgroupFS) Open(name string) (fs.File, error) {
 	}
 	m := fstest.MapFS{}
 	for p := range f.dirs {
-		m[p] = &fstest.MapFile{Mode: fs.ModeDir | 0o755}
+		m[p] = &fstest.MapFile{Mode: fs.ModeDir | 0o755, Sys: &syscall.Stat_t{Dev: 1, Ino: f.dirInodes[p]}}
 	}
 	for p, d := range f.cg {
 		m[p] = &fstest.MapFile{Data: bytes.Clone(d), Mode: 0o444}

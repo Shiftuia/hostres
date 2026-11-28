@@ -544,6 +544,9 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 		if c := h.chargedTokens(); c != 4 {
 			t.Fatalf("charged tokens %d after failed orphan StopUnit, want 4 (blocker 1)", c)
 		}
+		if n := h.dbInt("SELECT count(*) FROM orphan_slices WHERE unit = ? AND charged = 1", slice); n != 1 {
+			t.Fatal("the failed StopUnit lost the durable orphan charge")
+		}
 		wantState(t, h.getLease(g, G2), "queued", "")
 
 		// Once StopUnit succeeds on the next live reconcile, the charge releases and G2 is granted.
@@ -556,6 +559,9 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 		}
 		h.host.awaitStopped(t, mark2, slice)
 		h.awaitState(g, G2, "granted")
+		if n := h.dbInt("SELECT count(*) FROM orphan_slices WHERE unit = ?", slice); n != 0 {
+			t.Fatal("the durable orphan row survived successful cleanup")
+		}
 	})
 }
 

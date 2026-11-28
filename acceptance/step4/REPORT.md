@@ -210,3 +210,25 @@ The following tests fail with the acceptance amendments applied to `185d836`.
 | `TestConfirmInvalidatesStaleTerminalObservation` | Release and session close both end the original lease while its payload is live. Each fails with a first confirm and with a replay. |
 
 `TestS4FailedGrantCommit` compares the fake's successful `StopUnit` completion with the next `StartTransientUnit` entry. `TestCrashResponseRejectsTruncatedSuccess` verifies that the release and revoke helper rejects HTTP 200 even when reading the body would fail. Both checks pass with the amendments applied to `185d836`.
+
+## Amendment 4h, review 0014
+
+Part 1 of `plan/f2-04h-fix.md` updates the acceptance suite only. The recovery tests accept a deferred request or `503 daemon_recovering` with `retry_after_s`, then check the persisted state and event order. The cgroup fake supplies stable inodes that change when a slice is recreated. Major 3 is resolved by the brief's pre-deploy migration decision, so it has no regression scenario.
+
+The following tests fail when applied to HEAD `7fb9497`.
+
+| Test | Failure observed |
+| --- | --- |
+| `TestRecoveryReleasePreservesThrottleWarning` | Release commits before phase B and measures `high=1`. The throttle warning and its alert metric are absent. |
+| `TestRecoveryRevokeDiscardsReplacementCounters` | Revoke commits before phase B and returns `measured=true` with the replacement slice's CPU usage. |
+| `TestPhaseADeadPeerReceiptHonorsCountersLost` | Phase A expires the dead peer's lease with a measured receipt despite persisted `counters_lost`. |
+| `TestRecoveryGatesSessionCloseAndTTL/session_close` | Session close and its lease receipt commit before phase B. |
+| `TestRecoveryGatesSessionCloseAndTTL/TTL_expiry` | TTL expiry ends the session and its lease before phase B. |
+| `TestAbortedPreparationKeepsDurableOwnership/populated_cleanup_blocks_slots_restart` | The preparation row disappears before detached cleanup samples population. Slots startup succeeds and grants a second exclusive GPU lease. |
+| `TestAbortedPreparationKeepsDurableOwnership/empty_cleanup_retains_ownership_through_stop` | The preparation row is already gone while `StopUnit` is held. |
+| `TestChargeViewsIncludePersistedPreparationDuringRecovery` | Both endpoints omit the restored preparation's 4 CPU tokens, 1024 MiB and GPU charge while D-Bus is down. |
+| `TestChargeViewsIncludeRecoveredGPUOrphan` | The scheduler blocks another exclusive grant and status shows the orphan charge. Metrics reports zero charged CPU and `gpu_held=false`. |
+| `TestPreparationRetryDeadlineSurvivesRestart` | The retry starts 2 s after failure, when phase B commits, with 3 s still due. |
+| `TestS9RestartWhileDBusIsDown` | Queued cancellation and release into draining commit before phase B. |
+
+`make check` reported 0 lint issues and failed at `go test -race ./...` with the Step 4 failures above. All other packages passed. The existing failed-orphan-stop scenario also passed with the added assertions that SQLite retains the orphan row until cleanup succeeds. The separate `python3 -I scripts/check-contracts.py .` run passed with 21 schemas and 108 examples.
