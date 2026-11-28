@@ -18,3 +18,8 @@ Inputs:
 - Delete the cgroupfs observation payloads, read rounds and generation maps that the change makes dead. Expect a net deletion.
 - Update ADR-0005, and add fix-log rows for 0016.
 - Run `go clean -testcache`, then `make check` three times. Commit and push `f2-step4`.
+
+## Additions from the trap hunt (hazard 5, `~/agent-workspace/plans/shuffler-reset/trap-hunt.md`). They are in scope for 4j and fall in both parts.
+- `/proc/meminfo` (D-076) and confirm's pinned `peerPin.readCgroup` become writer-owned cheap reads under D-097, like cgroupfs.
+- Pending session end is durable: `sessions.pending_end_reason` in `0001_init.sql`. An elapsed-deadline `410` survives a second restart. Phase A dead-peer expiry defers cgroup lease termination until phase B commits (D-095).
+- Only if it is cheap now; otherwise list it for step 5: `writer_stall` (FR-8) is defined strictly as active writer-turn or write-lock time, and it is applied before elapsed session deadlines are evaluated.
