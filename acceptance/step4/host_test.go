@@ -398,6 +398,10 @@ func (f *fakeHost) writeUsageLocked(dir string, u usage) {
 
 // removeDirLocked removes dir and everything under it, and tells the watchers of paths under it.
 func (f *fakeHost) removeDirLocked(dir string) {
+	f.removeDirWithNotificationLocked(dir, true)
+}
+
+func (f *fakeHost) removeDirWithNotificationLocked(dir string, notify bool) {
 	for p := range f.cg {
 		if p == dir || strings.HasPrefix(p, dir+"/") {
 			delete(f.cg, p)
@@ -412,7 +416,9 @@ func (f *fakeHost) removeDirLocked(dir string) {
 	if w := f.watcher; w != nil {
 		for p := range w.paths {
 			if p == dir || strings.HasPrefix(p, dir+"/") {
-				w.sendLocked(daemon.CgroupEvent{Path: p, Removed: true})
+				if notify {
+					w.sendLocked(daemon.CgroupEvent{Path: p, Removed: true})
+				}
 				delete(w.paths, p)
 			}
 		}
@@ -495,10 +501,19 @@ func (f *fakeHost) unitExitsUnseen(slice, unit string) {
 // removeSlice is a slice that disappears behind the daemon's back (an operator, a manager hiccup): the unit and
 // its directory go, and its watchers see the removal.
 func (f *fakeHost) removeSlice(slice string) {
+	f.removeSliceWithNotification(slice, true)
+}
+
+// removeSliceUnseen drops the removal notification so the reader must check identity itself.
+func (f *fakeHost) removeSliceUnseen(slice string) {
+	f.removeSliceWithNotification(slice, false)
+}
+
+func (f *fakeHost) removeSliceWithNotification(slice string, notify bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.units, slice)
-	f.removeDirLocked(slicePath(slice))
+	f.removeDirWithNotificationLocked(slicePath(slice), notify)
 	f.notifyLocked()
 }
 

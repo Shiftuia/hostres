@@ -43,7 +43,8 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 		t.Fatalf("confirm of L: exit %d", code)
 	}
-	M := str(t, h.submitOK(f, leaseReq("M", "work", 11, 0, "none")), "lease_id")
+	m := h.submitOK(f, leaseReq("M", "work", 11, 0, "none"))
+	M := str(t, m, "lease_id")
 	h.restartDown(time.Second)
 	n0 := h.repliesSoFar()
 
@@ -76,39 +77,51 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	N := str(t, n, "lease_id")
 	wantReason(t, primary(t, n), "daemon_recovering", "", 0)
 
-	mark := h.host.mark() // step 4
 	cancelQueued := beginRecoveryOperation(t, "cancel queued M", func() reply { return h.release(f, M, "abandoned") })
-	releaseRunning := beginRecoveryOperation(t, "release populated L", func() reply { return h.release(f, L, "success") })
 	h.wantLeaseDuringRecovery(M, "queued")
 	h.wantLeaseDuringRecovery(L, "granted")
 
-	h.host.setDown(false) // step 5
-	h.clk.Advance(5 * time.Second)
-	reclaimed := h.awaitPhaseB()
+	// D-095 puts the releases after recovery. Wait for N's preparation too, so the
+	// ledger around L's release contains only reads and calls made by the release.
+	reclaimed := h.restoreDBus()
 	cancelled := cancelQueued()
-	ok2xx(t, cancelled, "cancel M after recovery")
-	wantState(t, h.getLease(f, M), "cancelled", "client_cancel")
-	rel := releaseRunning()
-	ok2xx(t, rel, "release L after recovery")
-	wantState(t, rel.obj, "draining", "client_release")
+	wantS9ReleaseReceipt(t, cancelled, m, "cancelled", "client_cancel", "abandoned")
+	h.awaitState(f, N, "granted")
+	mark := h.host.mark()
+	rel := h.release(f, L, "success")
+	wantS9ReleaseReceipt(t, rel, l, "draining", "client_release", "success")
 	wantState(t, h.getLease(f, L), "draining", "client_release")
 	if !h.verifiedInThisStart(L) {
 		t.Fatal("phase B did not record L's slice verified")
 	}
-	if cs := h.host.callsSince(mark, "StopUnit", slice); len(cs) != 0 {
-		t.Fatalf("the populated slice was sent to StopUnit during recovery: %v", cs)
+	if cs := h.host.callsSince(mark, "", ""); len(cs) != 0 {
+		t.Fatalf("release made D-Bus calls: %v", opsOn(cs))
+	}
+	if len(h.host.cgReadsSince(mark, slicePath(slice)+"/cgroup.events")) == 0 {
+		t.Fatal("release did not read L's population from cgroupfs")
 	}
 	events := h.eventsSince(before)
 	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(events, "lease_cancelled", M), "M cancellation"))
 	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(events, "lease_draining", L), "L entering drain"))
-	h.awaitState(f, N, "granted")
 	h.repMu.Lock()
 	h.replies = h.replies[n0:]
 	h.repMu.Unlock()
 	for _, x := range h.replies503(p) {
-		if !strings.HasSuffix(x, "/confirm") && x != "POST /v1/leases/"+L+"/release" && x != "POST /v1/leases/"+M+"/release" {
-			t.Fatalf("503 on %s after phase A: want the unverified confirm or a gated release", x)
+		if !strings.HasSuffix(x, "/confirm") {
+			t.Fatalf("503 on %s after phase A: only unverified confirms may answer 503", x)
 		}
+	}
+}
+
+func wantS9ReleaseReceipt(t *testing.T, r reply, lease map[string]any, state, reason, outcome string) {
+	t.Helper()
+	if r.status != http.StatusOK {
+		t.Fatalf("release of %v: %v, want HTTP 200", lease["lease_id"], r)
+	}
+	wantState(t, r.obj, state, reason)
+	if r.obj["lease_id"] != lease["lease_id"] || num(t, r.obj, "seq") != num(t, lease, "seq") ||
+		r.obj["outcome"] != outcome || r.obj["replay"] != false || r.obj["usage"] != nil {
+		t.Fatalf("release of %v: want a first %s receipt with outcome %s and null usage, got %v", lease["lease_id"], state, outcome, r)
 	}
 }
 

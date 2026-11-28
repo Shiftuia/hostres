@@ -124,9 +124,11 @@ Every fake port method fails the test when it runs **inside a store write transa
     - (a) Whenever a writer commit to SQLite fails, the writer does not roll back in-memory state. The daemon stops serving, issues no grant, preparation, or `StopUnit` after the failure, and `Daemon.Run` returns a non-nil fatal error within the existing liveness deadline.
     - (b) A fresh daemon started on the same database and host state reconstructs the correct state via startup reconcile (phase A and phase B) — covering preparation in flight, cleanup in flight, a populated or unreadable orphan, repeated `StopUnit` failures with an alert pending, try-once with a hold, S-4 (failed grant commit), and S-11 (failed terminal commits).
 21. **memory.events baseline and drain-pass growth** (R7-3, review 0012 finding 6). Reconcile, phase B and the rescan after a notifier overflow set a lease's baseline only when it has none. Otherwise their sample goes through the growth check, so growth that lost events hid raises the one `lease_mem_throttled`. When the 10 s periodic reinspection sees `high`/`max` growth and an empty draining slice in the same pass, it keeps the growth (emits `lease_mem_throttled` and increments the metric counter before ending the drain).
-22. **Recovery gate** (4h, review 0014 majors 1–2). During cgroup recovery, release, revoke, session close and TTL expiry wait for phase B's commit. Explicit requests may remain pending or return `503 daemon_recovering` with `retry_after_s`. S-9 uses this rule for release of both the queued and the populated lease. After phase B, the operation uses the reconciled slice identity, counter continuity and throttle state. A dead peer's lease expired by phase A also honors persisted `counters_lost`.
+22. **Recovery gate** (D-095). During cgroup recovery, release, revoke and session close HTTP requests remain pending until phase B commits. Session TTL expiry also commits after phase B. After phase B, the operation uses the reconciled slice identity, counter continuity and throttle state. A dead peer's lease expired by phase A also honors persisted `counters_lost`.
 23. **Durable ownership** (4h, review 0014 exotic blocker). A cancelled preparation keeps its ownership row through detached cleanup. A populated result atomically replaces it with a charged orphan. Verified cleanup clears ownership. An unsuccessful orphan stop retains its durable charge, and a surviving row blocks a same-boot switch to slots.
 24. **Charges and retry deadlines** (4h, review 0014 smaller gaps). Both capacity views count the scheduler's lease, orphan and preparation charges, including GPU holds, while phase B is waiting and after it commits. An ordinary failed preparation retains its original 5 s boot-clock retry deadline across a same-boot restart.
+25. **Fenced observations** (4i, review 0015). A stale absence observation cannot erase a newer charged orphan. A revoke that reads across a cgroup identity change returns a reset receipt. The terminal release records and alerts on throttle growth after phase B's sample.
+26. **Elapsed deadlines and in-flight charges** (4i, review 0015). A heartbeat cannot renew an elapsed TTL during recovery. Both capacity views charge a running preparation through cancellation and its cleanup until the durable record releases the charge.
 
 ## Deterministic time
 The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go` is carried over unchanged).
@@ -164,6 +166,11 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | amend4a5_test.go | review 0012 finding 6; §8; FR-89; pinned rules 14, 21 |
 | `TestTryOnceUnderCleanupHold` (try-once fails closed under a hold; a preparation waits for its slice's stop) | amend4a5_test.go | review 0011 T-4; §5.4, §7.1; R6-5; pinned rules 9, 17, 18 |
 | `TestMemEventsBaselineSurvivesRescan` | amend4a5_test.go | review 0011 R7-3 (R6-17); §8; FR-89; pinned rules 14, 21 |
+| `TestLateHeartbeatCannotRenewTTLUnderRecovery` | amend4i_test.go | review 0015 finding 1; pinned rules 22, 26 |
+| `TestTerminalReleaseRecordsThrottleAfterPhaseBSample` | amend4i_test.go | review 0015 finding 2; pinned rule 25 |
+| `TestCancelledPreparationRetainsChargeUntilCleanup` | amend4i_test.go | review 0015 finding 3; pinned rule 26 |
+| `TestStaleReconcileKeepsNewGPUOrphanCharge` | amend4i_test.go | review 0015 exotic blocker; pinned rule 25 |
+| `TestRevokeDuringSliceReplacementReturnsResetReceipt` | amend4i_test.go | review 0015 exotic major; pinned rule 25 |
 
 ### Tests that fail until the 4f implementation follows (amendment 4a7)
 | test | fails because |

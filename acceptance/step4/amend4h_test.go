@@ -21,35 +21,20 @@ func beginRecoveryOperation(t *testing.T, what string, operation func() reply) f
 		done <- operation()
 	}()
 
-	var early *reply
 	select {
-	case r, ok := <-done:
-		if !ok {
-			t.Fatalf("%s failed before returning an HTTP reply", what)
-		}
-		early = &r
+	case r := <-done:
+		t.Fatalf("%s answered before phase B committed: %v", what, r)
 	case <-time.After(100 * time.Millisecond):
-		// A deferred request is still outstanding. Its reply may also race with recovery.
+		// Give an immediate reply a chance to arrive while the recovery gate is held.
 	}
 
 	return func() reply {
 		t.Helper()
-		r := early
-		if r == nil {
-			received := recv(t, done, what)
-			r = &received
+		r := recv(t, done, what)
+		if r.status != http.StatusOK {
+			t.Fatalf("%s: original request returned %v, want 200 after phase B", what, r)
 		}
-		if r.status == http.StatusServiceUnavailable {
-			wantErr(t, *r, "daemon_recovering")
-			if !has(r.obj, "retry_after_s") {
-				t.Fatalf("%s: missing retry_after_s in %v", what, *r)
-			}
-			return operation()
-		}
-		if early != nil {
-			t.Errorf("%s answered before phase B committed: %v, want deferral or 503 daemon_recovering", what, *r)
-		}
-		return *r
+		return r
 	}
 }
 
@@ -224,20 +209,21 @@ func waitCgroupRead(t *testing.T, gate *cgroupReadGate) {
 
 // cancelVerifiedPreparation aborts the writer's final grant recheck. The worker has
 // already sampled an empty slice and cannot finish until the returned function runs.
-func cancelVerifiedPreparation(t *testing.T, h *harness, v sess) (id, slice string, submitted <-chan reply, resume func()) {
+func cancelVerifiedPreparation(t *testing.T, h *harness, v sess, memMiB int) (id, slice string, submitted <-chan reply, resume func()) {
 	t.Helper()
 	startGate := make(chan struct{})
 	resumeStart := sync.OnceFunc(func() { close(startGate) })
 	t.Cleanup(resumeStart)
 	h.host.queuePlan(jobPlan{gate: startGate})
 	mark := h.host.mark()
-	sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "exclusive"))
+	sub := h.submitAsync(v, leaseReq("L", "work", 4, memMiB, "exclusive"))
 	id, call := h.startedPrep(mark, v, "L", "work")
 	sample := h.host.gateCgroupRead(slicePath(call.unit) + "/cgroup.events")
 	resumeSample := sync.OnceFunc(func() { close(sample.resume) })
 	t.Cleanup(resumeSample)
 	resumeStart()
 	waitCgroupRead(t, sample)
+	h.wantCapacityCharge(4, int64(memMiB), id)
 	r := h.release(v, id, "abandoned")
 	ok2xx(t, r, "cancel preparing lease")
 	wantState(t, h.getLease(v, id), "cancelled", "client_cancel")
@@ -250,7 +236,7 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 	t.Run("populated cleanup blocks slots restart", func(t *testing.T) {
 		h := newHarness(t)
 		v, g := h.open("variants", 600), h.open("video-studio", 600)
-		id, slice, sub, resumePrep := cancelVerifiedPreparation(t, h, v)
+		id, slice, sub, resumePrep := cancelVerifiedPreparation(t, h, v, 0)
 		h.host.placeUnitUnseen(slice, "stray.scope")
 		cleanup := h.host.gateCgroupRead(slicePath(slice) + "/cgroup.events")
 		resumeCleanup := sync.OnceFunc(func() { close(cleanup.resume) })
@@ -294,7 +280,7 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 	t.Run("empty cleanup retains ownership through stop", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("variants", 600)
-		id, slice, sub, resumePrep := cancelVerifiedPreparation(t, h, v)
+		id, slice, sub, resumePrep := cancelVerifiedPreparation(t, h, v, 0)
 		stopGate := make(chan struct{})
 		resumeStop := sync.OnceFunc(func() { close(stopGate) })
 		defer resumeStop()

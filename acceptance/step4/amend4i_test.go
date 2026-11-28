@@ -1,0 +1,226 @@
+package acceptance_test
+
+// Regression scenarios for review 0015 and plan/f2-04i-fix.md, Part 1.
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Shiftuia/hostres/store"
+)
+
+func TestLateHeartbeatCannotRenewTTLUnderRecovery(t *testing.T) {
+	h := newHarness(t)
+	f := h.open("faro", 10)
+	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
+	id := str(t, l, "lease_id")
+	h.restartDown(time.Second)
+	deadline := h.dbInt("SELECT expires_at_ms FROM sessions WHERE id = ?", f.id)
+	if want := h.clk.Wall().Add(10 * time.Second).UnixMilli(); deadline != want {
+		t.Fatalf("deadline after phase A = %d, want a fresh TTL ending at %d", deadline, want)
+	}
+	before := h.maxEventSeq()
+	h.clk.awaitTimer(t, 0, "", h.clk.Boot()+5*time.Second, "initial D-Bus retry")
+	h.clk.Advance(11 * time.Second)
+	r := h.heartbeat(f)
+	if got := h.dbInt("SELECT expires_at_ms FROM sessions WHERE id = ?", f.id); got != deadline {
+		t.Fatalf("late heartbeat %v changed elapsed deadline from %d to %d during recovery", r, deadline, got)
+	}
+	h.wantLeaseDuringRecovery(id, "granted")
+
+	reclaimed := h.restoreDBus()
+	wantState(t, h.awaitState(f, id, "expired"), "expired", "session_expired")
+	r = h.heartbeat(f)
+	wantErr(t, r, "session_ended")
+	if r.obj["session_end_reason"] != "ttl_elapsed" {
+		t.Fatalf("heartbeat after recovery: %v, want session_ended with ttl_elapsed", r)
+	}
+	events := h.eventsSince(before)
+	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(events, "session_expired", ""), "session expiry"))
+	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(events, "lease_expired", id), "lease expiry"))
+}
+
+func TestTerminalReleaseRecordsThrottleAfterPhaseBSample(t *testing.T) {
+	h := newHarness(t)
+	f := h.open("faro", 600)
+	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
+	id := str(t, l, "lease_id")
+	slice := h.placeIn(l, "payload.scope")
+	const other = "res-work-L0193a5c0000070008000000000003301.slice"
+	h.host.placeUnit(other, "other.scope")
+	requireThrottleReceiptInSameCommit(t, h)
+	h.restartDown(time.Second)
+	finish := beginRecoveryOperation(t, "release", func() reply { return h.release(f, id, "success") })
+	h.wantLeaseDuringRecovery(id, "granted")
+	before, mark := h.maxEventSeq(), h.host.mark()
+	gate := h.host.gateCgroupRead(slicePath(other) + "/cgroup.events")
+	resume := sync.OnceFunc(func() { close(gate.resume) })
+	defer resume()
+	h.clk.awaitTimer(t, 0, "", h.clk.Boot()+5*time.Second, "phase B retry")
+	h.host.setDown(false)
+	h.clk.Advance(5 * time.Second)
+	waitCgroupRead(t, gate)
+	if len(h.host.cgReadsSince(mark, slicePath(slice)+"/memory.events")) == 0 {
+		t.Fatal("phase B did not sample L's memory.events before inspecting the other slice")
+	}
+	// L's payload crosses memory.high and exits after phase B sampled high=0.
+	// Lose both notifications so the terminal observation is the first to see the growth.
+	h.host.growMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
+	h.host.unitExitsUnseen(slice, "payload.scope")
+	resume()
+
+	reclaimed := h.awaitPhaseB()
+	r := finish()
+	wantState(t, r.obj, "released", "client_release")
+	measuredUsage(t, r.obj["usage"], usage{high: 1})
+	v := checkTerminalEvent(t, h, f, id, "lease_released", "granted")
+	if !jsonEqual(r.obj["usage"], v["usage"]) {
+		t.Fatalf("release receipt usage %s differs from durable usage %s", dump(r.obj["usage"]), dump(v["usage"]))
+	}
+	events := h.eventsSince(before)
+	terminal := one(t, eventsOf(events, "lease_released", id), "release event")
+	wantEventAfterReclaim(t, reclaimed, terminal)
+	warning := one(t, eventsOf(events, "lease_mem_throttled", id), "throttle warning for terminal high=1")
+	if warning["severity"] != "warning" || num(t, warning, "payload", "mem_high_events") != 1 ||
+		num(t, warning, "seq") >= num(t, terminal, "seq") {
+		t.Errorf("want warning with high=1 before release, got %s", dump(warning))
+	}
+	metrics := h.metrics()
+	if !has(metrics, "alerts", "lease_mem_throttled") || num(t, metrics, "alerts", "lease_mem_throttled") != 1 {
+		t.Errorf("metrics throttle warning count = %v, want 1", get(metrics, "alerts", "lease_mem_throttled"))
+	}
+}
+
+func requireThrottleReceiptInSameCommit(t *testing.T, h *harness) {
+	t.Helper()
+	// After recovery, an alert from the terminal sample must have a receipt by
+	// commit time. The deferred constraint permits either row to be inserted first.
+	ctx := ctxT(t)
+	if err := h.st.Write(ctx, func(tx store.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			CREATE TABLE step4_throttle_receipt (
+				lease_id TEXT REFERENCES usage_receipts(lease_id) DEFERRABLE INITIALLY DEFERRED
+			);
+			CREATE TRIGGER step4_throttle_receipt_check AFTER INSERT ON events
+			WHEN NEW.kind = 'lease_mem_throttled' AND EXISTS (
+				SELECT 1 FROM daemon_starts WHERE epoch = NEW.epoch AND reclaim_done_at_ms IS NOT NULL
+			)
+			BEGIN
+				INSERT INTO step4_throttle_receipt (lease_id) VALUES (NEW.lease_id);
+			END;`)
+		return err
+	}); err != nil {
+		t.Fatalf("install terminal throttle receipt check: %v", err)
+	}
+}
+
+func TestCancelledPreparationRetainsChargeUntilCleanup(t *testing.T) {
+	h := newHarness(t)
+	v := h.open("variants", 600)
+	id, slice, submitted, resumePrep := cancelVerifiedPreparation(t, h, v, 1024)
+	h.wantCapacityCharge(4, 1024, id)
+
+	stopGate := make(chan struct{})
+	resumeStop := sync.OnceFunc(func() { close(stopGate) })
+	defer resumeStop()
+	h.host.setPlan(slice, jobPlan{stopGate: stopGate})
+	mark := h.host.mark()
+	resumePrep()
+	h.host.awaitCall(t, mark, "StopUnit", slice, false)
+	h.wantCapacityCharge(4, 1024, id)
+	resumeStop()
+	h.host.awaitStopped(t, mark, slice)
+	wantState(t, recv(t, submitted, "cancelled preparation submit").obj, "cancelled", "client_cancel")
+	eventually(t, livenessLimit, "durable preparation cleared after cleanup", func() bool {
+		return h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ?", slice) == 0
+	})
+	h.wantCapacityCharge(0, 0, nil)
+}
+
+func TestStaleReconcileKeepsNewGPUOrphanCharge(t *testing.T) {
+	h := newHarness(t)
+	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	holder := h.acquire(v, leaseReq("holder", "work", 1, 0, "exclusive"))
+	queued := h.submitOK(g, leaseReq("L", "prod", 4, 0, "exclusive"))
+	wantState(t, queued, "queued", "")
+	id := str(t, queued, "lease_id")
+	slice := leaseSlice("prod", id)
+	h.host.createSlice(slice, 400, unset, unset)
+	// Live reconcile visits the prod leftover before this work slice. Hold the
+	// second observation after the prod StopUnit and before the batch can commit.
+	const other = "res-work-L0193a5c0000070008000000000003301.slice"
+	h.host.placeUnit(other, "other.scope")
+	gate := h.host.gateCgroupRead(slicePath(other) + "/cgroup.events")
+	resume := sync.OnceFunc(func() { close(gate.resume) })
+	defer resume()
+	mark, before := h.host.mark(), h.maxEventSeq()
+	h.clk.Advance(5 * time.Minute)
+	ok2xx(t, h.heartbeat(v), "heartbeat holder")
+	ok2xx(t, h.heartbeat(g), "heartbeat request owner")
+	h.clk.Advance(5 * time.Minute)
+	waitCgroupRead(t, gate)
+	h.host.awaitStopped(t, mark, slice)
+
+	// Before the old absence reaches the writer, the queued request's new
+	// preparation discovers an already populated replacement at the same name.
+	h.host.placeUnitUnseen(slice, "stray.scope")
+	r := h.release(v, str(t, holder, "lease_id"), "success")
+	wantState(t, r.obj, "released", "client_release")
+	waitOrphan := func(unit string) {
+		h.waitEvent(before, "orphan_slice for "+unit, func(e map[string]any) bool {
+			return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == unit
+		})
+	}
+	waitOrphan(slice)
+	h.wantCapacityCharge(4, 0, id)
+	competitor := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
+	competitorID := str(t, competitor, "lease_id")
+	wantState(t, competitor, "queued", "")
+	wantReason(t, primary(t, competitor), "gpu_held", "gpu", 1, id)
+
+	resume()
+	waitOrphan(other) // The reconciliation reached the writer.
+	if n := h.dbInt(`SELECT count(*) FROM orphan_slices
+		WHERE unit = ? AND lease_id = ? AND populated = 1 AND charged = 1`, slice, id); n != 1 {
+		t.Errorf("stale absence deleted the newer durable GPU orphan %s", slice)
+	}
+	h.wantCapacityCharge(4, 0, id)
+	view := h.getLease(v, competitorID)
+	wantState(t, view, "queued", "")
+	wantReason(t, primary(t, view), "gpu_held", "gpu", 1, id)
+}
+
+func TestRevokeDuringSliceReplacementReturnsResetReceipt(t *testing.T) {
+	h := newHarness(t)
+	f := h.open("faro", 600)
+	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
+	id := str(t, l, "lease_id")
+	slice := h.placeIn(l, "original.scope")
+	h.host.setUsage(slice, usage{cpuUsec: 900, peak: 8192})
+	wantState(t, h.release(f, id, "success").obj, "draining", "client_release")
+	gate := h.host.gateCgroupRead(slicePath(slice) + "/cpu.stat")
+	resume := sync.OnceFunc(func() { close(gate.resume) })
+	defer resume()
+	done := make(chan reply, 1)
+	go func() {
+		defer close(done)
+		done <- h.revoke(id)
+	}()
+	waitCgroupRead(t, gate)
+	// The read of cpu.stat has opened against the old inode. Subsequent path
+	// reads can see the replacement, with no inotify notification to help.
+	h.host.removeSliceUnseen(slice)
+	h.host.placeUnitUnseen(slice, "replacement.scope")
+	h.host.setUsage(slice, usage{cpuUsec: 51, peak: 1024})
+	resume()
+
+	r := recv(t, done, "revoke after slice replacement")
+	ok2xx(t, r, "revoke")
+	wantState(t, r.obj, "revoked", "operator_revoke")
+	resetUsage(t, r.obj["usage"])
+	v := checkTerminalEvent(t, h, f, id, "lease_revoked", "draining")
+	if !jsonEqual(r.obj["usage"], v["usage"]) {
+		t.Fatalf("revoke receipt usage %s differs from durable usage %s", dump(r.obj["usage"]), dump(v["usage"]))
+	}
+}

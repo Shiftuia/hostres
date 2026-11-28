@@ -232,3 +232,23 @@ The following tests fail when applied to HEAD `7fb9497`.
 | `TestS9RestartWhileDBusIsDown` | Queued cancellation and release into draining commit before phase B. |
 
 `make check` reported 0 lint issues and failed at `go test -race ./...` with the Step 4 failures above. All other packages passed. The existing failed-orphan-stop scenario also passed with the added assertions that SQLite retains the orphan row until cleanup succeeds. The separate `python3 -I scripts/check-contracts.py .` run passed with 21 schemas and 108 examples.
+
+## Amendment 4i, review 0015
+
+Part 1 adds one gated interleaving for each finding. These five tests fail on `6168d64` with the acceptance changes applied.
+
+| Test | Failure observed |
+| --- | --- |
+| `TestLateHeartbeatCannotRenewTTLUnderRecovery` | A heartbeat returns HTTP 200 and renews a deadline that elapsed while D-Bus was down. |
+| `TestTerminalReleaseRecordsThrottleAfterPhaseBSample` | Release measures `high=1` after phase B sampled zero, and no throttle warning is recorded. |
+| `TestCancelledPreparationRetainsChargeUntilCleanup` | Both capacity views omit 4 CPU tokens, 1024 MiB and the exclusive GPU while the cancelled preparation worker is still running. |
+| `TestStaleReconcileKeepsNewGPUOrphanCharge` | Old reconciliation deletes the newer durable GPU orphan. The competing request is picked for preparation and can obtain an exclusive grant. |
+| `TestRevokeDuringSliceReplacementReturnsResetReceipt` | Revoke returns `measured=true` with CPU usage from the original slice and memory peak from the replacement. |
+
+S-9 checks HTTP 200 and both release receipts. It isolates L's release after phase B and verifies the cgroupfs population read and zero D-Bus calls. S-15b and the shared recovery helper require the original deferred request to return HTTP 200 after recovery without a retry. These checks pass on `6168d64`.
+
+`make check` reported 0 lint issues and failed at `go test -race ./...` on exactly the five regressions above. The separate `python3 -I scripts/check-contracts.py .` check passed with 21 schemas and 108 examples.
+
+### Questions
+
+- Does D-095 also gate queue wait timeouts? Its wording covers all terminal transitions, and [FR-14](../../docs/PROJECT_SPEC.md) calls for a try-once request to end in the first qualifying scheduler pass. The [scheduler](../../policy/pass.go) treats recovery as a blocker and can time out the request in that pass. One option is to clarify that queue wait timeouts follow FR-14 during recovery and scope D-095 to terminal operations that use reconciled lease or session state. These tests leave that policy choice open.
