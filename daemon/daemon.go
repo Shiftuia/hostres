@@ -123,11 +123,9 @@ type Daemon struct {
 	// ws is owned exclusively by the writer goroutine (and Phase A before it starts).
 	ws writerState
 
-	// Paged cgroupfs directory discovery cursors owned exclusively by the writer goroutine (0018 #4).
-	phaseBDirCursor      cgroupDirCursor
-	phaseBDiscoveredDirs map[string]bool
-	liveDirCursor        cgroupDirCursor
-	liveDiscoveredDirs   map[string]bool
+	// Paged cgroupfs directory discovery cursor owned exclusively by the writer goroutine.
+	orphanDirCursor      cgroupDirCursor
+	orphanDiscoveredDirs map[string]bool
 
 	// Optional test hooks (zero values use production defaults).
 	randRead              func([]byte) (int, error)

@@ -56,10 +56,8 @@ func TestIsCallerInSliceS2dCases(t *testing.T) {
 	if !isCallerInSlice(root, slice, sliceCG+"/faro-run.service") {
 		t.Fatal("unit inside lease slice should be accepted")
 	}
-	if !isCallerInSlice(root, slice, sliceCG) {
-		t.Fatal("exact lease slice path should be accepted")
-	}
 	rejected := []string{
+		sliceCG,
 		root + "/app.slice/acceptance-test.service",
 		root + "/" + sliceRelPath(otherSlice) + "/hs-render-1.scope",
 		root + "/res.slice/res-work.slice/x.service",

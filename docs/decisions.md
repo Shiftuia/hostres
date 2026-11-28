@@ -8,6 +8,16 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-101 Recovery is one pass without drain batching; per-turn work bound applies to steady state only
+- Date: 2026-11-28 · Decided by: Dima (`plan/f2-04l-part2.md`, review 0019)
+- Decision:
+  - Phase B final recovery is one writer pass with no `readyDrains` batch and no `moreDrains` cap: after committing `reclaim_done`, each deferred drain is read, decided, and committed before reading the next slice.
+  - Drops the requirement for paged directory reads and bounded final scans in recovery; recovery is unbounded per turn and O(leases), while steady-state turns (periodic reinspection and live reconciliation) remain bounded.
+- Why: review 0019 ranks 1–3 all lived at recovery batch boundaries; at hostres scale (≤ 50 leases, ~6 ms p99 per read), full recovery finishes under 0.5 s and deleting batching closes ranks 2–3 by construction with less code.
+- Amends: D-097 (work-per-turn bound scoped to steady-state turns).
+- Source: `plan/f2-04l-part2.md`, `docs/reviews/0019-f2-step4k-verify.md`
+- Status: active
+
 ### D-097 Writer reads cgroupfs itself; D-Bus results are hints
 - Date: 2026-11-28 · Decided by: Dima (option B of `docs/reviews/0017-f2-step4-design-options.md`)
 - Decision:

@@ -929,15 +929,14 @@ func parseCgroupV2Path(raw string) (string, error) {
 	return "", errors.New("no unified cgroup v2 entry")
 }
 
-// isCallerInSlice checks that callerCgroup is the lease slice itself or a descendant cgroup under it.
+// isCallerInSlice checks that callerCgroup is a descendant cgroup under the lease slice (ADR-0001 §7.2, rule 7).
 func isCallerInSlice(cgroupRoot, sliceName, callerCgroup string) bool {
 	rel := sliceRelPath(sliceName)
 	if cgroupRoot == "" || rel == "" || callerCgroup == "" {
 		return false
 	}
 	root := strings.TrimRight(cgroupRoot, "/")
-	base := root + "/" + rel
-	return callerCgroup == base || strings.HasPrefix(callerCgroup, base+"/")
+	return strings.HasPrefix(callerCgroup, root+"/"+rel+"/")
 }
 
 type drmFDInfo struct {

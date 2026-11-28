@@ -710,267 +710,293 @@ func (d *Daemon) applyOrphanHintsTx(
 	return stoppedUnits, orphanedUnits, resolvedUnits, chargeChanged, nil
 }
 
-// handleApplyPhaseBBatch verifies a bounded batch of charged leases synchronously against cgroupfs
-// while keeping the recovery gate closed (recovering=true, D-097).
+// handleApplyPhaseBLease verifies one charged lease synchronously against cgroupfs
+// while keeping the recovery gate closed (recovering=true, D-097, D-101).
 // Terminal drain completions are deferred until handleCommitPhaseB (0018 #2).
-func (d *Daemon) handleApplyPhaseBBatch(req writerReq) writerResp {
+func (d *Daemon) handleApplyPhaseBLease(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
 	}
-	idSrc, err := d.newEventIDSource()
-	if err != nil {
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
+	hint := req.phaseBLease
+	var l store.Lease
+	found := false
+	if snap := d.snap.Load(); snap != nil {
+		for _, cur := range snap.activeLeases {
+			if cur.ID == hint.leaseID {
+				l = cur
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return writerResp{status: http.StatusOK, body: phaseBLeaseReply{}}
+	}
+	st := contractv1.LeaseState(l.State)
+	if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+		return writerResp{status: http.StatusOK, body: phaseBLeaseReply{}}
 	}
 
-	nowWall := d.opts.Clock.Wall()
-	nowWallMs := nowWall.UnixMilli()
-	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-
-	next := d.ws.clone()
-	type verifiedEntry struct {
-		id        string
-		slice     string
-		trackGen  uint64
-		rescanGen uint64
+	// If a removal/rescan arrived while D-Bus inspection was in flight, leave unverified
+	// so handleCommitPhaseB refuses reclaim_done and re-inspects the dirty slice.
+	if !d.canVerifySliceInMem(hint.sliceName, hint.trackGen, hint.rescanGen, true) {
+		return writerResp{status: http.StatusOK, body: phaseBLeaseReply{}}
 	}
-	var verifiedCommitted []verifiedEntry
-	var reply phaseBBatchReply
-	var committedSnap *readSnapshot
-	var mutated bool
-	var deferredChanged bool
 
-	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
-		q := store.NewQueries(tx)
-		for _, hint := range req.phaseBBatch.hints {
-			l, lerr := q.GetLeaseByID(req.ctx, hint.leaseID)
-			if lerr != nil {
-				if errors.Is(lerr, sql.ErrNoRows) {
-					continue
-				}
-				return lerr
-			}
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
+	pc := checkSlicePopulationInWriter(d.opts.CgroupFS, hint.sliceName)
 
-			// If a removal/rescan arrived while D-Bus inspection was in flight, leave unverified
-			// so handleCommitPhaseB refuses reclaim_done and re-inspects the dirty slice.
-			if !d.canVerifySliceInMem(hint.sliceName, hint.trackGen, hint.rescanGen, true) {
-				continue
-			}
-
-			pc := checkSlicePopulationInWriter(d.opts.CgroupFS, hint.sliceName)
-
-			if st == contractv1.LeaseStateDraining && !hint.dbusActive {
-				if pc.popErr == nil && pc.pop == popAbsent {
-					// 0018 #2: keep the lease charged and defer terminal publication until reclaim_done.
-					next.phaseBDeferredDrains[l.ID] = phaseBDeferredDrain{
-						leaseID:   l.ID,
-						sliceName: hint.sliceName,
-						missing:   true,
-						rescanGen: hint.rescanGen,
-					}
-					deferredChanged = true
-				} else {
-					delete(next.phaseBDeferredDrains, l.ID)
-					deferredChanged = true
-					reply.needRetry = true
-				}
-				continue
-			}
-
-			if !hint.dbusActive || !hint.dbusPropsOK || pc.popErr != nil || pc.pop == popUnknown || pc.pop == popAbsent ||
-				pc.beforeErr != nil || pc.afterErr != nil || !pc.cgBefore.valid || !pc.cgAfter.valid || pc.identityReplaced {
-				reply.needRetry = true
-				continue
-			}
-
-			// 0018 #5: verify effective cgroup limits directly on the directory being accepted,
-			// bracketed by directory identity stats so a replaced slice cannot inherit stale D-Bus props.
-			want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
-			limitsOK := sliceCgroupLimitsMatch(d.opts.CgroupFS, hint.sliceName, want)
-			cgCheck, checkErr := statCgroupIdentity(d.opts.CgroupFS, hint.sliceName)
-			if !limitsOK || checkErr != nil || !cgCheck.valid || pc.cgBefore.replacedBy(cgCheck) {
-				reply.needRetry = true
-				continue
-			}
-
-			if hint.recreated || (next.leaseCgroupID[l.ID].valid && next.leaseCgroupID[l.ID].replacedBy(cgCheck)) {
-				next.leaseCountersLost[l.ID] = true
-				if err := persistLeaseCountersLostTx(req.ctx, tx, l.ID); err != nil {
-					return err
+	if st == contractv1.LeaseStateDraining && !hint.dbusActive {
+		if pc.popErr == nil && pc.pop == popAbsent {
+			// 0018 #2 + 0019 rank 1: stage missing drain while keeping its charge, and clear
+			// the overflow/removal dirty mark for this lease against the verified generations.
+			if d.markSliceVerifiedInMem(l.ID, hint.sliceName, hint.trackGen, hint.rescanGen, true) {
+				d.ws.phaseBDeferredDrains[l.ID] = phaseBDeferredDrain{
+					leaseID:   l.ID,
+					sliceName: hint.sliceName,
+					missing:   true,
+					rescanGen: hint.rescanGen,
 				}
 			}
-			next.leaseCgroupID[l.ID] = cgCheck
-			if cgroupIDDiffersFromLease(l, cgCheck) {
-				if err := persistLeaseCgroupIDTx(req.ctx, tx, l.ID, cgCheck); err != nil {
-					return err
-				}
-			}
-			if _, err := tx.ExecContext(req.ctx, `
-				UPDATE leases SET verified_epoch = ?
-				WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, l.ID); err != nil {
+			return writerResp{status: http.StatusOK, body: phaseBLeaseReply{}}
+		}
+		delete(d.ws.phaseBDeferredDrains, l.ID)
+		return writerResp{status: http.StatusOK, body: phaseBLeaseReply{needRetry: true}}
+	}
+
+	if !hint.dbusActive || !hint.dbusPropsOK || pc.popErr != nil || pc.pop == popUnknown || pc.pop == popAbsent ||
+		pc.beforeErr != nil || pc.afterErr != nil || !pc.cgBefore.valid || !pc.cgAfter.valid || pc.identityReplaced {
+		return writerResp{status: http.StatusOK, body: phaseBLeaseReply{needRetry: true}}
+	}
+
+	// 0018 #5: verify effective cgroup limits directly on the directory being accepted,
+	// bracketed by directory identity stats so a replaced slice cannot inherit stale D-Bus props.
+	want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
+	limitsOK := sliceCgroupLimitsMatch(d.opts.CgroupFS, hint.sliceName, want)
+	cgCheck, checkErr := statCgroupIdentity(d.opts.CgroupFS, hint.sliceName)
+	if checkErr != nil || !cgCheck.valid || pc.cgBefore.replacedBy(cgCheck) {
+		return writerResp{status: http.StatusOK, body: phaseBLeaseReply{needRetry: true}}
+	}
+	if !limitsOK {
+		if d.ws.kernelMismatchAlerted[l.ID] {
+			return writerResp{status: http.StatusOK, body: phaseBLeaseReply{needRetry: true}}
+		}
+		if !hint.kernelCorrected {
+			return writerResp{status: http.StatusOK, body: phaseBLeaseReply{needKernelCorrect: true}}
+		}
+		idSrc, err := d.newEventIDSource()
+		if err != nil {
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
+		}
+		nowWallMs := d.opts.Clock.Wall().UnixMilli()
+		nowBootMs := d.opts.Clock.Boot().Milliseconds()
+		next := d.ws.clone()
+		next.kernelMismatchAlerted[l.ID] = true
+		var committedSnap *readSnapshot
+		err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+			if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, nil, nil, contractv1.EnforcementPayload{
+				Operation: contractv1.EnforcementPayloadOperationSetProperty,
+				Unit:      contractv1.UnitName(hint.sliceName),
+				DbusError: truncateDBusErr("kernel cgroup limits did not match after SetUnitProperties"),
+			}); err != nil {
 				return err
 			}
-			verifiedCommitted = append(verifiedCommitted, verifiedEntry{
-				id:        l.ID,
-				slice:     hint.sliceName,
-				trackGen:  hint.trackGen,
-				rescanGen: hint.rescanGen,
-			})
-			mutated = true
-
-			// Check memory.events synchronously in the writer against persisted baseline (R7-3, review 0013).
-			if mev, curBytes, merr := readSliceMemEvents(d.opts.CgroupFS, hint.sliceName); merr == nil {
-				prev, hasBase := next.leaseMemBaseline[l.ID]
-				if !hasBase {
-					next.leaseMemBaseline[l.ID] = mev
-					if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, l.ID, mev); err != nil {
-						return err
-					}
-				} else if !l.MemThrottleAlertedAtMs.Valid && (mev.high > prev.high || mev.max > prev.max) {
-					if err := d.applyThrottleAlertTx(req.ctx, tx, idSrc, &next, l.ID, mev, curBytes, nowWallMs); err != nil {
-						return err
-					}
-				}
-			}
-
-			if st == contractv1.LeaseStateDraining {
-				if pc.pop == popEmpty {
-					// 0018 #2: keep empty drain charged through verification; finalize with reclaim_done.
-					next.phaseBDeferredDrains[l.ID] = phaseBDeferredDrain{
-						leaseID:   l.ID,
-						sliceName: hint.sliceName,
-						missing:   false,
-						rescanGen: hint.rescanGen,
-					}
-					deferredChanged = true
-				} else {
-					if _, existed := next.phaseBDeferredDrains[l.ID]; existed {
-						delete(next.phaseBDeferredDrains, l.ID)
-						deferredChanged = true
-					}
-				}
-			}
-		}
-		if mutated {
 			committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 			return err
-		}
-		return nil
-	})
-	if err != nil {
-		d.recordWriteErr(req.ctx, err)
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply phase B batch"}}
-	}
-	if mutated {
-		for _, v := range verifiedCommitted {
-			_ = d.markSliceVerifiedInMem(v.id, v.slice, v.trackGen, v.rescanGen, true)
+		})
+		if err != nil {
+			d.recordWriteErr(req.ctx, err)
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to record enforcement error"}}
 		}
 		d.ws = next
 		d.snap.Store(committedSnap)
 		d.setDBWritable(true)
 		d.broadcast()
-	} else if deferredChanged {
-		d.ws.phaseBDeferredDrains = next.phaseBDeferredDrains
+		return writerResp{status: http.StatusOK, body: phaseBLeaseReply{needRetry: true}}
 	}
-	return writerResp{status: http.StatusOK, body: reply}
+
+	idSrc, err := d.newEventIDSource()
+	if err != nil {
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
+	}
+	nowWallMs := d.opts.Clock.Wall().UnixMilli()
+	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	next := d.ws.clone()
+	delete(next.kernelMismatchAlerted, l.ID)
+	var committedSnap *readSnapshot
+
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if hint.recreated || (next.leaseCgroupID[l.ID].valid && next.leaseCgroupID[l.ID].replacedBy(cgCheck)) {
+			next.leaseCountersLost[l.ID] = true
+			if err := persistLeaseCountersLostTx(req.ctx, tx, l.ID); err != nil {
+				return err
+			}
+		}
+		next.leaseCgroupID[l.ID] = cgCheck
+		if cgroupIDDiffersFromLease(l, cgCheck) {
+			if err := persistLeaseCgroupIDTx(req.ctx, tx, l.ID, cgCheck); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(req.ctx, `
+			UPDATE leases SET verified_epoch = ?
+			WHERE id = ? AND state IN ('granted', 'draining')`, next.epoch, l.ID); err != nil {
+			return err
+		}
+
+		// Check memory.events synchronously in the writer against persisted baseline (R7-3, review 0013).
+		if mev, curBytes, merr := readSliceMemEvents(d.opts.CgroupFS, hint.sliceName); merr == nil {
+			prev, hasBase := next.leaseMemBaseline[l.ID]
+			if !hasBase {
+				next.leaseMemBaseline[l.ID] = mev
+				if err := persistLeaseMemBaselineIfNullTx(req.ctx, tx, l.ID, mev); err != nil {
+					return err
+				}
+			} else if !l.MemThrottleAlertedAtMs.Valid && (mev.high > prev.high || mev.max > prev.max) {
+				if err := d.applyThrottleAlertTx(req.ctx, tx, idSrc, &next, l.ID, mev, curBytes, nowWallMs); err != nil {
+					return err
+				}
+			}
+		}
+
+		if st == contractv1.LeaseStateDraining {
+			if pc.pop == popEmpty {
+				next.phaseBDeferredDrains[l.ID] = phaseBDeferredDrain{
+					leaseID:   l.ID,
+					sliceName: hint.sliceName,
+					missing:   false,
+					rescanGen: hint.rescanGen,
+				}
+			} else {
+				delete(next.phaseBDeferredDrains, l.ID)
+			}
+		}
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
+		return err
+	})
+	if err != nil {
+		d.recordWriteErr(req.ctx, err)
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to apply phase B lease"}}
+	}
+	_ = d.markSliceVerifiedInMem(l.ID, hint.sliceName, hint.trackGen, hint.rescanGen, true)
+	d.ws = next
+	d.snap.Store(committedSnap)
+	d.setDBWritable(true)
+	d.broadcast()
+	return writerResp{status: http.StatusOK, body: phaseBLeaseReply{}}
 }
 
-// handlePlanPhaseBOrphans pages host cgroup directory discovery across bounded writer turns
-// (at most inspectionBatchSize entries per turn) and returns the merged orphan plan once complete (0018 #4).
-func (d *Daemon) handlePlanPhaseBOrphans(req writerReq) writerResp {
+// handleDiscoverOrphansStep pages host cgroup directory discovery across bounded writer turns
+// and returns the merged unleased slice list once complete (used by both Phase B and steady-state live reconcile).
+func (d *Daemon) handleDiscoverOrphansStep(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
 	}
-	if req.phaseBPlanOrphans.reset {
-		d.phaseBDirCursor.reset()
-		d.phaseBDiscoveredDirs = make(map[string]bool)
+	r := req.discoverOrphans
+	if r.reset {
+		d.orphanDirCursor.reset()
+		d.orphanDiscoveredDirs = make(map[string]bool)
 	}
-	if d.phaseBDiscoveredDirs == nil {
-		d.phaseBDiscoveredDirs = make(map[string]bool)
+	if d.orphanDiscoveredDirs == nil {
+		d.orphanDiscoveredDirs = make(map[string]bool)
 	}
 
-	page, done, err := d.phaseBDirCursor.step(d.opts.CgroupFS, inspectionBatchSize)
+	page, done, err := d.orphanDirCursor.step(d.opts.CgroupFS, inspectionBatchSize)
 	if err != nil {
-		d.phaseBDiscoveredDirs = nil
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to list lease slice dirs"}}
-	}
-	for _, name := range page {
-		d.phaseBDiscoveredDirs[name] = true
+		if r.phaseB {
+			d.orphanDiscoveredDirs = nil
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to list lease slice dirs"}}
+		}
+		done = true
+	} else {
+		for _, name := range page {
+			d.orphanDiscoveredDirs[name] = true
+		}
 	}
 	if !done {
-		return writerResp{status: http.StatusOK, body: phaseBPlanOrphansReply{done: false}}
+		return writerResp{status: http.StatusOK, body: discoverOrphansStepReply{done: false}}
 	}
 
-	hostDirs := d.phaseBDiscoveredDirs
-	d.phaseBDiscoveredDirs = nil
+	hostDirs := d.orphanDiscoveredDirs
+	d.orphanDiscoveredDirs = nil
 
-	var activeLeases []store.Lease
-	var persistedOrphans []store.OrphanSlice
-	var persistedPreps []store.SlicePreparation
-	if err := d.opts.Store.Read(req.ctx, func(tx store.Tx) error {
-		q := store.NewQueries(tx)
-		var rerr error
-		activeLeases, rerr = q.ListActiveLeases(req.ctx)
-		if rerr != nil {
-			return rerr
-		}
-		persistedOrphans, rerr = q.ListOrphanSlices(req.ctx)
-		if rerr != nil {
-			return rerr
-		}
-		persistedPreps, rerr = q.ListSlicePreparations(req.ctx)
-		return rerr
-	}); err != nil {
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to plan phase B orphans"}}
-	}
-
-	chargedSlices := make(map[string]bool)
-	candidateSet := make(map[string]bool)
-	for _, l := range activeLeases {
-		sn := leaseSliceName(enum.Class(l.Class), l.ID)
-		switch contractv1.LeaseState(l.State) {
-		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-			chargedSlices[sn] = true
-		case contractv1.LeaseStateQueued:
-			candidateSet[sn] = true
-		default:
-		}
-	}
-	for _, name := range req.phaseBPlanOrphans.listedLeaseSlices {
-		candidateSet[name] = true
+	owned := make(map[string]bool)
+	candidates := make(map[string]bool, len(r.listedLeaseSlices)+len(hostDirs))
+	for _, name := range r.listedLeaseSlices {
+		candidates[name] = true
 	}
 	for name := range hostDirs {
-		candidateSet[name] = true
+		candidates[name] = true
 	}
-	for _, o := range persistedOrphans {
-		candidateSet[o.Unit] = true
-	}
-	persistedPrepSet := make(map[string]bool, len(persistedPreps))
-	var chargedPrepUnits []string
-	for _, p := range persistedPreps {
-		candidateSet[p.Unit] = true
-		persistedPrepSet[p.Unit] = true
-		if chargedSlices[p.Unit] {
-			chargedPrepUnits = append(chargedPrepUnits, p.Unit)
+
+	var reply discoverOrphansStepReply
+	reply.done = true
+	if r.phaseB {
+		var activeLeases []store.Lease
+		var persistedOrphans []store.OrphanSlice
+		var persistedPreps []store.SlicePreparation
+		if err := d.opts.Store.Read(req.ctx, func(tx store.Tx) error {
+			q := store.NewQueries(tx)
+			var rerr error
+			if activeLeases, rerr = q.ListActiveLeases(req.ctx); rerr != nil {
+				return rerr
+			}
+			if persistedOrphans, rerr = q.ListOrphanSlices(req.ctx); rerr != nil {
+				return rerr
+			}
+			persistedPreps, rerr = q.ListSlicePreparations(req.ctx)
+			return rerr
+		}); err != nil {
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to plan phase B orphans"}}
+		}
+		for _, l := range activeLeases {
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			switch contractv1.LeaseState(l.State) {
+			case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
+				owned[sn] = true
+			case contractv1.LeaseStateQueued:
+				candidates[sn] = true
+			default:
+			}
+		}
+		for _, o := range persistedOrphans {
+			candidates[o.Unit] = true
+		}
+		reply.persistedPrepSet = make(map[string]bool, len(persistedPreps))
+		for _, p := range persistedPreps {
+			candidates[p.Unit] = true
+			reply.persistedPrepSet[p.Unit] = true
+			if owned[p.Unit] {
+				reply.chargedPrepUnits = append(reply.chargedPrepUnits, p.Unit)
+			}
+		}
+		slices.Sort(reply.chargedPrepUnits)
+	} else {
+		for name := range d.ws.unleasedSlices {
+			candidates[name] = true
+		}
+		if snap := d.snap.Load(); snap != nil {
+			for _, l := range snap.activeLeases {
+				st := contractv1.LeaseState(l.State)
+				if st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining {
+					owned[leaseSliceName(enum.Class(l.Class), l.ID)] = true
+				}
+			}
+		}
+		if d.ws.preparing != nil {
+			owned[d.ws.preparing.sliceName] = true
+		}
+		if d.ws.prepCleanup != nil {
+			owned[d.ws.prepCleanup.sliceName] = true
 		}
 	}
-	var unleasedNames []string
-	for name := range candidateSet {
-		if !chargedSlices[name] {
-			unleasedNames = append(unleasedNames, name)
+
+	for name := range candidates {
+		if !owned[name] {
+			reply.unleasedNames = append(reply.unleasedNames, name)
 		}
 	}
-	slices.Sort(unleasedNames)
-	slices.Sort(chargedPrepUnits)
-	return writerResp{status: http.StatusOK, body: phaseBPlanOrphansReply{
-		done:             true,
-		unleasedNames:    unleasedNames,
-		persistedPrepSet: persistedPrepSet,
-		chargedPrepUnits: chargedPrepUnits,
-	}}
+	slices.Sort(reply.unleasedNames)
+	return writerResp{status: http.StatusOK, body: reply}
 }
 
 func (d *Daemon) handleApplyPhaseBOrphans(req writerReq) writerResp {
@@ -984,7 +1010,7 @@ func (d *Daemon) handleApplyPhaseBOrphans(req writerReq) writerResp {
 	nowWallMs := d.opts.Clock.Wall().UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	next := d.ws.clone()
-	var reply phaseBOrphanBatchReply
+	var stoppedUnits []string
 	var committedSnap *readSnapshot
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
@@ -993,8 +1019,7 @@ func (d *Daemon) handleApplyPhaseBOrphans(req writerReq) writerResp {
 		if aerr != nil {
 			return aerr
 		}
-		reply.stoppedUnits = stopped
-		reply.orphanedUnits = orphaned
+		stoppedUnits = stopped
 		for _, u := range stopped {
 			next.phaseBStoppedUnits[u] = true
 			delete(next.phaseBOrphanedUnits, u)
@@ -1037,105 +1062,117 @@ func (d *Daemon) handleApplyPhaseBOrphans(req writerReq) writerResp {
 	d.ws = next
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
-	for _, u := range reply.stoppedUnits {
+	for _, u := range stoppedUnits {
 		d.disarmSliceWatches(u)
 	}
 	d.broadcast()
-	return writerResp{status: http.StatusOK, body: reply}
+	return writerResp{status: http.StatusOK}
 }
 
-// handleVerifyPhaseBIdentityBatch verifies live cgroupfs directory identity and effective limits
-// for a bounded batch of verified charged leases across writer turns (0018 #4, #5).
-func (d *Daemon) handleVerifyPhaseBIdentityBatch(req writerReq) writerResp {
-	if err := d.checkManagerIdentity(); err != nil {
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
-	}
-	snap := d.snap.Load()
-	if snap == nil {
-		return writerResp{status: http.StatusOK, body: phaseBVerifyBatchReply{}}
-	}
-	activeByID := make(map[string]store.Lease, len(snap.activeLeases))
-	for _, l := range snap.activeLeases {
-		activeByID[l.ID] = l
-	}
-
-	type dirtyLease struct {
-		id       string
-		replaced bool
-	}
-	var dirty []dirtyLease
-	for _, lid := range req.phaseBVerifyBatch.leaseIDs {
-		l, ok := activeByID[lid]
-		if !ok {
-			continue
-		}
-		st := contractv1.LeaseState(l.State)
-		if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-			continue
-		}
-		if dd, isDeferred := d.ws.phaseBDeferredDrains[lid]; isDeferred && dd.missing {
-			continue
-		}
-		if !l.VerifiedEpoch.Valid || l.VerifiedEpoch.Int64 != d.ws.epoch {
-			continue
-		}
-		sn := leaseSliceName(enum.Class(l.Class), l.ID)
-		cgNow, cgErr := statCgroupIdentity(d.opts.CgroupFS, sn)
-		prevID := d.ws.leaseCgroupID[l.ID]
-		want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
-		limitsOK := cgErr == nil && cgNow.valid && sliceCgroupLimitsMatch(d.opts.CgroupFS, sn, want)
-		replaced := prevID.valid && cgNow.valid && prevID.replacedBy(cgNow)
-		if cgErr != nil || !cgNow.valid || replaced || !limitsOK {
-			dirty = append(dirty, dirtyLease{id: l.ID, replaced: replaced})
-		}
-	}
-	if len(dirty) == 0 {
-		return writerResp{status: http.StatusOK, body: phaseBVerifyBatchReply{anyDirty: false}}
-	}
-
-	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	next := d.ws.clone()
-	var committedSnap *readSnapshot
-	err := d.storeWrite(req.ctx, func(tx store.Tx) error {
-		for _, dl := range dirty {
-			d.markLeaseUnverifiedInMem(dl.id)
-			delete(next.phaseBDeferredDrains, dl.id)
-			if _, uerr := tx.ExecContext(req.ctx, `
-				UPDATE leases SET verified_epoch = NULL
-				WHERE id = ? AND state IN ('granted', 'draining')`, dl.id); uerr != nil {
-				return uerr
-			}
-			if dl.replaced {
-				next.leaseCountersLost[dl.id] = true
-				if err := persistLeaseCountersLostTx(req.ctx, tx, dl.id); err != nil {
+// finalizeRecoveryDrain reads one deferred drain slice, decides its terminal disposition, and commits
+// it before the caller reads the next slice (D-101, review 0019 ranks 2-3).
+func (d *Daemon) finalizeRecoveryDrain(
+	ctx context.Context,
+	idSrc *uuidv7Source,
+	l store.Lease,
+	dd phaseBDeferredDrain,
+	nowBootMs int64,
+	nowWallMs int64,
+) (stopReq *cleanupReq, needReconcile bool, err error) {
+	toState, er := drainingFinalState(l.EndReason.String)
+	if dd.missing {
+		pc := checkSlicePopulationInWriter(d.opts.CgroupFS, dd.sliceName)
+		if pc.popErr == nil && pc.pop == popAbsent {
+			next := d.ws.clone()
+			var committedSnap *readSnapshot
+			err = d.storeWrite(ctx, func(tx store.Tx) error {
+				u := effectiveTerminalUsage(&next, l.ID, sliceUsage{measured: false})
+				if err := d.endGrantedLeaseWithUsageTx(ctx, tx, idSrc, &next, l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
 					return err
 				}
+				committedSnap, err = d.captureSnapshotTx(ctx, tx, &next, nowBootMs)
+				return err
+			})
+			if err != nil {
+				d.recordWriteErr(ctx, err)
+				return nil, false, err
 			}
+			d.ws = next
+			d.snap.Store(committedSnap)
+			d.pruneLeaseInMem(l.ID, dd.sliceName)
+			return nil, false, nil
 		}
-		var serr error
-		committedSnap, serr = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
-		return serr
-	})
-	if err != nil {
-		d.recordWriteErr(req.ctx, err)
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to invalidate replaced lease"}}
+		d.markLeaseUnverifiedInMem(l.ID)
+		if l.VerifiedEpoch.Valid {
+			next := d.ws.clone()
+			var committedSnap *readSnapshot
+			err = d.storeWrite(ctx, func(tx store.Tx) error {
+				if _, uerr := tx.ExecContext(ctx, `
+					UPDATE leases SET verified_epoch = NULL
+					WHERE id = ? AND state IN ('granted', 'draining')`, l.ID); uerr != nil {
+					return uerr
+				}
+				committedSnap, err = d.captureSnapshotTx(ctx, tx, &next, nowBootMs)
+				return err
+			})
+			if err != nil {
+				d.recordWriteErr(ctx, err)
+				return nil, false, err
+			}
+			d.clearInvalidationPending(l.ID)
+			d.ws = next
+			d.snap.Store(committedSnap)
+		}
+		return nil, true, nil
 	}
-	for _, dl := range dirty {
-		d.clearInvalidationPending(dl.id)
+
+	obs := d.observeSliceForReleaseInWriter(dd.sliceName)
+	if obs.pop == popEmpty {
+		next := d.ws.clone()
+		var committedSnap *readSnapshot
+		err = d.storeWrite(ctx, func(tx store.Tx) error {
+			if err := d.endGrantedLeaseWithObservationTx(ctx, tx, idSrc, &next, l, toState, er, nil, obs, true, nowBootMs, nowWallMs); err != nil {
+				return err
+			}
+			committedSnap, err = d.captureSnapshotTx(ctx, tx, &next, nowBootMs)
+			return err
+		})
+		if err != nil {
+			d.recordWriteErr(ctx, err)
+			return nil, false, err
+		}
+		d.ws = next
+		d.snap.Store(committedSnap)
+		d.pruneLeaseInMem(l.ID, dd.sliceName)
+		return &cleanupReq{sliceName: dd.sliceName}, false, nil
 	}
-	d.ws = next
-	d.snap.Store(committedSnap)
-	d.setDBWritable(true)
-	d.broadcast()
-	return writerResp{status: http.StatusOK, body: phaseBVerifyBatchReply{anyDirty: true}}
+
+	replaced := obs.identityReplaced || (obs.cgID.valid && d.ws.leaseCgroupID[l.ID].valid && d.ws.leaseCgroupID[l.ID].replacedBy(obs.cgID))
+	if replaced && l.CountersLost == 0 {
+		next := d.ws.clone()
+		next.leaseCountersLost[l.ID] = true
+		var committedSnap *readSnapshot
+		err = d.storeWrite(ctx, func(tx store.Tx) error {
+			if err := persistLeaseCountersLostTx(ctx, tx, l.ID); err != nil {
+				return err
+			}
+			committedSnap, err = d.captureSnapshotTx(ctx, tx, &next, nowBootMs)
+			return err
+		})
+		if err != nil {
+			d.recordWriteErr(ctx, err)
+			return nil, false, err
+		}
+		d.ws = next
+		d.snap.Store(committedSnap)
+		return nil, true, nil
+	}
+	return nil, false, nil
 }
 
-// handleCommitPhaseB enforces the complete phase-B verification invariant using epoch/rescanGen/dirty marks
-// without an unbounded stat sweep (0018 #1, #2, #4):
-// - acknowledges the completed rescan generation instead of rejecting an existing watcherRescanPending;
-// - finalizes up to inspectionBatchSize deferred drains right after inserting reclaim_done so every
-//   terminal event has seq > reclaim_done.seq and reclaim_done derives exact counts from committed state;
-// - keeps the recovery gate closed if a newer overflow, dirty slice, or remaining preparation exists.
+// handleCommitPhaseB enforces the complete phase-B verification invariant and finishes recovery
+// in one writer pass with no drain batch cap: reclaim_done commits first, then each staged drain
+// is read, decided, and committed before reading the next slice, followed by one scheduling pass (D-101).
 func (d *Daemon) handleCommitPhaseB(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -1148,190 +1185,106 @@ func (d *Daemon) handleCommitPhaseB(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	mem := d.readMemInWriter()
 	prereqsOK := readModePrerequisites(d.opts.CgroupFS)
-
-	next := d.ws.clone()
-	var committedSnap *readSnapshot
-	var incomplete bool
-	var mutatedIncomplete bool
-	var deferredUpdated bool
-	var moreDrains bool
-	var toStop []cleanupReq
-	type leaseSlicePair struct {
-		id    string
-		slice string
-	}
-	var endedLeases []leaseSlicePair
 	commitReq := req.phaseBCommit
 
-	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
-		q := store.NewQueries(tx)
-		_, curRGen := d.sliceGen("")
-		if curRGen != commitReq.rescanGen {
-			incomplete = true
-		}
-
-		activeLeases, err := q.ListActiveLeases(req.ctx)
-		if err != nil {
-			return err
-		}
-		var totalCharged int
-		var deferredCandidates []store.Lease
-		for _, l := range activeLeases {
-			st := contractv1.LeaseState(l.State)
-			if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
-				continue
-			}
-			totalCharged++
-			dd, isDeferred := next.phaseBDeferredDrains[l.ID]
-			if isDeferred && dd.missing {
-				if d.isLeaseUnverifiedInMem(l.ID) || dd.rescanGen != commitReq.rescanGen {
-					incomplete = true
-				} else {
-					deferredCandidates = append(deferredCandidates, l)
-				}
-				continue
-			}
-			if !l.VerifiedEpoch.Valid || l.VerifiedEpoch.Int64 != next.epoch ||
-				d.isLeaseUnverifiedInMem(l.ID) || !d.isLeaseVerifiedForRescan(l.ID, commitReq.rescanGen) {
-				incomplete = true
-				continue
-			}
-			if isDeferred && st == contractv1.LeaseStateDraining {
-				deferredCandidates = append(deferredCandidates, l)
-			}
-		}
-
-		remainingPreps, err := q.ListSlicePreparations(req.ctx)
-		if err != nil {
-			return err
-		}
-		if len(remainingPreps) > 0 {
-			incomplete = true
-		}
-
-		if incomplete {
-			return nil
-		}
-
-		// Re-check up to inspectionBatchSize deferred drains synchronously before inserting reclaim_done
-		// so reclaim_done reports exact committed counts and every terminal event lands after reclaim_done (0018 #2, #4).
-		slices.SortFunc(deferredCandidates, func(a, b store.Lease) int {
-			return cmp.Compare(a.ID, b.ID)
-		})
-		if len(deferredCandidates) > inspectionBatchSize {
-			moreDrains = true
-			deferredCandidates = deferredCandidates[:inspectionBatchSize]
-		}
-
-		type readyDrain struct {
-			l         store.Lease
-			sliceName string
-			missing   bool
-			obs       terminalObs
-		}
-		var readyDrains []readyDrain
-		for _, l := range deferredCandidates {
-			dd := next.phaseBDeferredDrains[l.ID]
-			if dd.missing {
-				pc := checkSlicePopulationInWriter(d.opts.CgroupFS, dd.sliceName)
-				if pc.popErr == nil && pc.pop == popAbsent {
-					readyDrains = append(readyDrains, readyDrain{
-						l:         l,
-						sliceName: dd.sliceName,
-						missing:   true,
-					})
-				} else {
-					// Missing slice reappeared before reclaim_done: invalidate and re-inspect in Phase B.
-					delete(next.phaseBDeferredDrains, l.ID)
-					deferredUpdated = true
-					d.markLeaseUnverifiedInMem(l.ID)
-					incomplete = true
-				}
-				continue
-			}
-			obs := d.observeSliceForReleaseInWriter(dd.sliceName)
-			if obs.pop == popEmpty {
-				readyDrains = append(readyDrains, readyDrain{
-					l:         l,
-					sliceName: dd.sliceName,
-					missing:   false,
-					obs:       obs,
-				})
-			} else {
-				delete(next.phaseBDeferredDrains, l.ID)
-				deferredUpdated = true
-				if obs.identityReplaced && l.CountersLost == 0 {
-					next.leaseCountersLost[l.ID] = true
-					if err := persistLeaseCountersLostTx(req.ctx, tx, l.ID); err != nil {
-						return err
-					}
-					mutatedIncomplete = true
-				}
-			}
-		}
-
-		if incomplete {
-			if mutatedIncomplete {
-				committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
+	var totalCharged int
+	var deferredCandidates []store.Lease
+	_, curRGen := d.sliceGen("")
+	incomplete := curRGen != commitReq.rescanGen
+	if !incomplete {
+		if err := d.opts.Store.Read(req.ctx, func(tx store.Tx) error {
+			q := store.NewQueries(tx)
+			activeLeases, err := q.ListActiveLeases(req.ctx)
+			if err != nil {
 				return err
 			}
+			for _, l := range activeLeases {
+				st := contractv1.LeaseState(l.State)
+				if st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining {
+					continue
+				}
+				totalCharged++
+				dd, isDeferred := d.ws.phaseBDeferredDrains[l.ID]
+				if isDeferred && dd.missing {
+					if d.isLeaseUnverifiedInMem(l.ID) || dd.rescanGen != commitReq.rescanGen {
+						incomplete = true
+					} else {
+						deferredCandidates = append(deferredCandidates, l)
+					}
+					continue
+				}
+				if !l.VerifiedEpoch.Valid || l.VerifiedEpoch.Int64 != d.ws.epoch ||
+					d.isLeaseUnverifiedInMem(l.ID) || !d.isLeaseVerifiedForRescan(l.ID, commitReq.rescanGen) {
+					incomplete = true
+					continue
+				}
+				if isDeferred && st == contractv1.LeaseStateDraining {
+					deferredCandidates = append(deferredCandidates, l)
+				}
+			}
+			remainingPreps, err := q.ListSlicePreparations(req.ctx)
+			if err != nil {
+				return err
+			}
+			if len(remainingPreps) > 0 {
+				incomplete = true
+			}
 			return nil
+		}); err != nil {
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to check phase B completeness"}}
 		}
+	}
+	if incomplete {
+		return writerResp{status: http.StatusOK, body: phaseBCommitReply{incomplete: true}}
+	}
 
-		endedInCommit := len(readyDrains)
-		slicesKept := max(0, totalCharged-endedInCommit)
-		slicesStopped := len(next.phaseBStoppedUnits)
-		slicesOrphaned := len(next.phaseBOrphanedUnits)
+	slices.SortFunc(deferredCandidates, func(a, b store.Lease) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	deferredMeta := make(map[string]phaseBDeferredDrain, len(deferredCandidates))
+	for _, l := range deferredCandidates {
+		deferredMeta[l.ID] = d.ws.phaseBDeferredDrains[l.ID]
+	}
 
-		next.recovering = false
-		next.modePrereqsOK = prereqsOK
-		next.dbusReachable = true
-		next.classSlicesPresent = true
-		next.lastReconcileBootMs = nowBootMs
-		next.lastPeriodicReinspectBootMs = nowBootMs
-		next.phaseBDeferredDrains = make(map[string]phaseBDeferredDrain)
-		next.phaseBStoppedUnits = make(map[string]bool)
-		next.phaseBOrphanedUnits = make(map[string]bool)
+	next := d.ws.clone()
+	next.recovering = false
+	next.modePrereqsOK = prereqsOK
+	next.dbusReachable = true
+	next.classSlicesPresent = true
+	next.lastReconcileBootMs = nowBootMs
+	next.lastPeriodicReinspectBootMs = nowBootMs
+	slicesKept := max(0, totalCharged-len(deferredCandidates))
+	slicesStopped := len(next.phaseBStoppedUnits)
+	slicesOrphaned := len(next.phaseBOrphanedUnits)
+	leasesEnded := next.phaseALeasesEnded + len(deferredCandidates)
+	next.phaseBDeferredDrains = make(map[string]phaseBDeferredDrain)
+	next.phaseBStoppedUnits = make(map[string]bool)
+	next.phaseBOrphanedUnits = make(map[string]bool)
+	next.kernelMismatchAlerted = make(map[string]bool)
 
+	var committedSnap *readSnapshot
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		if _, err := tx.ExecContext(req.ctx,
 			"UPDATE daemon_starts SET reclaim_done_at_ms = ? WHERE epoch = ?",
 			nowWallMs, next.epoch); err != nil {
 			return err
 		}
-
 		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindReclaimDone, nil, nil, contractv1.ReclaimPayload{
 			SessionsRenewed: next.phaseASessionsRenewed,
 			SessionsEnded:   next.phaseASessionsEnded,
 			SlicesKept:      slicesKept,
 			SlicesStopped:   slicesStopped,
 			SlicesOrphaned:  slicesOrphaned,
-			LeasesEnded:     next.phaseALeasesEnded + endedInCommit,
+			LeasesEnded:     leasesEnded,
 		}); err != nil {
 			return err
 		}
-
-		// Finalize verified drains AFTER inserting reclaim_done so every terminal event follows reclaim_done.
-		for _, rd := range readyDrains {
-			toState, er := drainingFinalState(rd.l.EndReason.String)
-			if rd.missing {
-				u := effectiveTerminalUsage(&next, rd.l.ID, sliceUsage{measured: false})
-				if err := d.endGrantedLeaseWithUsageTx(req.ctx, tx, idSrc, &next, rd.l, toState, er, nil, u, nowBootMs, nowWallMs); err != nil {
-					return err
-				}
-			} else {
-				if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, rd.l, toState, er, nil, rd.obs, true, nowBootMs, nowWallMs); err != nil {
-					return err
-				}
-				toStop = append(toStop, cleanupReq{sliceName: rd.sliceName})
+		if len(deferredCandidates) == 0 {
+			mem := d.readMemInWriter()
+			if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
+				return err
 			}
-			endedLeases = append(endedLeases, leaseSlicePair{id: rd.l.ID, slice: rd.sliceName})
-		}
-
-		// Run one pass now that recovering is false (ADR-0001 §8).
-		if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
-			return err
 		}
 		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
@@ -1341,32 +1294,59 @@ func (d *Daemon) handleCommitPhaseB(req writerReq) writerResp {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit phase B"}}
 	}
 
-	if incomplete {
-		if mutatedIncomplete {
-			d.ws = next
-			d.snap.Store(committedSnap)
-			d.setDBWritable(true)
-			d.broadcast()
-		} else if deferredUpdated {
-			d.ws.phaseBDeferredDrains = next.phaseBDeferredDrains
-		}
-		return writerResp{status: http.StatusOK, body: phaseBCommitReply{incomplete: true}}
-	}
-
 	d.finishWatcherRescan(commitReq.rescanGen)
 	d.ws = next
 	d.snap.Store(committedSnap)
-	for _, el := range endedLeases {
-		d.pruneLeaseInMem(el.id, el.slice)
-	}
 	d.setDBWritable(true)
 	d.setCgroupHealth(true, true)
+
+	if len(deferredCandidates) == 0 {
+		d.broadcast()
+		d.launchPrepIfPending()
+		return writerResp{status: http.StatusOK, body: phaseBCommitReply{incomplete: false}}
+	}
+
+	var toStop []cleanupReq
+	needReconcile := false
+	for _, l := range deferredCandidates {
+		stopReq, reconcile, ferr := d.finalizeRecoveryDrain(req.ctx, idSrc, l, deferredMeta[l.ID], nowBootMs, nowWallMs)
+		if ferr != nil {
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to finalize recovered drain"}}
+		}
+		if stopReq != nil {
+			toStop = append(toStop, *stopReq)
+		}
+		if reconcile {
+			needReconcile = true
+		}
+	}
+
+	mem := d.readMemInWriter()
+	passNext := d.ws.clone()
+	var passSnap *readSnapshot
+	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
+		if err := d.runPassTx(req.ctx, tx, idSrc, &passNext, mem, nowBootMs, nowWall); err != nil {
+			return err
+		}
+		passSnap, err = d.captureSnapshotTx(req.ctx, tx, &passNext, nowBootMs)
+		return err
+	})
+	if err != nil {
+		d.recordWriteErr(req.ctx, err)
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to run post-recovery pass"}}
+	}
+	d.ws = passNext
+	d.snap.Store(passSnap)
+	d.setDBWritable(true)
 	d.broadcast()
 	for _, cr := range toStop {
 		d.enqueueStopSlice(cr)
 	}
 	d.launchPrepIfPending()
-	return writerResp{status: http.StatusOK, body: phaseBCommitReply{incomplete: false, moreDrains: moreDrains}}
+	if needReconcile {
+		d.triggerReconcile()
+	}
+	return writerResp{status: http.StatusOK, body: phaseBCommitReply{incomplete: false}}
 }
 
 func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
@@ -2362,71 +2342,6 @@ func (d *Daemon) handleApplyLiveReconcileBatch(req writerReq) writerResp {
 	return writerResp{status: http.StatusOK, body: liveReconcileBatchReply{
 		anyInvalidated: anyInvalidated,
 		anyStale:       anyStale,
-	}}
-}
-
-// handleDiscoverLiveOrphansStep pages live host cgroup directory discovery across bounded writer turns (0018 #4).
-func (d *Daemon) handleDiscoverLiveOrphansStep(req writerReq) writerResp {
-	if err := d.checkManagerIdentity(); err != nil {
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
-	}
-	if req.liveDiscoverStep.reset {
-		d.liveDirCursor.reset()
-		d.liveDiscoveredDirs = make(map[string]bool)
-	}
-	if d.liveDiscoveredDirs == nil {
-		d.liveDiscoveredDirs = make(map[string]bool)
-	}
-	page, done, err := d.liveDirCursor.step(d.opts.CgroupFS, inspectionBatchSize)
-	if err == nil {
-		for _, name := range page {
-			d.liveDiscoveredDirs[name] = true
-		}
-	} else {
-		done = true
-	}
-	if !done {
-		return writerResp{status: http.StatusOK, body: liveDiscoverOrphansStepReply{done: false}}
-	}
-
-	hostDirs := d.liveDiscoveredDirs
-	d.liveDiscoveredDirs = nil
-
-	candidates := make(map[string]bool, len(req.liveDiscoverStep.listedLeaseSlices)+len(d.ws.unleasedSlices)+len(hostDirs))
-	for _, name := range req.liveDiscoverStep.listedLeaseSlices {
-		candidates[name] = true
-	}
-	for name := range d.ws.unleasedSlices {
-		candidates[name] = true
-	}
-	for name := range hostDirs {
-		candidates[name] = true
-	}
-	owned := make(map[string]bool)
-	if snap := d.snap.Load(); snap != nil {
-		for _, l := range snap.activeLeases {
-			st := contractv1.LeaseState(l.State)
-			if st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining {
-				owned[leaseSliceName(enum.Class(l.Class), l.ID)] = true
-			}
-		}
-	}
-	if d.ws.preparing != nil {
-		owned[d.ws.preparing.sliceName] = true
-	}
-	if d.ws.prepCleanup != nil {
-		owned[d.ws.prepCleanup.sliceName] = true
-	}
-	var out []string
-	for name := range candidates {
-		if !owned[name] {
-			out = append(out, name)
-		}
-	}
-	slices.Sort(out)
-	return writerResp{status: http.StatusOK, body: liveDiscoverOrphansStepReply{
-		done:          true,
-		unleasedNames: out,
 	}}
 }
 

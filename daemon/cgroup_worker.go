@@ -105,15 +105,16 @@ type orphanDBusHint struct {
 }
 
 type reconcileLeaseHint struct {
-	leaseID     string
-	sliceName   string
-	trackGen    uint64
-	rescanGen   uint64
-	dbusActive  bool
-	dbusPropsOK bool
-	recreated   bool
-	watchErr    bool
-	dbusErr     bool
+	leaseID         string
+	sliceName       string
+	trackGen        uint64
+	rescanGen       uint64
+	dbusActive      bool
+	dbusPropsOK     bool
+	recreated       bool
+	kernelCorrected bool
+	watchErr        bool
+	dbusErr         bool
 }
 
 type phaseBDeferredDrain struct {
@@ -123,20 +124,18 @@ type phaseBDeferredDrain struct {
 	rescanGen uint64
 }
 
-type phaseBBatchHint struct {
-	hints []reconcileLeaseHint
+type phaseBLeaseReply struct {
+	needRetry         bool
+	needKernelCorrect bool
 }
 
-type phaseBBatchReply struct {
-	needRetry bool
-}
-
-type phaseBPlanOrphansReq struct {
+type discoverOrphansStepReq struct {
 	reset             bool
+	phaseB            bool
 	listedLeaseSlices []string
 }
 
-type phaseBPlanOrphansReply struct {
+type discoverOrphansStepReply struct {
 	done             bool
 	unleasedNames    []string
 	persistedPrepSet map[string]bool
@@ -148,26 +147,12 @@ type phaseBOrphanBatchHint struct {
 	resolvedPrepUnits []string
 }
 
-type phaseBOrphanBatchReply struct {
-	stoppedUnits  []string
-	orphanedUnits []string
-}
-
-type phaseBVerifyBatchReq struct {
-	leaseIDs []string
-}
-
-type phaseBVerifyBatchReply struct {
-	anyDirty bool
-}
-
 type phaseBCommitReq struct {
 	rescanGen uint64
 }
 
 type phaseBCommitReply struct {
 	incomplete bool
-	moreDrains bool
 }
 
 type stopCheckReq struct {
@@ -200,16 +185,6 @@ type liveReconcileBatchHint struct {
 type liveReconcileBatchReply struct {
 	anyInvalidated bool
 	anyStale       bool
-}
-
-type liveDiscoverOrphansStepReq struct {
-	reset             bool
-	listedLeaseSlices []string
-}
-
-type liveDiscoverOrphansStepReply struct {
-	done          bool
-	unleasedNames []string
 }
 
 type liveOrphanBatchHint struct {
@@ -515,42 +490,44 @@ func hasNonEmptyConsistsOf(props map[string]any) bool {
 }
 
 // inspectAndCorrectSliceDBus runs ADR-0001 §7.1 step 3 over D-Bus only (D-097):
-// GetUnitProperties; if loaded+active with wrong properties, SetUnitProperties then GetUnitProperties again.
+// GetUnitProperties; if loaded+active with wrong properties (or forceSet on a kernel-limit mismatch),
+// SetUnitProperties then GetUnitProperties again.
 func (d *Daemon) inspectAndCorrectSliceDBus(
 	ctx context.Context,
 	sliceName string,
 	want expectedSliceProps,
-) (propsOK bool, active bool, reachable bool, op contractv1.EnforcementPayloadOperation, errStr string) {
+	forceSet bool,
+) (propsOK bool, active bool, reachable bool, corrected bool, op contractv1.EnforcementPayloadOperation, errStr string) {
 	props, err := d.opts.Systemd.GetUnitProperties(ctx, sliceName)
 	if err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return false, false, false, contractv1.EnforcementPayloadOperationStartUnit, err.Error()
+		return false, false, false, false, contractv1.EnforcementPayloadOperationStartUnit, err.Error()
 	}
 	if !sliceLoadedAndActive(props) {
-		return false, false, true, contractv1.EnforcementPayloadOperationStartUnit, fmt.Sprintf("slice %s not active (%v/%v)", sliceName, props["LoadState"], props["ActiveState"])
+		return false, false, true, false, contractv1.EnforcementPayloadOperationStartUnit, fmt.Sprintf("slice %s not active (%v/%v)", sliceName, props["LoadState"], props["ActiveState"])
 	}
-	if sliceMatchesProps(props, want) {
-		return true, true, true, "", ""
+	if !forceSet && sliceMatchesProps(props, want) {
+		return true, true, true, false, "", ""
 	}
 	if err := d.opts.Systemd.SetUnitProperties(ctx, sliceName, true, want.props...); err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return false, true, false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
+		return false, true, false, false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 	}
 	props2, err := d.opts.Systemd.GetUnitProperties(ctx, sliceName)
 	if err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
 		}
-		return false, true, false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
+		return false, true, false, false, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 	}
 	if !sliceMatchesProps(props2, want) {
-		return false, sliceLoadedAndActive(props2), true, contractv1.EnforcementPayloadOperationSetProperty, "slice properties did not match after SetUnitProperties"
+		return false, sliceLoadedAndActive(props2), true, true, contractv1.EnforcementPayloadOperationSetProperty, "slice properties did not match after SetUnitProperties"
 	}
-	return true, true, true, "", ""
+	return true, true, true, true, "", ""
 }
 
 func (d *Daemon) ensureClassSlices(ctx context.Context) error {
@@ -897,6 +874,7 @@ func (d *Daemon) inspectOrphanDBus(name string) *orphanDBusHint {
 func (d *Daemon) inspectChargedLeaseDBus(
 	l store.Lease,
 	listedActive bool,
+	forceSet bool,
 ) (hint reconcileLeaseHint, fatalOrDBusDown bool) {
 	sliceName := leaseSliceName(enum.Class(l.Class), l.ID)
 	want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
@@ -934,7 +912,7 @@ func (d *Daemon) inspectChargedLeaseDBus(
 			return hint, true
 		}
 		inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
-		propsOK, active, reachable, _, _ := d.inspectAndCorrectSliceDBus(inspCtx, sliceName, want)
+		propsOK, active, reachable, corrected, _, _ := d.inspectAndCorrectSliceDBus(inspCtx, sliceName, want, forceSet)
 		rel()
 		if !reachable {
 			hint.dbusErr = true
@@ -942,6 +920,7 @@ func (d *Daemon) inspectChargedLeaseDBus(
 		}
 		hint.dbusActive = active
 		hint.dbusPropsOK = propsOK
+		hint.kernelCorrected = corrected
 		return hint, active && !propsOK
 	case contractv1.LeaseStateGranted:
 		recreated := false
@@ -977,7 +956,7 @@ func (d *Daemon) inspectChargedLeaseDBus(
 			return hint, true
 		}
 		inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
-		propsOK, active, reachable, _, _ := d.inspectAndCorrectSliceDBus(inspCtx, sliceName, want)
+		propsOK, active, reachable, corrected, _, _ := d.inspectAndCorrectSliceDBus(inspCtx, sliceName, want, forceSet)
 		rel()
 		if !propsOK && reachable && !active && !recreated {
 			if !recreateGranted() {
@@ -989,7 +968,7 @@ func (d *Daemon) inspectChargedLeaseDBus(
 				return hint, true
 			}
 			inspCtx2, _, rel2 := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
-			propsOK, active, reachable, _, _ = d.inspectAndCorrectSliceDBus(inspCtx2, sliceName, want)
+			propsOK, active, reachable, corrected, _, _ = d.inspectAndCorrectSliceDBus(inspCtx2, sliceName, want, forceSet)
 			rel2()
 		}
 		if !reachable {
@@ -999,9 +978,36 @@ func (d *Daemon) inspectChargedLeaseDBus(
 		hint.dbusActive = active
 		hint.dbusPropsOK = propsOK
 		hint.recreated = recreated
+		hint.kernelCorrected = corrected
 		return hint, !propsOK
 	default:
 		return hint, false
+	}
+}
+
+func (d *Daemon) discoverUnleasedSlices(listedLeaseSlices []string, phaseB bool) (discoverOrphansStepReply, bool) {
+	for first := true; ; first = false {
+		if d.lifeCtx.Err() != nil {
+			return discoverOrphansStepReply{}, false
+		}
+		resp := d.sendWriter(d.lifeCtx, writerReq{
+			kind: cmdDiscoverOrphansStep,
+			discoverOrphans: discoverOrphansStepReq{
+				reset:             first,
+				phaseB:            phaseB,
+				listedLeaseSlices: listedLeaseSlices,
+			},
+		})
+		if resp.apiErr != nil {
+			return discoverOrphansStepReply{}, false
+		}
+		step, ok := resp.body.(discoverOrphansStepReply)
+		if !ok {
+			return discoverOrphansStepReply{}, false
+		}
+		if step.done {
+			return step, true
+		}
 	}
 }
 
@@ -1071,81 +1077,62 @@ func (d *Daemon) runPhaseBOnce() bool {
 			return false
 		}
 
-		// Inspect and commit charged leases in bounded batches while keeping recovering=true (D-097).
-		for i := 0; i < len(chargedToInspect); i += inspectionBatchSize {
-			end := min(i+inspectionBatchSize, len(chargedToInspect))
-			batch := chargedToInspect[i:end]
-			hints := make([]reconcileLeaseHint, 0, len(batch))
-			for _, l := range batch {
-				sn := leaseSliceName(enum.Class(l.Class), l.ID)
-				hint, fail := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn])
-				if fail {
-					return false
-				}
-				hints = append(hints, hint)
+		// Inspect, verify, and commit each charged lease one by one while keeping recovering=true (D-101).
+		for _, l := range chargedToInspect {
+			sn := leaseSliceName(enum.Class(l.Class), l.ID)
+			hint, fail := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn], false)
+			if fail {
+				return false
 			}
 			resp := d.sendWriter(d.lifeCtx, writerReq{
-				kind:        cmdApplyPhaseBBatch,
-				phaseBBatch: phaseBBatchHint{hints: hints},
+				kind:        cmdApplyPhaseBLease,
+				phaseBLease: hint,
 			})
 			if resp.apiErr != nil {
 				return false
 			}
-			br, ok := resp.body.(phaseBBatchReply)
+			br, ok := resp.body.(phaseBLeaseReply)
 			if !ok {
 				return false
+			}
+			if br.needKernelCorrect {
+				hint2, fail2 := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn], true)
+				if fail2 {
+					return false
+				}
+				resp2 := d.sendWriter(d.lifeCtx, writerReq{
+					kind:        cmdApplyPhaseBLease,
+					phaseBLease: hint2,
+				})
+				if resp2.apiErr != nil {
+					return false
+				}
+				br, ok = resp2.body.(phaseBLeaseReply)
+				if !ok {
+					return false
+				}
 			}
 			if br.needRetry {
 				return false
 			}
 		}
 
-		// Page unleased slice discovery across bounded writer turns (0018 #4).
-		var plan phaseBPlanOrphansReply
-		for first := true; ; first = false {
-			if d.lifeCtx.Err() != nil {
-				return false
-			}
-			planResp := d.sendWriter(d.lifeCtx, writerReq{
-				kind: cmdPlanPhaseBOrphans,
-				phaseBPlanOrphans: phaseBPlanOrphansReq{
-					reset:             first,
-					listedLeaseSlices: listedLeaseSlices,
-				},
-			})
-			if planResp.apiErr != nil {
-				return false
-			}
-			step, ok := planResp.body.(phaseBPlanOrphansReply)
-			if !ok {
-				return false
-			}
-			if step.done {
-				plan = step
-				break
-			}
+		plan, ok := d.discoverUnleasedSlices(listedLeaseSlices, true)
+		if !ok {
+			return false
 		}
 
-		// Process unleased candidates in bounded batches.
-		for i := 0; i < len(plan.unleasedNames); i += inspectionBatchSize {
-			end := min(i+inspectionBatchSize, len(plan.unleasedNames))
-			batch := plan.unleasedNames[i:end]
-			hints := make([]orphanDBusHint, 0, len(batch))
-			var resolvedPreps []string
-			for _, name := range batch {
-				if h := d.inspectOrphanDBus(name); h != nil {
-					hints = append(hints, *h)
-					if plan.persistedPrepSet[name] {
-						resolvedPreps = append(resolvedPreps, name)
-					}
+		hints := make([]orphanDBusHint, 0, len(plan.unleasedNames))
+		resolvedPreps := append([]string(nil), plan.chargedPrepUnits...)
+		for _, name := range plan.unleasedNames {
+			if h := d.inspectOrphanDBus(name); h != nil {
+				hints = append(hints, *h)
+				if plan.persistedPrepSet[name] {
+					resolvedPreps = append(resolvedPreps, name)
 				}
 			}
-			if i == 0 && len(plan.chargedPrepUnits) > 0 {
-				resolvedPreps = append(resolvedPreps, plan.chargedPrepUnits...)
-			}
-			if len(hints) == 0 && len(resolvedPreps) == 0 {
-				continue
-			}
+		}
+		if len(hints) > 0 || len(resolvedPreps) > 0 {
 			oResp := d.sendWriter(d.lifeCtx, writerReq{
 				kind: cmdApplyPhaseBOrphans,
 				phaseBOrphans: phaseBOrphanBatchHint{
@@ -1157,60 +1144,7 @@ func (d *Daemon) runPhaseBOnce() bool {
 				return false
 			}
 		}
-		if len(plan.unleasedNames) == 0 && len(plan.chargedPrepUnits) > 0 {
-			oResp := d.sendWriter(d.lifeCtx, writerReq{
-				kind: cmdApplyPhaseBOrphans,
-				phaseBOrphans: phaseBOrphanBatchHint{
-					resolvedPrepUnits: plan.chargedPrepUnits,
-				},
-			})
-			if oResp.apiErr != nil {
-				return false
-			}
-		}
 
-		// Page live cgroupfs identity verification across bounded writer turns (0018 #4)
-		// before the final reclaim_done commit.
-		var verifyIDs []string
-		if err := d.opts.Store.Read(d.lifeCtx, func(tx store.Tx) error {
-			active, err := store.NewQueries(tx).ListActiveLeases(d.lifeCtx)
-			if err != nil {
-				return err
-			}
-			for _, l := range active {
-				st := contractv1.LeaseState(l.State)
-				if (st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining) &&
-					l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == epoch {
-					verifyIDs = append(verifyIDs, l.ID)
-				}
-			}
-			return nil
-		}); err != nil {
-			return false
-		}
-		anyDirty := false
-		for i := 0; i < len(verifyIDs); i += inspectionBatchSize {
-			if d.lifeCtx.Err() != nil {
-				return false
-			}
-			end := min(i+inspectionBatchSize, len(verifyIDs))
-			vResp := d.sendWriter(d.lifeCtx, writerReq{
-				kind:              cmdVerifyPhaseBIdentityBatch,
-				phaseBVerifyBatch: phaseBVerifyBatchReq{leaseIDs: verifyIDs[i:end]},
-			})
-			if vResp.apiErr != nil {
-				return false
-			}
-			if vr, ok := vResp.body.(phaseBVerifyBatchReply); ok && vr.anyDirty {
-				anyDirty = true
-			}
-		}
-		if anyDirty {
-			continue
-		}
-
-		// Attempt to commit reclaim_done. The writer verifies completeness from epoch/rescanGen/dirty marks
-		// and derives all reclaim counts from committed dispositions (0018 #1, #2, #4).
 		commitResp := d.sendWriter(d.lifeCtx, writerReq{
 			kind:         cmdCommitPhaseB,
 			phaseBCommit: phaseBCommitReq{rescanGen: rgenBefore},
@@ -1218,13 +1152,8 @@ func (d *Daemon) runPhaseBOnce() bool {
 		if commitResp.apiErr != nil {
 			return false
 		}
-		if cr, ok := commitResp.body.(phaseBCommitReply); ok {
-			if cr.incomplete {
-				continue
-			}
-			if cr.moreDrains {
-				d.triggerReconcile()
-			}
+		if cr, ok := commitResp.body.(phaseBCommitReply); ok && cr.incomplete {
+			continue
 		}
 		d.setCgroupHealth(true, true)
 		return true
@@ -1405,7 +1334,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 			hints := make([]reconcileLeaseHint, 0, len(batch))
 			for _, l := range batch {
 				sn := leaseSliceName(enum.Class(l.Class), l.ID)
-				hint, _ := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn])
+				hint, _ := d.inspectChargedLeaseDBus(l, listedActiveSlices[sn], false)
 				if d.lifeCtx.Err() != nil {
 					return
 				}
@@ -1434,31 +1363,12 @@ func (d *Daemon) runLiveReconcileOnce() {
 		}
 	}
 
-	// Page live orphan discovery across bounded writer turns (0018 #4).
-	var unleasedNames []string
-	for first := true; ; first = false {
-		if d.lifeCtx.Err() != nil {
-			return
-		}
-		dResp := d.sendWriter(d.lifeCtx, writerReq{
-			kind: cmdDiscoverLiveOrphansStep,
-			liveDiscoverStep: liveDiscoverOrphansStepReq{
-				reset:             first,
-				listedLeaseSlices: listedLeaseSlices,
-			},
-		})
-		if dResp.apiErr != nil {
-			return
-		}
-		step, ok := dResp.body.(liveDiscoverOrphansStepReply)
-		if !ok {
-			return
-		}
-		if step.done {
-			unleasedNames = step.unleasedNames
-			break
-		}
+	// Page live orphan discovery across bounded writer turns (D-101: steady-state stays bounded).
+	step, ok := d.discoverUnleasedSlices(listedLeaseSlices, false)
+	if !ok {
+		return
 	}
+	unleasedNames := step.unleasedNames
 
 	for i := 0; i < len(unleasedNames); i += inspectionBatchSize {
 		if d.lifeCtx.Err() != nil {
@@ -1568,7 +1478,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		watchErr = d.armSliceWatches(task.sliceName)
 		var inspOp contractv1.EnforcementPayloadOperation
 		var inspErr string
-		dbusPropsOK, dbusActive, dbusReachable, inspOp, inspErr = d.inspectAndCorrectSliceDBus(prepCtx, task.sliceName, want)
+		dbusPropsOK, dbusActive, dbusReachable, _, inspOp, inspErr = d.inspectAndCorrectSliceDBus(prepCtx, task.sliceName, want, false)
 
 		if d.lifeCtx.Err() != nil {
 			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}})

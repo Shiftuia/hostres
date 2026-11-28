@@ -108,6 +108,7 @@ type writerState struct {
 	phaseBDeferredDrains        map[string]phaseBDeferredDrain
 	phaseBStoppedUnits          map[string]bool
 	phaseBOrphanedUnits         map[string]bool
+	kernelMismatchAlerted       map[string]bool
 	preparing                   *activePrep
 	prepCleanup                 *prepCleanupHold
 	recoveredPrepCharges        map[string]orphanCharge
@@ -144,6 +145,7 @@ func newWriterState() writerState {
 		phaseBDeferredDrains:    make(map[string]phaseBDeferredDrain),
 		phaseBStoppedUnits:      make(map[string]bool),
 		phaseBOrphanedUnits:     make(map[string]bool),
+		kernelMismatchAlerted:   make(map[string]bool),
 		recoveredPrepCharges:    make(map[string]orphanCharge),
 		orphanCharges:           make(map[string]orphanCharge),
 		leaseRetryAt:            make(map[string]int64),
@@ -238,6 +240,10 @@ func (ws writerState) clone() writerState {
 	cp.phaseBOrphanedUnits = make(map[string]bool, len(ws.phaseBOrphanedUnits))
 	for k, v := range ws.phaseBOrphanedUnits {
 		cp.phaseBOrphanedUnits[k] = v
+	}
+	cp.kernelMismatchAlerted = make(map[string]bool, len(ws.kernelMismatchAlerted))
+	for k, v := range ws.kernelMismatchAlerted {
+		cp.kernelMismatchAlerted[k] = v
 	}
 	cp.leaseRetryAt = make(map[string]int64, len(ws.leaseRetryAt))
 	for k, v := range ws.leaseRetryAt {
@@ -510,10 +516,9 @@ const (
 	cmdConfirmLease
 	cmdSetSwitch
 	cmdRevokeLease
-	cmdApplyPhaseBBatch
-	cmdPlanPhaseBOrphans
+	cmdApplyPhaseBLease
+	cmdDiscoverOrphansStep
 	cmdApplyPhaseBOrphans
-	cmdVerifyPhaseBIdentityBatch
 	cmdCommitPhaseB
 	cmdFinishPrep
 	cmdFinishPrepCleanup
@@ -521,7 +526,6 @@ const (
 	cmdCheckSliceForStop
 	cmdGPUScanResult
 	cmdApplyLiveReconcileBatch
-	cmdDiscoverLiveOrphansStep
 	cmdApplyLiveOrphans
 	cmdApplyPeriodicBatch
 	cmdSliceRemoved
@@ -548,17 +552,15 @@ type writerReq struct {
 	revokeReq         contractv1.RevokeRequest
 	expectedTokenHash []byte
 	gpuScanRes        gpuScanResultPayload
-	phaseBBatch       phaseBBatchHint
-	phaseBPlanOrphans phaseBPlanOrphansReq
+	phaseBLease       reconcileLeaseHint
+	discoverOrphans   discoverOrphansStepReq
 	phaseBOrphans     phaseBOrphanBatchHint
-	phaseBVerifyBatch phaseBVerifyBatchReq
 	phaseBCommit      phaseBCommitReq
 	prepFinish        prepFinishHint
 	prepCleanupDone   prepCleanupDonePayload
 	prepCleanupAlert  prepCleanupAlertPayload
 	stopCheck         stopCheckReq
 	liveBatch         liveReconcileBatchHint
-	liveDiscoverStep  liveDiscoverOrphansStepReq
 	liveOrphans       liveOrphanBatchHint
 	periodicBatch     periodicBatchHint
 	sliceRemovedEv    sliceRemovedHint
@@ -1266,8 +1268,7 @@ func (d *Daemon) writerLoop() {
 		if timer != nil {
 			timer.Stop()
 		}
-		d.phaseBDirCursor.close()
-		d.liveDirCursor.close()
+		d.orphanDirCursor.close()
 	}()
 
 	for {
@@ -1868,18 +1869,14 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handleCheckSliceForStop(req)
 	case cmdGPUScanResult:
 		return d.handleGPUScanResult(req)
-	case cmdApplyPhaseBBatch:
-		return d.handleApplyPhaseBBatch(req)
-	case cmdPlanPhaseBOrphans:
-		return d.handlePlanPhaseBOrphans(req)
+	case cmdApplyPhaseBLease:
+		return d.handleApplyPhaseBLease(req)
+	case cmdDiscoverOrphansStep:
+		return d.handleDiscoverOrphansStep(req)
 	case cmdApplyPhaseBOrphans:
 		return d.handleApplyPhaseBOrphans(req)
-	case cmdVerifyPhaseBIdentityBatch:
-		return d.handleVerifyPhaseBIdentityBatch(req)
 	case cmdApplyLiveReconcileBatch:
 		return d.handleApplyLiveReconcileBatch(req)
-	case cmdDiscoverLiveOrphansStep:
-		return d.handleDiscoverLiveOrphansStep(req)
 	case cmdApplyLiveOrphans:
 		return d.handleApplyLiveOrphans(req)
 	case cmdApplyPeriodicBatch:
