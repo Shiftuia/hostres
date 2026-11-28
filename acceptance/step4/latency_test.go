@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"slices"
-
 	"sync"
 	"testing"
 	"time"
@@ -35,9 +34,14 @@ func TestGrantP99DuringCloseAndRescan(t *testing.T) {
 	}
 	slices.Sort(times)
 	p99 := times[98] // nearest rank, ceil(0.99 * 100)
-	t.Logf("%d end-to-end grants, p99 %s (fake-systemd budget <100ms)", samples, p99)
-	if p99 >= 100*time.Millisecond {
-		t.Errorf("NFR-7 grant p99 = %s, want <100ms", p99)
+	budget := 100 * time.Millisecond
+	if raceEnabled {
+		// Use NFR-7's real-systemd budget as a sanity bound under instrumentation.
+		budget = time.Second
+	}
+	t.Logf("%d end-to-end grants, p99 %s (race=%t, limit <%s)", samples, p99, raceEnabled, budget)
+	if p99 >= budget {
+		t.Errorf("grant p99 = %s, want <%s (race=%t)", p99, budget, raceEnabled)
 	}
 }
 

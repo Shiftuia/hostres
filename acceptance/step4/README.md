@@ -8,7 +8,12 @@ Until the seams below exist, the package does not compile, so `make check` stops
 ```
 go test ./acceptance/step4/                          # everything
 go test ./acceptance/step4/ -run 'TestS15' -v        # one scenario
+make -C acceptance/step4 check                       # strict NFR-7 latency check
 ```
+Run the Step 4 check alongside the root `make check`. The Step 4 check runs the
+grant latency test without race instrumentation and requires p99 below 100 ms.
+The root check runs it with `-race`, logs p99, and uses a 1 s sanity bound.
+
 Each test starts a **cgroup-mode** daemon in-process on unix sockets (as step 3: a short `os.MkdirTemp("", "hr4")` socket directory, state in `t.TempDir()`). Every host port is a test-owned fake (`host_test.go`); nothing touches real systemd, D-Bus or cgroups. No network beyond the unix sockets, no regex.
 
 ## What the implementation must provide
