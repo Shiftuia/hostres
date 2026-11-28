@@ -70,8 +70,11 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		if h.snapshotTables() != snap {
 			t.Fatal("a failed terminal commit left state, receipt or event visible")
 		}
-		h.restartAfterCrash(time.Second) // phase B sees the empty draining slice and ends it with its receipt
+		h.restartAfterCrash(time.Second)
+		reclaimed := h.awaitPhaseB()
+		wantNoReclaimedLeaseEnds(t, reclaimed)
 		h.awaitState(f, L, "released")
+		wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(h.eventsSince(beforeFail), "lease_released", L), "steady-state drain release"))
 		measuredUsage(t, checkTerminalEvent(t, h, f, L, "lease_released", "draining")["usage"], u)
 	})
 

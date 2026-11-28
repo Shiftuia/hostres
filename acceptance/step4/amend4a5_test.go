@@ -441,28 +441,36 @@ func TestCrashOnlyFailedCommit(t *testing.T) {
 }
 
 func (h *harness) makeGPUOrphan(v sess) string {
+	h.t.Helper()
+	slice := h.makeChargedOrphan(v, "L", 4, "exclusive")
+	if c := h.chargedTokens(); c != 4 {
+		h.t.Fatalf("charged tokens %d before restart, want 4 for populated orphan", c)
+	}
+	return slice
+}
+
+func (h *harness) makeChargedOrphan(s sess, requestID string, cpu int, gpu string) string {
 	t := h.t
 	t.Helper()
 	inspectGate := make(chan struct{})
 	h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate})
 	mark, before := h.host.mark(), h.maxEventSeq()
-	// Try-once so L ends timed_out immediately on failure: after restart or failed cleanup StopUnit,
-	// nothing re-prepares L, so only recovered/retained orphan accounting can keep its capacity charged.
-	sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "exclusive", "wait_timeout_s", 0))
-	_, start := h.startedPrep(mark, v, "L", "work")
+	// Try-once so the lease ends on failure and only the orphan can retain the charge.
+	sub := h.submitAsync(s, leaseReq(requestID, "work", cpu, 0, gpu, "wait_timeout_s", 0))
+	_, start := h.startedPrep(mark, s, requestID, "work")
 	h.host.placeUnit(start.unit, "stray.scope")
 	h.clk.Advance(8 * time.Second)
 	h.host.awaitCall(t, start.seq, "GetUnitProperties", start.unit, false)
 	h.clk.Advance(2 * time.Second)
-	r := recv(t, sub, "submit L")
+	r := recv(t, sub, "submit "+requestID)
 	wantState(t, r.obj, "timed_out", "wait_timeout")
 	close(inspectGate)
 	h.host.setPlan(start.unit, jobPlan{})
 	h.waitEvent(before, "orphan_slice for "+start.unit, func(e map[string]any) bool {
 		return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == start.unit
 	})
-	if c := h.chargedTokens(); c != 4 {
-		t.Fatalf("charged tokens %d before restart, want 4 for populated orphan", c)
+	if !h.orphanCharged(start.unit) {
+		t.Fatalf("populated orphan %s did not retain its durable charge", start.unit)
 	}
 	return start.unit
 }

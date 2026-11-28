@@ -115,9 +115,7 @@ func TestPhaseBDefersTerminalDrainsAcrossRetry(t *testing.T) {
 	resume()
 	h.clk.Advance(5 * time.Second)
 	reclaimed := h.awaitPhaseB()
-	if n := num(t, reclaimed, "payload", "leases_ended"); n != 2 {
-		t.Errorf("reclaim reports %d ended leases, want both drains", n)
-	}
+	wantNoReclaimedLeaseEnds(t, reclaimed)
 	for _, id := range []string{emptyID, missingID} {
 		wantState(t, h.awaitState(f, id, "released"), "released", "client_release")
 		terminal := one(t, eventsOf(h.eventsSince(before), "lease_released", id), "recovered drain")

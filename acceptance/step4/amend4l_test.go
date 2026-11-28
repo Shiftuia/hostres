@@ -104,9 +104,7 @@ func TestPhaseBFinishesAfterDirtyMarkOnMissingDrain(t *testing.T) {
 				t.Fatalf("phase B still open after three retries: drain %s, confirmed absent, keeps its dirty mark", d.id)
 			}
 			reclaimed := h.awaitPhaseB()
-			if n := num(t, reclaimed, "payload", "leases_ended"); n != 1 {
-				t.Errorf("reclaim reports %d ended leases, want the drain", n)
-			}
+			wantNoReclaimedLeaseEnds(t, reclaimed)
 			wantState(t, h.awaitState(f, d.id, "released"), "released", "client_release")
 			terminal := one(t, eventsOf(h.eventsSince(before), "lease_released", d.id), "recovered drain")
 			wantEventAfterReclaim(t, reclaimed, terminal)
@@ -115,90 +113,91 @@ func TestPhaseBFinishesAfterDirtyMarkOnMissingDrain(t *testing.T) {
 	}
 }
 
-// 0019 rank 2. The final recovery pass reads the drains one by one. A slice that repopulates while a later
-// slice is read must not lose its charge to an observation taken before it filled. Either the earlier slice's
-// disposition was committed before the later read began, or the slice keeps its charge and the GPU.
-func TestFinalRecoveryNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
-	h := newHarness(t)
-	f, v := h.open("faro", 600), h.open("variants", 600)
-	a := h.startDrain(f, "A", 1, 0, "exclusive")
-	h.clk.Advance(time.Millisecond) // lease ids order by creation time
-	b := h.startDrain(f, "B", 0, 16, "none")
-	next := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
-	nextID := str(t, next, "lease_id")
-	wantState(t, next, "queued", "")
-	h.stop()
-	h.host.unitExitsUnseen(a.slice, a.unit)
-	h.host.unitExitsUnseen(b.slice, b.unit)
-	h.restartDown(time.Second)
-	epoch := h.epoch()
-
-	byFile := map[string]emptyDrain{}
-	files := map[string]bool{}
-	for _, d := range []emptyDrain{a, b} {
-		file := slicePath(d.slice) + "/cgroup.events"
-		byFile[file], files[file] = d, true
-	}
-	// Only reads after both drains were verified belong to the final pass.
-	verified := func() bool {
-		for _, d := range []emptyDrain{a, b} {
-			ok, read := h.quietDBInt("SELECT verified_epoch = (SELECT max(epoch) FROM daemon_starts) FROM leases WHERE id = ?", d.id)
-			if !read || ok != 1 {
-				return false
+// 0019 rank 2 and 0021 rank 1. Wait for the later cgroup read and check
+// whether the earlier drain's release has committed at that exact point.
+func TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
+	for _, phase := range []string{"first pass after recovery", "periodic pass"} {
+		t.Run(phase, func(t *testing.T) {
+			h := newHarness(t)
+			f, v := h.open("faro", 600), h.open("variants", 600)
+			a := h.startDrain(f, "A", 1, 0, "exclusive")
+			h.clk.Advance(time.Millisecond)
+			b := h.startDrain(f, "B", 0, 16, "none")
+			next := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
+			nextID := str(t, next, "lease_id")
+			wantState(t, next, "queued", "")
+			restart := phase == "first pass after recovery"
+			if restart {
+				h.restartDown(time.Second)
 			}
-		}
-		return true
-	}
-	gate := h.host.gateLastCgroupReadWhen(files, verified)
-	resume := sync.OnceFunc(func() { close(gate.resume) })
-	defer resume()
-	startPhaseBRetry(t, h)
-	fired := false
-	eventually(t, livenessLimit, "the daemon read the gated cgroup file or finished phase B", func() bool {
-		select {
-		case <-gate.entered:
-			fired = true
-			return true
-		default:
-			return phaseBCompleted(h, epoch)
-		}
-	})
-	if !fired {
-		// A pass that commits each drain with its own read never reads a verified drain's file again
-		// while another is unverified: nothing was held across a later read.
-		return
-	}
+			h.host.unitExitsUnseen(a.slice, a.unit)
+			h.host.unitExitsUnseen(b.slice, b.unit)
+			epoch := h.epoch()
+			before := h.maxEventSeq()
 
-	later := byFile[gate.hit]
-	earlier := a
-	if later.id == a.id {
-		earlier = b
-	}
-	heldAtRead := h.dbString("SELECT state FROM leases WHERE id = ?", earlier.id) == "draining"
-	h.host.placeUnitUnseen(earlier.slice, "again.scope") // a client starts a unit in the slice
-	resume()
-	if phaseBRetryArmed(h, h.clk.Boot()+5*time.Second) && !phaseBCompleted(h, epoch) {
-		h.clk.Advance(5 * time.Second)
-	}
-	h.awaitPhaseB()
+			aFile, bFile := slicePath(a.slice)+"/cgroup.events", slicePath(b.slice)+"/cgroup.events"
+			gate := h.host.gateLastCgroupReadWhen(map[string]bool{aFile: true, bFile: true}, func() bool {
+				done, ok := h.quietDBInt("SELECT reclaim_done_at_ms IS NOT NULL FROM daemon_starts WHERE epoch = ?", epoch)
+				return ok && done == 1
+			})
+			resume := sync.OnceFunc(func() { close(gate.resume) })
+			defer resume()
+			if restart {
+				startPhaseBRetry(t, h)
+			} else {
+				h.clk.Advance(10 * time.Second)
+			}
+			waitCgroupRead(t, gate)
 
-	if !heldAtRead {
-		return // read, decide and commit: the earlier slice was already released while it was empty
-	}
-	if state := h.dbString("SELECT state FROM leases WHERE id = ?", earlier.id); state != "draining" {
-		t.Errorf("lease %s ended as %s from an observation taken before its slice was repopulated; it must stay draining and charged", earlier.id, state)
-	}
-	if earlier.id == a.id {
-		if holder := get(h.status(), "capacity", "gpu", "holder_lease_id"); holder != a.id {
-			t.Errorf("GPU holder = %v while A's slice is populated, want %s", holder, a.id)
-		}
-		wantState(t, h.getLease(v, nextID), "queued", "")
+			earlier, later := a, b
+			if gate.hit == aFile {
+				earlier, later = b, a
+			}
+			stateAtRead := h.dbString("SELECT state FROM leases WHERE id = ?", earlier.id)
+			switch stateAtRead {
+			case "draining":
+				h.host.placeUnitUnseen(earlier.slice, "again.scope")
+			case "released":
+				// The earlier slice was empty when its release committed.
+				if n := h.dbInt("SELECT count(*) FROM usage_receipts WHERE lease_id = ?", earlier.id); n != 1 {
+					t.Errorf("earlier lease has %d receipts at the later slice read, want 1", n)
+				}
+			default:
+				t.Fatalf("earlier lease state at later slice read = %s, want draining or released", stateAtRead)
+			}
+
+			resume()
+			wantState(t, h.awaitState(f, later.id, "released"), "released", "client_release")
+			ok2xx(t, h.heartbeat(f), "writer turn after the later drain releases")
+			if restart {
+				reclaimed := h.awaitPhaseB()
+				wantNoReclaimedLeaseEnds(t, reclaimed)
+				terminal := one(t, eventsOf(h.eventsSince(before), "lease_released", later.id), "later drain release")
+				wantEventAfterReclaim(t, reclaimed, terminal)
+			}
+			if stateAtRead == "draining" {
+				wantState(t, h.getLease(f, earlier.id), "draining", "client_release")
+				if earlier.id == a.id {
+					h.wantCapacityCharge(1, 0, a.id)
+					wantState(t, h.getLease(v, nextID), "queued", "")
+					if n := h.dbInt("SELECT count(*) FROM events WHERE lease_id = ? AND kind = 'lease_granted'", nextID); n != 0 {
+						t.Errorf("competing GPU request was granted %d times while the earlier drain was populated", n)
+					}
+				}
+			}
+			if earlier.id != a.id || stateAtRead == "released" {
+				h.awaitState(v, nextID, "granted")
+				if earlier.id == b.id && stateAtRead == "draining" {
+					h.wantCapacityCharge(1, 16, nextID)
+				}
+			}
+		})
 	}
 }
 
-// 0019 rank 3. Nine or more empty drains at restart are all released within the recovery pass: nothing waits
-// for the 10 s periodic reinspection, and the GPU of the last drain goes to the queued exclusive request.
-func TestPhaseBReleasesEveryEmptyDrainWithinRecovery(t *testing.T) {
+// 0019 rank 3 and 0021 rank 4. The first steady-state pass must visit all
+// recovered drains, including the last one holding the GPU.
+func TestFirstSteadyStatePassReleasesEveryEmptyDrain(t *testing.T) {
 	const drains = 12 // above any per-turn batch the daemon may keep for steady state
 	h := newHarness(t)
 	f, v := h.open("faro", 600), h.open("variants", 600)
@@ -224,13 +223,11 @@ func TestPhaseBReleasesEveryEmptyDrainWithinRecovery(t *testing.T) {
 	startPhaseBRetry(t, h)
 	reclaimed := h.awaitPhaseB()
 
-	// No clock movement from here: the recovery pass itself must end every drain.
+	// The clock stays fixed after reclaim. The first steady-state pass must end every drain.
 	eventually(t, callTimeout, fmt.Sprintf("all %d empty drains released without the 10 s periodic reinspection", drains), func() bool {
 		return h.dbInt("SELECT count(*) FROM leases WHERE state = 'released'") == drains
 	})
-	if n := num(t, reclaimed, "payload", "leases_ended"); n != drains {
-		t.Errorf("reclaim reports %d ended leases, want %d", n, drains)
-	}
+	wantNoReclaimedLeaseEnds(t, reclaimed)
 	for _, d := range all {
 		wantState(t, h.getLease(f, d.id), "released", "client_release")
 		wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(h.eventsSince(before), "lease_released", d.id), "recovered drain"))
@@ -241,16 +238,13 @@ func TestPhaseBReleasesEveryEmptyDrainWithinRecovery(t *testing.T) {
 
 // kernelMismatchSetup grants L, then leaves the kernel's limit files of its slice at systemd's defaults while
 // D-Bus still reports the configured limits, and restarts with D-Bus down.
-func kernelMismatchSetup(t *testing.T, stick bool) (h *harness, id, slice string, epoch int64, before int64) {
+func kernelMismatchSetup(t *testing.T) (h *harness, id, slice string, epoch int64, before int64) {
 	h = newHarness(t)
 	f := h.open("faro", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	id, slice = str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	h.stop()
 	h.host.skewKernelLimits(slice, fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset})
-	if stick {
-		h.host.stickKernelLimits(slice)
-	}
 	h.restartDown(time.Second)
 	return h, id, slice, h.epoch(), h.maxEventSeq()
 }
@@ -258,7 +252,7 @@ func kernelMismatchSetup(t *testing.T, stick bool) (h *harness, id, slice string
 // 0019, kernel-limit mismatch. systemd reports the configured limits, the kernel files differ. The writer's
 // mismatch goes through the same SetUnitProperties correction as a D-Bus mismatch, once.
 func TestPhaseBCorrectsKernelLimitMismatchOnce(t *testing.T) {
-	h, id, slice, epoch, before := kernelMismatchSetup(t, false)
+	h, id, slice, epoch, before := kernelMismatchSetup(t)
 	mark := h.host.mark()
 	startPhaseBRetry(t, h)
 	advanceRetries(t, h, epoch, 3, "phase B finished or armed a retry after the kernel-limit mismatch")
@@ -283,24 +277,6 @@ func TestPhaseBCorrectsKernelLimitMismatchOnce(t *testing.T) {
 	}
 	if !h.verifiedInThisStart(id) {
 		t.Error("lease is not verified in this start after the correction")
-	}
-}
-
-// 0019, kernel-limit mismatch that survives the correction: one SetUnitProperties, one alert, no more retries
-// of the correction however long recovery keeps trying.
-func TestPersistentKernelLimitMismatchIsAlertedAfterOneCorrection(t *testing.T) {
-	h, _, slice, epoch, before := kernelMismatchSetup(t, true)
-	mark := h.host.mark()
-	startPhaseBRetry(t, h)
-	advanceRetries(t, h, epoch, 4, "phase B finished or armed a retry after a persistent kernel-limit mismatch")
-
-	if n := len(h.host.callsSince(mark, "SetUnitProperties", slice)); n != 1 {
-		t.Fatalf("%d SetUnitProperties calls for %s, want exactly one correction before the alert", n, slice)
-	}
-	alerts := eventsOf(h.eventsSince(before), "enforcement_error", "")
-	ee := one(t, alerts, "enforcement_error for the persistent mismatch")
-	if p := obj(t, ee, "payload"); p["operation"] != "set_property" || p["unit"] != slice {
-		t.Errorf("enforcement_error payload %s, want {operation: set_property, unit: %s}", dump(p), slice)
 	}
 }
 

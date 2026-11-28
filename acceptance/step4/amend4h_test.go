@@ -345,6 +345,9 @@ func TestChargeViewsIncludePersistedPreparationDuringRecovery(t *testing.T) {
 	h.wantCapacityCharge(4, 1024, id)
 	resumeStop()
 	h.restoreDBus()
+	eventually(t, callTimeout, "first steady-state pass clears the recovered preparation", func() bool {
+		return h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ?", slice) == 0 && h.chargedTokens() == 0
+	})
 	h.wantCapacityCharge(0, 0, nil)
 }
 

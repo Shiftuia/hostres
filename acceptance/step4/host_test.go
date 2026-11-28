@@ -698,14 +698,14 @@ func (f *fakeHost) skewKernelLimits(slice string, u fakeUnit) {
 	f.notifyLocked()
 }
 
-// stickKernelLimits makes every later SetUnitProperties of the slice change D-Bus only.
-func (f *fakeHost) stickKernelLimits(slice string) {
+// setKernelLimitsStuck controls whether SetUnitProperties updates the kernel files.
+func (f *fakeHost) setKernelLimitsStuck(slice string, stuck bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.kernelStuck == nil {
 		f.kernelStuck = map[string]bool{}
 	}
-	f.kernelStuck[slice] = true
+	f.kernelStuck[slice] = stuck
 }
 
 func (f *fakeHost) cgroupFile(slice, file string) string {

@@ -225,7 +225,9 @@ func TestS13ResetReceipt(t *testing.T) {
 		h.stop()
 		h.host.removeSlice(slice) // while the daemon is down
 		h.clk.Advance(3 * time.Second)
-		h.start() // phase B
+		h.start()
+		reclaimed := h.awaitPhaseB()
+		wantNoReclaimedLeaseEnds(t, reclaimed)
 		lv := h.awaitState(f, D, "released")
 		wantState(t, lv, "released", "client_release")
 		held := ts(t, lv, "ended_at").Sub(ts(t, lv, "granted_at")).Milliseconds()
@@ -233,6 +235,8 @@ func TestS13ResetReceipt(t *testing.T) {
 			t.Fatalf("reset receipt wall_ms %d, want the boot-clock hold time %d (one boot)", w, held)
 		}
 		checkTerminalEvent(t, h, f, D, "lease_released", "draining")
+		terminal := one(t, eventsOf(h.allEvents(), "lease_released", D), "steady-state drain release")
+		wantEventAfterReclaim(t, reclaimed, terminal)
 	})
 
 	t.Run("13c cpu.stat unreadable when the slice empties", func(t *testing.T) {

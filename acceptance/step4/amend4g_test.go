@@ -45,10 +45,10 @@ func TestPhaseBFindsSlicesOmittedFromListUnits(t *testing.T) {
 		h.host.omitUnitFromList(slice)
 		mark := h.host.mark()
 		h.start()
-		if _, present := h.host.unitProps(slice); present {
-			t.Fatalf("phase B left the empty slice %s whose directory was present on startup", slice)
-		}
 		h.host.awaitStopped(t, mark, slice)
+		if _, present := h.host.unitProps(slice); present {
+			t.Fatalf("first steady-state pass left the empty slice %s whose directory was present on startup", slice)
+		}
 	})
 }
 
@@ -69,10 +69,13 @@ func TestSlotsRestartRefusesSurvivingCgroupOrphan(t *testing.T) {
 	}
 	h.stop()
 
-	// The same config becomes usable once cgroup recovery has cleaned up the orphan.
+	// The same config becomes usable once the first steady-state pass drops the orphan charge.
 	h.cfg.Mode = contractv1.ModeCgroup
 	h.host.unitExits(slice, "stray.scope")
 	h.start()
+	eventually(t, callTimeout, "first steady-state pass drops the recovered orphan charge", func() bool {
+		return !h.orphanCharged(slice) && h.chargedTokens() == 0
+	})
 	if c := h.chargedTokens(); c != 0 {
 		t.Fatalf("charged CPU tokens after orphan cleanup = %d, want 0", c)
 	}
