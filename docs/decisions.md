@@ -8,6 +8,30 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-097 Writer reads cgroupfs itself; D-Bus results are hints
+- Date: 2026-11-28 · Decided by: Dima (option B of `docs/reviews/0017-f2-step4-design-options.md`)
+- Decision:
+  - Every cgroupfs read the writer acts on happens synchronously inside the writer turn that consumes it: `cgroup.events`, `memory.events`, usage counters, directory identity (stat), and lease-dir listing.
+  - Only D-Bus calls stay asynchronous: StartTransientUnit, StopUnit, ListUnits and GetUnitProperties. Their results are hints. Before acting on one, the writer re-reads cgroupfs.
+  - Watcher notifications are hints too.
+  - The per-slice generation fence for cgroupfs observations is removed. A fence remains only where D-Bus operations are owned by a specific operation.
+  - Work per writer turn is bounded: periodic and recovery inspection is batched across turns, and the recovery gate stays closed across them.
+  - End-to-end grant p99 under concurrent close and rescan is measured and recorded.
+- Why: four fix rounds (4f–4i, reviews 0012–0016) each closed reported interleavings of async reads against writer mutations, and each next review found new ones. Reading in the writer removes the class by construction. The measured cost is 6.46 ms p99 per batch against NFR-7's 1 s real-systemd budget, and the change is expected to delete more code than it adds.
+- Supersedes: the async-observation parts of D-086 and D-096, and of ADR-0005 where they conflict.
+- Source: chat with Dima, 2026-11-28; review 0017
+- Status: active
+
+### D-098 Stopping rule and roles (mirrors faro D-112)
+- Date: 2026-11-28 · Decided by: Dima
+- Decision:
+  - (1) If a fix round is followed by a verification that finds only `exotic` findings with no silent corruption, the findings go to the register and the step merges.
+  - (2) Critical steps merge after a Codex `accept`, or after Dima's explicit acceptance.
+  - (3) Codex writes the tests and reviews; Gemini writes the code. Codex never reviews code that Codex wrote.
+- Supersedes: the implementer role in D-092.
+- Status: active
+
+
 ### D-096 Unified durable generation fence, final elapsed deadlines, fenced terminal throttle alerts, and full-lifecycle prep charges
 - Date: 2026-11-28 · Decided by: Gemini 4 Neon (implementing `plan/f2-04i-fix.md`)
 - Decision: (1) Every slice (`slice_generations(unit, gen)`) and every session (`sessions.gen`) carries a durable `gen` incremented by the writer on every mutation (including cgroup confirms, prep pick/finish/cleanup, orphan updates, and lease/session state changes), replacing the ad-hoc `confirmGen`. Every asynchronous observation or worker result captures `gen` before its first read; the writer applies it only if `gen` is unchanged and otherwise discards and re-requests it. (2) Elapsed session deadlines are final: the writer evaluates elapsed deadlines before applying any heartbeat or lease submit, even while D-095 recovery defers committing the session expiry (returning `410 session_ended` / `ttl_elapsed` without modifying `expires_at_ms`), while queue wait timeouts (`timed_out`) continue to follow FR-14 during recovery because queued leases hold no reconciled slice state. (3) Every terminal cgroup receipt brackets its reads with before/after cgroup identity stats under the fence and emits any unrecorded `memory.events` throttle warning against the durable baseline in the same transaction as the receipt and terminal event. (4) In-flight preparations carry their declared resource need (`activePrep`) from the moment `slice_preparations` is inserted through cancellation and cleanup until a durable commit releases or transfers the charge.
