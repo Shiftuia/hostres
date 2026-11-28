@@ -811,9 +811,6 @@ func TestR7_9_InMemoryMapsPrunedAtTerminalCommits(t *testing.T) {
 	if _, ok := snap.grantedBoot[lid]; ok {
 		t.Fatal("grantedBoot not pruned")
 	}
-	if _, ok := snap.sliceRemovalGen[lid]; ok {
-		t.Fatal("sliceRemovalGen not pruned")
-	}
 }
 
 // R7-10: Cgroup mode checks SO_PEERPIDFD kernel support at startup and fails cleanly when unavailable.

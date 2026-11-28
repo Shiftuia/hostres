@@ -78,8 +78,10 @@ type Daemon struct {
 	periodicReinspectCh chan struct{}
 	stopSliceCh         chan cleanupReq
 	eventSyncCh         chan chan struct{}
-	timerHostWorkCh     chan hostReadRequest
 	gpuScanWorkCh       chan struct{}
+
+	// Monotonic operation token counter for D-Bus preparation/cleanup ownership (D-097).
+	opIDSeq atomic.Uint64
 
 	// Crash-only failure signaling (D-093, R6-8).
 	fatalCh   chan error
@@ -146,7 +148,7 @@ type cleanupReq struct {
 	sliceName   string
 	trackGen    uint64
 	checkTrack  bool
-	fenceGen    uint64
+	opID        uint64
 	prepCleanup bool
 	attempts    int
 	alertSent   bool
@@ -180,7 +182,6 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		periodicReinspectCh: make(chan struct{}, 1),
 		stopSliceCh:         make(chan cleanupReq, 256),
 		eventSyncCh:         make(chan chan struct{}, 64),
-		timerHostWorkCh:     make(chan hostReadRequest, 1),
 		gpuScanWorkCh:       make(chan struct{}, 1),
 		fatalCh:             make(chan error, 1),
 		sliceTrack:          make(map[string]*sliceTrackState),
@@ -272,20 +273,8 @@ func (d *Daemon) sliceGen(sliceName string) (gen uint64, rescanGen uint64) {
 	return gen, rescanGen
 }
 
-// currentSliceGen returns the latest durable writer-committed generation for sliceName.
-func (d *Daemon) currentSliceGen(sliceName string) uint64 {
-	if snap := d.snap.Load(); snap != nil {
-		return snap.sliceGen[sliceName]
-	}
-	return 0
-}
-
-// currentSessionGen returns the latest durable writer-committed generation for sessionID.
-func (d *Daemon) currentSessionGen(sessionID string) uint64 {
-	if snap := d.snap.Load(); snap != nil {
-		return snap.sessionGen[sessionID]
-	}
-	return 0
+func (d *Daemon) nextOpID() uint64 {
+	return d.opIDSeq.Add(1)
 }
 
 func (d *Daemon) bumpSliceRemoval(sliceName, leaseID string, markInvalidation bool) uint64 {
@@ -680,7 +669,6 @@ func readHostFacts(ctx context.Context, mode contractv1.Mode, procFS, devFS, cgF
 
 type peerProbeResult struct {
 	deadSessions map[string]bool
-	leaseState   map[string]sliceObservation
 }
 
 func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) error {
@@ -750,10 +738,8 @@ func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) err
 func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error) {
 	res := peerProbeResult{
 		deadSessions: make(map[string]bool),
-		leaseState:   make(map[string]sliceObservation),
 	}
 	var peerSessions []store.Session
-	var leasesBySess map[string][]store.Lease
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
 		active, err := listActiveSessionsTx(ctx, tx)
 		if err != nil {
@@ -762,16 +748,6 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 		for _, s := range active {
 			if s.BindPeer != 0 {
 				peerSessions = append(peerSessions, s)
-			}
-		}
-		if len(peerSessions) > 0 && d.cfg.Mode == contractv1.ModeCgroup {
-			leasesBySess = make(map[string][]store.Lease, len(peerSessions))
-			for _, s := range peerSessions {
-				ls, err := listSessionActiveLeasesTx(ctx, tx, s.ID)
-				if err != nil {
-					return err
-				}
-				leasesBySess[s.ID] = ls
 			}
 		}
 		return nil
@@ -789,15 +765,6 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 		}
 		if _, err := d.opts.PidWatcher.Open(int(s.PeerPid.Int64), s.PeerStartTicks.Int64); err != nil {
 			res.deadSessions[s.ID] = true
-			if d.cfg.Mode == contractv1.ModeCgroup {
-				for _, l := range leasesBySess[s.ID] {
-					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
-						sn := leaseSliceName(contractv1.Class(l.Class), l.ID)
-						obs := d.observeSliceForRelease(sn, s.ID)
-						res.leaseState[l.ID] = obs
-					}
-				}
-			}
 		}
 	}
 	return res, nil
@@ -950,14 +917,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.managerPID = facts.managerPID
 	d.managerStartTicks = facts.managerStartTicks
 
-	d.wg.Add(2)
+	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
 		d.writerLoop()
-	}()
-	go func() {
-		defer d.wg.Done()
-		d.timerHostWorkerLoop()
 	}()
 	if d.cfg.Mode == contractv1.ModeCgroup {
 		d.wg.Add(3)

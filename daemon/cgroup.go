@@ -31,6 +31,8 @@ const (
 	gpuScanIntervalMs           = int64(30_000)
 	periodicReinspectIntervalMs = int64(10_000)
 	liveReconcileIntervalMs     = int64(10 * 60 * 1000)
+	memGrantLagWindowMs         = int64(10_000)
+	inspectionBatchSize         = 8
 	mibBytes                    = uint64(1 << 20)
 	maxCgroupFileBytes          = int64(64 * 1024)
 	maxProcFileBytes            = int64(256 * 1024)
@@ -610,81 +612,94 @@ func parsePSISomeAvg10BP(raw string) (int, bool) {
 	return 0, false
 }
 
+type sliceUsageRead struct {
+	usage    sliceUsage
+	memEv    sliceMemEvents
+	hasMemEv bool
+}
+
 // readSliceUsage reads a lease slice's cgroup receipt files once (ADR-0001 §13, pinned rule 11).
 // Any unreadable or malformed file produces a reset receipt (measured=false).
 func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
+	return readSliceUsageDetailed(cgFS, sliceName).usage
+}
+
+// readSliceUsageDetailed reads all five receipt files independently so valid memory.events throttle
+// evidence survives an unrelated failure in cpu.stat, memory.peak, or PSI files (0016 exotic #3).
+func readSliceUsageDetailed(cgFS fs.FS, sliceName string) sliceUsageRead {
 	dir := sliceRelPath(sliceName)
 	if dir == "" || cgFS == nil {
-		return sliceUsage{measured: false}
+		return sliceUsageRead{}
 	}
 
-	cpuData, err := readFileBounded(cgFS, dir+"/cpu.stat", maxCgroupFileBytes)
-	if err != nil {
-		return sliceUsage{measured: false}
-	}
 	var cpuUsec int64
 	gotCPU := false
-	for line := range strings.SplitSeq(string(cpuData), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == "usage_usec" {
-			v, perr := strconv.ParseInt(fields[1], 10, 64)
-			if perr == nil && v >= 0 {
-				cpuUsec = v
-				gotCPU = true
-				break
+	if cpuData, err := readFileBounded(cgFS, dir+"/cpu.stat", maxCgroupFileBytes); err == nil {
+		for line := range strings.SplitSeq(string(cpuData), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[0] == "usage_usec" {
+				if v, perr := strconv.ParseInt(fields[1], 10, 64); perr == nil && v >= 0 {
+					cpuUsec = v
+					gotCPU = true
+					break
+				}
 			}
 		}
 	}
-	if !gotCPU {
-		return sliceUsage{measured: false}
+
+	var peak int64
+	gotPeak := false
+	if peakData, err := readFileBounded(cgFS, dir+"/memory.peak", maxCgroupFileBytes); err == nil {
+		if v, perr := strconv.ParseInt(strings.TrimSpace(string(peakData)), 10, 64); perr == nil && v >= 0 {
+			peak = v
+			gotPeak = true
+		}
 	}
 
-	peakData, err := readFileBounded(cgFS, dir+"/memory.peak", maxCgroupFileBytes)
-	if err != nil {
-		return sliceUsage{measured: false}
-	}
-	peak, err := strconv.ParseInt(strings.TrimSpace(string(peakData)), 10, 64)
-	if err != nil || peak < 0 {
-		return sliceUsage{measured: false}
-	}
-
-	memEvData, err := readFileBounded(cgFS, dir+"/memory.events", maxCgroupFileBytes)
-	if err != nil {
-		return sliceUsage{measured: false}
-	}
-	memEv, err := parseMemEvents(string(memEvData))
-	if err != nil {
-		return sliceUsage{measured: false}
+	var memEv sliceMemEvents
+	gotMemEv := false
+	if memEvData, err := readFileBounded(cgFS, dir+"/memory.events", maxCgroupFileBytes); err == nil {
+		if parsed, perr := parseMemEvents(string(memEvData)); perr == nil {
+			memEv = parsed
+			gotMemEv = true
+		}
 	}
 
-	cpuPSIData, err := readFileBounded(cgFS, dir+"/cpu.pressure", maxCgroupFileBytes)
-	if err != nil {
-		return sliceUsage{measured: false}
-	}
-	cpuPSI, ok := parsePSISomeTotal(string(cpuPSIData))
-	if !ok {
-		return sliceUsage{measured: false}
-	}
-
-	memPSIData, err := readFileBounded(cgFS, dir+"/memory.pressure", maxCgroupFileBytes)
-	if err != nil {
-		return sliceUsage{measured: false}
-	}
-	memPSI, ok := parsePSISomeTotal(string(memPSIData))
-	if !ok {
-		return sliceUsage{measured: false}
+	var cpuPSI int64
+	gotCPUPSI := false
+	if cpuPSIData, err := readFileBounded(cgFS, dir+"/cpu.pressure", maxCgroupFileBytes); err == nil {
+		if v, ok := parsePSISomeTotal(string(cpuPSIData)); ok {
+			cpuPSI = v
+			gotCPUPSI = true
+		}
 	}
 
-	return sliceUsage{
-		measured:            true,
-		cpuUsec:             cpuUsec,
-		memPeakBytes:        peak,
-		memHighEvents:       memEv.high,
-		memMaxEvents:        memEv.max,
-		memOomKills:         memEv.oomKill,
-		cpuPressureSomeUsec: cpuPSI,
-		memPressureSomeUsec: memPSI,
+	var memPSI int64
+	gotMemPSI := false
+	if memPSIData, err := readFileBounded(cgFS, dir+"/memory.pressure", maxCgroupFileBytes); err == nil {
+		if v, ok := parsePSISomeTotal(string(memPSIData)); ok {
+			memPSI = v
+			gotMemPSI = true
+		}
 	}
+
+	out := sliceUsageRead{
+		memEv:    memEv,
+		hasMemEv: gotMemEv,
+	}
+	if gotCPU && gotPeak && gotMemEv && gotCPUPSI && gotMemPSI {
+		out.usage = sliceUsage{
+			measured:            true,
+			cpuUsec:             cpuUsec,
+			memPeakBytes:        peak,
+			memHighEvents:       memEv.high,
+			memMaxEvents:        memEv.max,
+			memOomKills:         memEv.oomKill,
+			cpuPressureSomeUsec: cpuPSI,
+			memPressureSomeUsec: memPSI,
+		}
+	}
+	return out
 }
 
 func readHostPSI(procFS fs.FS) *hostPSI {

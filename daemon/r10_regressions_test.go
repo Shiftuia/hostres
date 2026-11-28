@@ -15,23 +15,25 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// TestR10_DurableGenerationFence verifies review 0015 item 1:
-// 1. Slice and session generations are durable in SQLite across restarts and increment on writer mutations.
-// 2. A stale live-reconcile orphan absence observation is discarded without deleting a newer charged orphan.
-func TestR10_DurableGenerationFence(t *testing.T) {
+// TestR10_WriterReReadsOrphanBeforeClearing verifies D-097:
+// 1. No slice_generations table exists after removing cross-turn generation fences.
+// 2. A stale live-reconcile orphan absence hint (dbusGone=true) is re-checked against live cgroupfs
+//    inside the writer turn so a populated charged orphan is never cleared prematurely.
+func TestR10_WriterReReadsOrphanBeforeClearing(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	sid, sec := h.openFaro(600)
+	_, sec := h.openFaro(600)
 
-	// Session gen increments durably on heartbeat.
-	sGen0 := h.d.currentSessionGen(sid)
-	code, _ := h.doRaw(false, http.MethodPost, "/v1/sessions/"+sid+"/heartbeat", sec, []byte(`{}`), contractVal)
-	if code != http.StatusOK {
-		t.Fatalf("heartbeat = %d", code)
+	// Verify slice_generations was removed per D-097.
+	var genTableCount int
+	if err := h.st.Read(context.Background(), func(tx store.Tx) error {
+		return tx.QueryRowContext(context.Background(),
+			"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'slice_generations'").Scan(&genTableCount)
+	}); err != nil {
+		t.Fatal(err)
 	}
-	sGen1 := h.d.currentSessionGen(sid)
-	if sGen1 != sGen0+1 {
-		t.Fatalf("session gen after heartbeat = %d, want %d", sGen1, sGen0+1)
+	if genTableCount != 0 {
+		t.Fatalf("slice_generations table count = %d, want 0", genTableCount)
 	}
 
 	// Create a charged GPU orphan via a failed try-once prep on an already-populated slice.
@@ -58,24 +60,19 @@ func TestR10_DurableGenerationFence(t *testing.T) {
 	}
 	lid := olv["lease_id"].(string)
 	slice := leaseSliceName(enum.ClassProd, lid)
-	curGen := h.d.currentSliceGen(slice)
-	if curGen == 0 {
-		t.Fatalf("slice %s durable gen = 0, want > 0", slice)
-	}
 
-	// Inject a stale live-reconcile absence observation with gen = curGen - 1: it must be discarded.
+	// Inject a stale live-reconcile orphan absence hint while the slice is still populated in cgroupfs:
+	// the writer re-reads cgroupfs synchronously and keeps the charged orphan intact.
 	resp := h.d.sendWriter(context.Background(), writerReq{
-		kind: cmdApplyLiveReconcile,
-		reconcileResult: liveReconcileResult{
-			modePrereqsOK: true,
-			dbusOK:        true,
-			orphans: []orphanObservation{
-				{name: slice, pop: popAbsent, gen: curGen - 1},
+		kind: cmdApplyLiveOrphans,
+		liveOrphans: liveOrphanBatchHint{
+			hints: []orphanDBusHint{
+				{name: slice, dbusConfirmedGone: true},
 			},
 		},
 	})
 	if resp.apiErr != nil {
-		t.Fatalf("cmdApplyLiveReconcile: %v", resp.apiErr)
+		t.Fatalf("cmdApplyLiveOrphans: %v", resp.apiErr)
 	}
 
 	var orphanCount int
@@ -86,15 +83,7 @@ func TestR10_DurableGenerationFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if orphanCount != 1 {
-		t.Fatalf("stale reconcile deleted durable orphan: count = %d, want 1", orphanCount)
-	}
-
-	// Verify slice_generations persists across restart.
-	h.stop()
-	h.clk.Advance(time.Second)
-	h.mustStartCgroup()
-	if got := h.d.currentSliceGen(slice); got < curGen {
-		t.Fatalf("slice gen after restart = %d, want >= %d", got, curGen)
+		t.Fatalf("stale orphan hint deleted durable populated orphan: count = %d, want 1", orphanCount)
 	}
 }
 

@@ -27,20 +27,6 @@ func (q *Queries) AddLeaseWait(ctx context.Context, arg AddLeaseWaitParams) erro
 	return err
 }
 
-const bumpSliceGeneration = `-- name: BumpSliceGeneration :one
-INSERT INTO slice_generations (unit, gen)
-VALUES (?, 1)
-ON CONFLICT (unit) DO UPDATE SET gen = gen + 1
-RETURNING gen
-`
-
-func (q *Queries) BumpSliceGeneration(ctx context.Context, unit string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, bumpSliceGeneration, unit)
-	var gen int64
-	err := row.Scan(&gen)
-	return gen, err
-}
-
 const clearOrphanSlices = `-- name: ClearOrphanSlices :exec
 DELETE FROM orphan_slices
 `
@@ -236,7 +222,7 @@ func (q *Queries) GetLeaseBySessionRequest(ctx context.Context, arg GetLeaseBySe
 
 const getSession = `-- name: GetSession :one
 SELECT id, secret_sha256, tenant, holder, ttl_s, bind_peer, peer_pid, peer_start_ticks,
-       state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms, gen
+       state, end_reason, pending_end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms
 FROM sessions
 WHERE id = ?
 `
@@ -255,12 +241,12 @@ func (q *Queries) GetSession(ctx context.Context, id string) (Session, error) {
 		&i.PeerStartTicks,
 		&i.State,
 		&i.EndReason,
+		&i.PendingEndReason,
 		&i.OpenedEpoch,
 		&i.OpenedAtMs,
 		&i.LastHeartbeatAtMs,
 		&i.ExpiresAtMs,
 		&i.EndedAtMs,
-		&i.Gen,
 	)
 	return i, err
 }
@@ -736,35 +722,6 @@ func (q *Queries) ListOrphanSlices(ctx context.Context) ([]OrphanSlice, error) {
 			&i.Populated,
 			&i.Charged,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSliceGenerations = `-- name: ListSliceGenerations :many
-SELECT unit, gen
-FROM slice_generations
-ORDER BY unit ASC
-`
-
-func (q *Queries) ListSliceGenerations(ctx context.Context) ([]SliceGeneration, error) {
-	rows, err := q.db.QueryContext(ctx, listSliceGenerations)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SliceGeneration{}
-	for rows.Next() {
-		var i SliceGeneration
-		if err := rows.Scan(&i.Unit, &i.Gen); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -42,20 +42,24 @@ CREATE TABLE sessions (
     peer_start_ticks    INTEGER CHECK (peer_start_ticks IS NULL OR peer_start_ticks >= 0),
     state               TEXT    NOT NULL CHECK (state IN ('active', 'closed', 'expired')),
     end_reason          TEXT    CHECK (end_reason IN ('client_close', 'ttl_elapsed', 'peer_exited', 'host_reboot')),
+    pending_end_reason  TEXT    CHECK (pending_end_reason IN ('ttl_elapsed', 'peer_exited')),
     opened_epoch        INTEGER NOT NULL REFERENCES daemon_starts (epoch),
     opened_at_ms        INTEGER NOT NULL,
     last_heartbeat_at_ms INTEGER NOT NULL,
     expires_at_ms       INTEGER NOT NULL,   -- display; the live deadline is monotonic
     ended_at_ms         INTEGER,
-    gen                 INTEGER NOT NULL DEFAULT 0 CHECK (gen >= 0),
     CHECK ((bind_peer = 1) = (peer_pid IS NOT NULL)),
     CHECK ((peer_pid IS NULL) = (peer_start_ticks IS NULL)),
     CHECK ((state = 'active') = (end_reason IS NULL)),
     CHECK ((state = 'active') = (ended_at_ms IS NULL)),
+    CHECK (pending_end_reason IS NULL OR state = 'active'),
+    CHECK (pending_end_reason IS NULL OR pending_end_reason <> 'peer_exited' OR bind_peer = 1),
     CHECK (state <> 'closed'  OR end_reason = 'client_close'),
     CHECK (state <> 'expired' OR end_reason IN ('ttl_elapsed', 'peer_exited', 'host_reboot')),
     CHECK (end_reason IS NULL OR end_reason <> 'peer_exited' OR bind_peer = 1)
 ) STRICT;
+
+CREATE INDEX sessions_secret ON sessions (secret_sha256);
 
 -- One row per request; the same row carries the lease after grant. No nested or child leases (ADR-0001 §2).
 -- seq orders the queue inside a class and is the fencing token; id is the identity used on the wire and in unit names.
@@ -266,15 +270,8 @@ CREATE TABLE slice_preparations (
     started_boot_ms     INTEGER NOT NULL CHECK (started_boot_ms >= 0)
 ) STRICT;
 
--- Durable per-slice mutation generation fence (ADR-0005): incremented on every writer mutation of a slice.
-CREATE TABLE slice_generations (
-    unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),
-    gen                 INTEGER NOT NULL DEFAULT 1 CHECK (gen >= 0)
-) STRICT;
-
 -- +goose Down
 
-DROP TABLE slice_generations;
 DROP TABLE slice_preparations;
 DROP TABLE orphan_slices;
 DROP VIEW switches_current;

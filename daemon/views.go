@@ -67,9 +67,6 @@ type readSnapshot struct {
 	gpuScanOK               bool
 	gpuScan                 contractv1.StatusCapacityGPUScan
 	unleasedSlices          []contractv1.UnleasedSlice
-	sliceRemovalGen         map[string]uint64
-	sliceGen                map[string]uint64
-	sessionGen              map[string]uint64
 	sessionDeadlines        map[string]int64
 	hasPendingInvalidations bool
 	nextGPUScanBootMs       int64
@@ -656,6 +653,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
 	gpuLockDelayBoot int64,
+	nowBootMs int64,
 	cg policyCgroupInput,
 ) policy.Snapshot {
 	var prepPolicy *policy.Preparation
@@ -665,11 +663,33 @@ func (d *Daemon) buildPolicySnapshotFromData(
 			StartedMs: cg.preparing.startedBootMs,
 		}
 	}
+	// D-076: account for kernel MemAvailable lag by deducting memory granted within the recent lag window.
+	var recentGrantedMem int64
+	for _, l := range activeLeases {
+		st := contractv1.LeaseState(l.State)
+		if (st != contractv1.LeaseStateGranted && st != contractv1.LeaseStateDraining) || l.MemMib <= 0 {
+			continue
+		}
+		var gb int64
+		hasGB := false
+		if grantedBoot != nil {
+			gb, hasGB = grantedBoot[l.ID]
+		}
+		if !hasGB && l.GrantedBootMs.Valid {
+			gb = l.GrantedBootMs.Int64
+			hasGB = true
+		}
+		if hasGB && nowBootMs >= gb && nowBootMs-gb < memGrantLagWindowMs {
+			recentGrantedMem += l.MemMib
+		}
+	}
+	effectiveAvail := max(int64(0), mem.availMiB-recentGrantedMem)
+
 	snap := policy.Snapshot{
 		Mode:                    d.cfg.Mode,
 		CPUCapacity:             cpuCap,
 		MemBudgetMiB:            mem.totalMiB - d.cfg.MemReserveMiB,
-		MemAvailableMiB:         mem.availMiB,
+		MemAvailableMiB:         effectiveAvail,
 		MemLiveFloorMiB:         d.cfg.MemLiveFloorMiB,
 		HasGPU:                  hasGPU,
 		InteractiveMaxPerTenant: d.cfg.InteractiveMaxPerTenant,
@@ -813,6 +833,7 @@ func (d *Daemon) buildPolicySnapshotTx(
 	grantedBoot map[string]int64,
 	published map[string][]policy.Reason,
 	gpuLockDelayBoot *int64,
+	nowBootMs int64,
 	cg policyCgroupInput,
 ) (policy.Snapshot, []store.Lease, map[string]map[enum.WaitReason]int64, []contractv1.SwitchRecord, int64, error) {
 	cpuCap, paused, switchRecs, err := loadSwitchState(ctx, tx)
@@ -858,8 +879,30 @@ func (d *Daemon) buildPolicySnapshotTx(
 		}
 	}
 
-	snap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, pubMap, lockDelay, cg)
+	snap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, pubMap, lockDelay, nowBootMs, cg)
 	return snap, activeLeases, waitsByLease, switchRecs, lockDelay, nil
+}
+
+// buildPolicySnapshotForWriterTx builds a policy.Snapshot inside a writer transaction using
+// the writer's cached switch state so hot paths avoid re-querying the switches_current view.
+func (d *Daemon) buildPolicySnapshotForWriterTx(
+	ctx context.Context,
+	tx store.Tx,
+	ws *writerState,
+	mem memSnapshot,
+	nowBootMs int64,
+	cg policyCgroupInput,
+) (policy.Snapshot, []store.Lease, map[string]map[enum.WaitReason]int64, error) {
+	activeLeases, err := store.NewQueries(tx).ListActiveLeases(ctx)
+	if err != nil {
+		return policy.Snapshot{}, nil, nil, err
+	}
+	waitsByLease, err := loadAllActiveLeaseWaits(ctx, tx)
+	if err != nil {
+		return policy.Snapshot{}, nil, nil, err
+	}
+	snap := d.buildPolicySnapshotFromData(ws.cpuCapacity, ws.paused, activeLeases, waitsByLease, mem, ws.hasGPU, ws.leaseGrantedBoot, ws.leasePublished, ws.gpuLockDelayUntilBoot, nowBootMs, cg)
+	return snap, activeLeases, waitsByLease, nil
 }
 
 func computeQueuePositions(queued []policy.Queued) (map[string]int, map[string]int) {
@@ -936,7 +979,7 @@ func (d *Daemon) buildLeaseViewTx(
 			w := *liveWait
 			view.Wait = &w
 		} else {
-			snap, _, _, _, _, err := d.buildPolicySnapshotTx(ctx, tx, mem, hasGPU, grantedBoot, published, gpuLockDelayBoot, cg)
+			snap, _, _, _, _, err := d.buildPolicySnapshotTx(ctx, tx, mem, hasGPU, grantedBoot, published, gpuLockDelayBoot, nowBootMs, cg)
 			if err != nil {
 				return contractv1.LeaseView{}, err
 			}
@@ -1042,7 +1085,7 @@ func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot, psi *hostPSI)
 	// Degraded/panicked path: inspect current SQLite state in ONE read transaction so corrupt state surfaces as 503 (R4-7).
 	var status contractv1.Status
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
-		pSnap, activeLeases, waitsByLease, switchRecs, lockDelay, err := d.buildPolicySnapshotTx(ctx, tx, mem, snap.hasGPU, nil, nil, nil, cgIn)
+		pSnap, activeLeases, waitsByLease, switchRecs, lockDelay, err := d.buildPolicySnapshotTx(ctx, tx, mem, snap.hasGPU, nil, nil, nil, nowBootMs, cgIn)
 		if err != nil {
 			return err
 		}
@@ -1167,7 +1210,7 @@ func (d *Daemon) buildStatusFromData(
 	nowBootMs int64,
 	nowWall time.Time,
 ) (contractv1.Status, error) {
-	pSnap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, published, gpuLockBoot, cg)
+	pSnap := d.buildPolicySnapshotFromData(cpuCap, paused, activeLeases, waitsByLease, mem, hasGPU, grantedBoot, published, gpuLockBoot, nowBootMs, cg)
 
 	charges := d.computeCapacityCharges(activeLeases, cg)
 	chargedCPU := charges.cpu
@@ -1618,12 +1661,12 @@ func findSessionBySecret(ctx context.Context, tx store.Tx, secretHash []byte) (s
 	var s store.Session
 	err := tx.QueryRowContext(ctx, `
 		SELECT id, secret_sha256, tenant, holder, ttl_s, bind_peer, peer_pid, peer_start_ticks,
-		       state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms, gen
+		       state, end_reason, pending_end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms
 		FROM sessions
 		WHERE secret_sha256 = ?`, secretHash).Scan(
 		&s.ID, &s.SecretSha256, &s.Tenant, &s.Holder, &s.TtlS, &s.BindPeer,
-		&s.PeerPid, &s.PeerStartTicks, &s.State, &s.EndReason,
-		&s.OpenedEpoch, &s.OpenedAtMs, &s.LastHeartbeatAtMs, &s.ExpiresAtMs, &s.EndedAtMs, &s.Gen,
+		&s.PeerPid, &s.PeerStartTicks, &s.State, &s.EndReason, &s.PendingEndReason,
+		&s.OpenedEpoch, &s.OpenedAtMs, &s.LastHeartbeatAtMs, &s.ExpiresAtMs, &s.EndedAtMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Session{}, false, nil

@@ -843,8 +843,8 @@ func TestR6_5_StopUnitModeFailAndConsistsOf(t *testing.T) {
 	h.host.units[slice].consistsOf = []string{"job.service"}
 	h.host.mu.Unlock()
 
-	if stopped := h.d.stopSliceIfEmpty(context.Background(), cleanupReq{sliceName: slice}); stopped {
-		t.Fatal("stopSliceIfEmpty stopped a slice with non-empty ConsistsOf")
+	if outcome, _ := h.d.stopSliceIfEmptyOutcome(context.Background(), cleanupReq{sliceName: slice}); outcome == stopOutcomeStopped {
+		t.Fatal("stopSliceIfEmptyOutcome stopped a slice with non-empty ConsistsOf")
 	}
 	h.host.mu.Lock()
 	stillWatched := h.host.watches[sliceRelPath(slice)+"/cgroup.events"]

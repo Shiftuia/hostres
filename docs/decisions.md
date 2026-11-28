@@ -37,7 +37,7 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 - Decision: (1) Every slice (`slice_generations(unit, gen)`) and every session (`sessions.gen`) carries a durable `gen` incremented by the writer on every mutation (including cgroup confirms, prep pick/finish/cleanup, orphan updates, and lease/session state changes), replacing the ad-hoc `confirmGen`. Every asynchronous observation or worker result captures `gen` before its first read; the writer applies it only if `gen` is unchanged and otherwise discards and re-requests it. (2) Elapsed session deadlines are final: the writer evaluates elapsed deadlines before applying any heartbeat or lease submit, even while D-095 recovery defers committing the session expiry (returning `410 session_ended` / `ttl_elapsed` without modifying `expires_at_ms`), while queue wait timeouts (`timed_out`) continue to follow FR-14 during recovery because queued leases hold no reconciled slice state. (3) Every terminal cgroup receipt brackets its reads with before/after cgroup identity stats under the fence and emits any unrecorded `memory.events` throttle warning against the durable baseline in the same transaction as the receipt and terminal event. (4) In-flight preparations carry their declared resource need (`activePrep`) from the moment `slice_preparations` is inserted through cancellation and cleanup until a durable commit releases or transfers the charge.
 - Why: review 0015 showed that separate per-race guards (`confirmGen`, recovery expiry skip, non-terminal alert handler, queue-only prep charge lookup) left counterexamples across interleavings; one durable generation fence and invariant-level rules close the whole class.
 - Source: `plan/f2-04i-fix.md`, `docs/reviews/0015-f2-step4h-review.md`, [ADR-0005](adr/0005-daemon.md)
-- Status: active
+- Status: partially superseded by D-097 (generation fence replaced by writer-owned reads and operation tokens; final elapsed deadlines, atomic terminal throttle alerts, and full-lifecycle prep charges remain active)
 
 ### D-095 Recovery gate: defer terminal transitions until phase B commits
 - Date: 2026-11-28 · Decided by: Gemini 4 Neon (implementing `plan/f2-04h-fix.md`)
@@ -162,8 +162,8 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 - Date: 2026-11-27 · Decided by: Dima
 - Decision: a queued `interactive` request that waits `interactive_tenant_limit` does not reserve resources; FR-32 and ADR §5 change, Opus amends the step-2 tests, Neon implements.
 - Why: a reservation makes sense only for a request that gets the resources as soon as they free; a second variants job that cannot start would block every lower class. Rejected: FR-32 as written.
-- Source: MORNING "Решено Димой 27.11", PLAN decision log 27.11, [PROJECT_SPEC FR-32](PROJECT_SPEC.md)
-- Status: pending implementation (separate step after step 4 merges)
+- Source: MORNING "Решено Димой 27.11", PLAN decision log 27.11, [PROJECT_SPEC FR-32](PROJECT_SPEC.md), `plan/f2-04j-writer-reads.md`
+- Status: active (implemented in step 4j)
 
 ### D-078 Validator-free models leaf `contractv1/types`
 - Date: 2026-11-27 · Decided by: orchestrator
@@ -183,8 +183,8 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 - Date: 2026-11-27 · Decided by: orchestrator (proposed default, not objected to)
 - Decision: admit on min(B − Σ declared, MemAvailable − memory granted in the last N s), so two passes in a row cannot grant below `mem_live_floor_mib`.
 - Why: H-4 reduces `avail` only inside one pass (step-2a open point 2).
-- Source: MORNING, `acceptance/step2/REPORT.md` open point 2, [ADR-0001 §5.2](adr/0001-hostres-architecture.md)
-- Status: pending implementation (not found in `daemon/` or `policy/`)
+- Source: MORNING, `acceptance/step2/REPORT.md` open point 2, [ADR-0001 §5.2](adr/0001-hostres-architecture.md), `plan/f2-04j-writer-reads.md`
+- Status: active (implemented in step 4j with 10 s lag window)
 
 ### D-075 Acceptance tests run on deterministic time only
 - Date: 2026-11-27 · Decided by: orchestrator

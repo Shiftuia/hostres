@@ -63,33 +63,37 @@ type grantedAlertInfo struct {
 }
 
 type writerState struct {
-	epoch                 int64
-	instanceID            string
-	bootID                string
-	startedAtMs           int64
-	hasGPU                bool
-	renderMinor           *int
-	lastValidMem          memSnapshot
-	sessionDeadlines      map[string]int64
-	sessionExpiredPending map[string]bool
-	sessionGen            map[string]uint64
-	sliceGen              map[string]uint64
-	leaseGrantedBoot      map[string]int64
-	leasePublished        map[string][]policy.Reason
-	queuedAlerts          map[string]queuedAlertInfo
-	grantedAlerts         map[string]grantedAlertInfo
-	drainingAlerts        map[string]drainingAlertInfo
-	lastPassNextMs        int64
-	gpuLockDelayUntilBoot int64
-	clockAnchorWallMs     int64
-	clockAnchorBootMs     int64
-	hasRebased            bool
-	lastRebaseBootMs      int64
-	lastGCBootMs          int64
-	metricsClasses        contractv1.MetricsClasses
-	metricsAlerts         map[contractv1.Kind]int
-	hasLastEventSeq       bool
-	lastEventSeq          int64
+	epoch                   int64
+	instanceID              string
+	bootID                  string
+	startedAtMs             int64
+	hasGPU                  bool
+	renderMinor             *int
+	lastValidMem            memSnapshot
+	sessionDeadlines        map[string]int64
+	sessionPendingEnd       map[string]contractv1.SessionEndReason
+	leaseGrantedBoot        map[string]int64
+	leasePublished          map[string][]policy.Reason
+	queuedAlerts            map[string]queuedAlertInfo
+	grantedAlerts           map[string]grantedAlertInfo
+	drainingAlerts          map[string]drainingAlertInfo
+	recentMemGrantDeadlines map[string]int64
+	hasQueuedLeases         bool
+	lastPassNextMs          int64
+	gpuLockDelayUntilBoot   int64
+	clockAnchorWallMs       int64
+	clockAnchorBootMs       int64
+	hasRebased              bool
+	lastRebaseBootMs        int64
+	lastGCBootMs            int64
+	metricsClasses          contractv1.MetricsClasses
+	metricsAlerts           map[contractv1.Kind]int
+	hasLastEventSeq         bool
+	lastEventSeq            int64
+	cpuCapacity             int
+	paused                  map[enum.Class]bool
+	switches                []contractv1.SwitchRecord
+	sessionHolders          map[string]string
 
 	// Cgroup-mode state owned by the writer goroutine.
 	recovering                  bool
@@ -106,10 +110,9 @@ type writerState struct {
 	recoveredPrepCharges        map[string]orphanCharge
 	orphanCharges               map[string]orphanCharge
 	prepWaitCh                  chan writerResp
-	prepLaunchedID              string
+	prepLaunchedOpID            uint64
 	leaseRetryAt                map[string]int64
 	leaseMemBaseline            map[string]sliceMemEvents
-	sliceRemovalGen             map[string]uint64
 	leaseCgroupID               map[string]cgroupIdentity
 	leaseCountersLost           map[string]bool
 	nextGPUScanBootMs           int64
@@ -123,26 +126,27 @@ type writerState struct {
 
 func newWriterState() writerState {
 	return writerState{
-		sessionDeadlines:      make(map[string]int64),
-		sessionExpiredPending: make(map[string]bool),
-		sessionGen:            make(map[string]uint64),
-		sliceGen:              make(map[string]uint64),
-		leaseGrantedBoot:      make(map[string]int64),
-		leasePublished:    make(map[string][]policy.Reason),
-		queuedAlerts:      make(map[string]queuedAlertInfo),
-		grantedAlerts:     make(map[string]grantedAlertInfo),
-		drainingAlerts:    make(map[string]drainingAlertInfo),
-		metricsAlerts:        make(map[contractv1.Kind]int),
-		recoveredPrepCharges: make(map[string]orphanCharge),
-		orphanCharges:        make(map[string]orphanCharge),
-		leaseRetryAt:      make(map[string]int64),
-		leaseMemBaseline:  make(map[string]sliceMemEvents),
-		sliceRemovalGen:   make(map[string]uint64),
-		leaseCgroupID:     make(map[string]cgroupIdentity),
-		leaseCountersLost: make(map[string]bool),
-		gpuHolders:        make(map[gpuHolderKey]trackedGPUHolder),
-		unleasedSlices:    make(map[string]contractv1.UnleasedSlice),
-		gpuScanOK:         true,
+		sessionDeadlines:        make(map[string]int64),
+		sessionPendingEnd:       make(map[string]contractv1.SessionEndReason),
+		leaseGrantedBoot:        make(map[string]int64),
+		leasePublished:          make(map[string][]policy.Reason),
+		queuedAlerts:            make(map[string]queuedAlertInfo),
+		grantedAlerts:           make(map[string]grantedAlertInfo),
+		drainingAlerts:          make(map[string]drainingAlertInfo),
+		recentMemGrantDeadlines: make(map[string]int64),
+		metricsAlerts:           make(map[contractv1.Kind]int),
+		cpuCapacity:             defaultCPUCapacity,
+		paused:                  make(map[enum.Class]bool),
+		sessionHolders:          make(map[string]string),
+		recoveredPrepCharges:    make(map[string]orphanCharge),
+		orphanCharges:           make(map[string]orphanCharge),
+		leaseRetryAt:            make(map[string]int64),
+		leaseMemBaseline:        make(map[string]sliceMemEvents),
+		leaseCgroupID:           make(map[string]cgroupIdentity),
+		leaseCountersLost:       make(map[string]bool),
+		gpuHolders:              make(map[gpuHolderKey]trackedGPUHolder),
+		unleasedSlices:          make(map[string]contractv1.UnleasedSlice),
+		gpuScanOK:               true,
 		gpuScan: contractv1.StatusCapacityGPUScan{
 			ScanScope: contractv1.StatusCapacityGPUScanScanScopeUnavailable,
 			Unleased:  []contractv1.UnleasedGPUHolder{},
@@ -176,17 +180,9 @@ func (ws writerState) clone() writerState {
 	for k, v := range ws.sessionDeadlines {
 		cp.sessionDeadlines[k] = v
 	}
-	cp.sessionExpiredPending = make(map[string]bool, len(ws.sessionExpiredPending))
-	for k, v := range ws.sessionExpiredPending {
-		cp.sessionExpiredPending[k] = v
-	}
-	cp.sessionGen = make(map[string]uint64, len(ws.sessionGen))
-	for k, v := range ws.sessionGen {
-		cp.sessionGen[k] = v
-	}
-	cp.sliceGen = make(map[string]uint64, len(ws.sliceGen))
-	for k, v := range ws.sliceGen {
-		cp.sliceGen[k] = v
+	cp.sessionPendingEnd = make(map[string]contractv1.SessionEndReason, len(ws.sessionPendingEnd))
+	for k, v := range ws.sessionPendingEnd {
+		cp.sessionPendingEnd[k] = v
 	}
 	cp.leaseGrantedBoot = make(map[string]int64, len(ws.leaseGrantedBoot))
 	for k, v := range ws.leaseGrantedBoot {
@@ -208,9 +204,22 @@ func (ws writerState) clone() writerState {
 	for k, v := range ws.drainingAlerts {
 		cp.drainingAlerts[k] = v
 	}
+	cp.recentMemGrantDeadlines = make(map[string]int64, len(ws.recentMemGrantDeadlines))
+	for k, v := range ws.recentMemGrantDeadlines {
+		cp.recentMemGrantDeadlines[k] = v
+	}
 	cp.metricsAlerts = make(map[contractv1.Kind]int, len(ws.metricsAlerts))
 	for k, v := range ws.metricsAlerts {
 		cp.metricsAlerts[k] = v
+	}
+	cp.paused = make(map[enum.Class]bool, len(ws.paused))
+	for k, v := range ws.paused {
+		cp.paused[k] = v
+	}
+	cp.switches = slices.Clone(ws.switches)
+	cp.sessionHolders = make(map[string]string, len(ws.sessionHolders))
+	for k, v := range ws.sessionHolders {
+		cp.sessionHolders[k] = v
 	}
 	cp.leaseRetryAt = make(map[string]int64, len(ws.leaseRetryAt))
 	for k, v := range ws.leaseRetryAt {
@@ -219,10 +228,6 @@ func (ws writerState) clone() writerState {
 	cp.leaseMemBaseline = make(map[string]sliceMemEvents, len(ws.leaseMemBaseline))
 	for k, v := range ws.leaseMemBaseline {
 		cp.leaseMemBaseline[k] = v
-	}
-	cp.sliceRemovalGen = make(map[string]uint64, len(ws.sliceRemovalGen))
-	for k, v := range ws.sliceRemovalGen {
-		cp.sliceRemovalGen[k] = v
 	}
 	cp.leaseCgroupID = make(map[string]cgroupIdentity, len(ws.leaseCgroupID))
 	for k, v := range ws.leaseCgroupID {
@@ -323,11 +328,7 @@ func sameReasonDigest(a, b []policy.Reason) bool {
 	return true
 }
 
-func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerState) (*readSnapshot, error) {
-	cpuCap, paused, switchRecs, err := loadSwitchState(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
+func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerState, nowBootMs int64) (*readSnapshot, error) {
 	activeLeases, err := store.NewQueries(tx).ListActiveLeases(ctx)
 	if err != nil {
 		return nil, err
@@ -336,10 +337,56 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 	if err != nil {
 		return nil, err
 	}
-	holders, err := loadActiveSessionHolders(ctx, tx)
-	if err != nil {
-		return nil, err
+	return d.captureSnapshotFromDataTx(ctx, tx, ws, activeLeases, waitsByLease, nowBootMs)
+}
+
+func (d *Daemon) captureSnapshotFromDataTx(
+	ctx context.Context,
+	tx store.Tx,
+	ws *writerState,
+	activeLeases []store.Lease,
+	waitsByLease map[string]map[enum.WaitReason]int64,
+	nowBootMs int64,
+) (*readSnapshot, error) {
+	d.refreshAlertsFromData(ctx, tx, ws, activeLeases, waitsByLease, nowBootMs)
+	holders := make(map[string]string, len(activeLeases))
+	missingHolder := false
+	for _, l := range activeLeases {
+		if h, ok := ws.sessionHolders[l.SessionID]; ok {
+			holders[l.SessionID] = h
+		} else {
+			missingHolder = true
+			break
+		}
 	}
+	if missingHolder {
+		var err error
+		holders, err = loadActiveSessionHolders(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		for sid, h := range holders {
+			ws.sessionHolders[sid] = h
+		}
+	}
+	// Prune holders for sessions that are neither active nor owning an active lease.
+	for sid := range ws.sessionHolders {
+		if _, alive := ws.sessionDeadlines[sid]; alive {
+			continue
+		}
+		if _, pending := ws.sessionPendingEnd[sid]; pending {
+			continue
+		}
+		if _, hasLease := holders[sid]; hasLease {
+			continue
+		}
+		delete(ws.sessionHolders, sid)
+	}
+	pausedCopy := make(map[enum.Class]bool, len(ws.paused))
+	for k, v := range ws.paused {
+		pausedCopy[k] = v
+	}
+	switchRecs := slices.Clone(ws.switches)
 	// R5-2: metrics counters are kept incrementally in writer memory (rebuilt once in phase A);
 	// captureSnapshotTx never scans the events table.
 	metricsClasses := ws.metricsClasses
@@ -385,18 +432,6 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 	for k, v := range ws.leaseRetryAt {
 		retryAt[k] = v
 	}
-	removalGen := make(map[string]uint64, len(ws.sliceRemovalGen))
-	for k, v := range ws.sliceRemovalGen {
-		removalGen[k] = v
-	}
-	sliceGen := make(map[string]uint64, len(ws.sliceGen))
-	for k, v := range ws.sliceGen {
-		sliceGen[k] = v
-	}
-	sessionGen := make(map[string]uint64, len(ws.sessionGen))
-	for k, v := range ws.sessionGen {
-		sessionGen[k] = v
-	}
 	sessDeadlines := make(map[string]int64, len(ws.sessionDeadlines))
 	for k, v := range ws.sessionDeadlines {
 		sessDeadlines[k] = v
@@ -425,14 +460,11 @@ func (d *Daemon) captureSnapshotTx(ctx context.Context, tx store.Tx, ws *writerS
 		gpuScanOK:               ws.gpuScanOK,
 		gpuScan:                 cloneGPUScan(ws.gpuScan),
 		unleasedSlices:          sortedUnleasedSlices(ws.unleasedSlices),
-		sliceRemovalGen:         removalGen,
-		sliceGen:                sliceGen,
-		sessionGen:              sessionGen,
 		sessionDeadlines:        sessDeadlines,
 		hasPendingInvalidations: d.hasPendingInvalidations(),
 		nextGPUScanBootMs:       ws.nextGPUScanBootMs,
-		cpuCapacity:             cpuCap,
-		paused:                  paused,
+		cpuCapacity:             ws.cpuCapacity,
+		paused:                  pausedCopy,
 		switches:                switchRecs,
 		activeLeases:            activeLeases,
 		sessionHolders:          holders,
@@ -452,7 +484,6 @@ type writerCmdKind int
 
 const (
 	cmdSyncDueWork writerCmdKind = iota
-	cmdTimerDueWork
 	cmdOpenSession
 	cmdHeartbeat
 	cmdCloseSession
@@ -461,33 +492,26 @@ const (
 	cmdConfirmLease
 	cmdSetSwitch
 	cmdRevokeLease
-	cmdFinishPhaseB
+	cmdApplyPhaseBBatch
+	cmdPlanPhaseBOrphans
+	cmdApplyPhaseBOrphans
+	cmdCommitPhaseB
 	cmdFinishPrep
 	cmdFinishPrepCleanup
 	cmdPrepCleanupAlert
 	cmdGPUScanResult
-	cmdApplyLiveReconcile
-	cmdApplyPeriodicReinspect
+	cmdApplyLiveReconcileBatch
+	cmdApplyLiveOrphans
+	cmdApplyPeriodicBatch
 	cmdSliceRemoved
 	cmdWatcherRescan
-	cmdCgroupEventsResult
-	cmdMemoryEventsResult
+	cmdCgroupEventsHint
+	cmdMemoryEventsHint
 )
 
 type writerReq struct {
 	ctx  context.Context
 	kind writerCmdKind
-	mem  memSnapshot
-
-	// Pre-read host observations supplied by caller/worker goroutines (never read on writer, R6-14).
-	dueReads       dueHostReads
-	hasReleaseObs  bool
-	releaseObs     sliceObservation
-	hasCloseObs    bool
-	closeObs       map[string]sliceObservation
-	hasRevokeObs   bool
-	revokeObs      sliceObservation
-	finalReadRound bool
 
 	// Payload fields per command.
 	sessionOpen       contractv1.SessionOpen
@@ -498,30 +522,34 @@ type writerReq struct {
 	leaseID           string
 	releaseReq        contractv1.ReleaseRequest
 	peerPID           int
-	callerCgroup      string
+	peerPin           *peerPin
 	switchSet         contractv1.SwitchSet
 	revokeReq         contractv1.RevokeRequest
 	expectedTokenHash []byte
-	phaseBResult      phaseBResult
-	prepFinish        prepFinishData
+	gpuScanRes        gpuScanResultPayload
+	phaseBBatch       phaseBBatchHint
+	phaseBPlanOrphans phaseBPlanOrphansReq
+	phaseBOrphans     phaseBOrphanBatchHint
+	phaseBCommit      phaseBCommitReq
+	prepFinish        prepFinishHint
 	prepCleanupDone   prepCleanupDonePayload
 	prepCleanupAlert  prepCleanupAlertPayload
-	reconcileResult   liveReconcileResult
-	periodicResult    periodicReinspectResult
-	sliceRemovedEv    sliceRemovedPayload
+	liveBatch         liveReconcileBatchHint
+	liveOrphans       liveOrphanBatchHint
+	periodicBatch     periodicBatchHint
+	sliceRemovedEv    sliceRemovedHint
 	watcherRescanGen  uint64
-	cgroupEventsEv    cgroupEventsPayload
-	memoryEventsEv    memoryEventsPayload
+	cgroupEventsEv    cgroupEventsHint
+	memoryEventsEv    memoryEventsHint
 
 	resp chan writerResp
 }
 
 type writerResp struct {
-	status   int
-	body     any
-	apiErr   *apiError
-	waitCh   <-chan writerResp
-	needRead *hostReadRequest
+	status int
+	body   any
+	apiErr *apiError
+	waitCh <-chan writerResp
 }
 
 func isExternalHTTPCmd(k writerCmdKind) bool {
@@ -532,6 +560,16 @@ func isExternalHTTPCmd(k writerCmdKind) bool {
 	default:
 		return false
 	}
+}
+
+// readMemInWriter samples /proc/meminfo synchronously inside the writer turn (D-097).
+// On read error it falls back to the last valid reading so admission degrades cleanly.
+func (d *Daemon) readMemInWriter() memSnapshot {
+	if m, err := readMemInfo(d.opts.ProcFS); err == nil && m.totalMiB > 0 {
+		d.ws.lastValidMem = m
+		return m
+	}
+	return d.ws.lastValidMem
 }
 
 func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
@@ -545,67 +583,57 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 		}
 	}
 
-	const maxHostReadRounds = 8
-	for round := 0; round < maxHostReadRounds; round++ {
-		req.ctx = ctx
-		req.finalReadRound = round == maxHostReadRounds-1
-		req.resp = make(chan writerResp, 1)
-		select {
-		case d.cmdCh <- req:
-			if d.onCmdQueued != nil {
-				d.onCmdQueued()
-			}
-		case <-d.stopCh:
-			return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
-		case <-ctx.Done():
-			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
+	req.ctx = ctx
+	req.resp = make(chan writerResp, 1)
+	select {
+	case d.cmdCh <- req:
+		if d.onCmdQueued != nil {
+			d.onCmdQueued()
 		}
-		// Once queued to the writer, never answer daemon_recovering: only the committed result or internal.
-		var res writerResp
+	case <-d.stopCh:
+		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
+	case <-ctx.Done():
+		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
+	}
+	// Once queued to the writer, never answer daemon_recovering: only the committed result or internal.
+	var res writerResp
+	select {
+	case res = <-req.resp:
+	case <-d.writerDone:
 		select {
 		case res = <-req.resp:
-		case <-d.writerDone:
-			select {
-			case res = <-req.resp:
-			default:
-				return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}}
-			}
-		case <-ctx.Done():
-			select {
-			case res = <-req.resp:
-			default:
-				return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
-			}
+		default:
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}}
 		}
-		if res.needRead != nil {
-			// R6-14: Execute requested host reads on the caller/worker goroutine, never on the writer.
-			d.executeHostReadRequest(*res.needRead, &req)
-			continue
+	case <-ctx.Done():
+		select {
+		case res = <-req.resp:
+		default:
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
 		}
-		if res.waitCh == nil {
-			return res
-		}
-		// Wait outside the writer for the preparation's committed outcome (pinned rule 3).
+	}
+	if res.waitCh == nil {
+		return res
+	}
+	// Wait outside the writer for the preparation's committed outcome (pinned rule 3).
+	select {
+	case finalRes := <-res.waitCh:
+		return finalRes
+	case <-d.writerDone:
 		select {
 		case finalRes := <-res.waitCh:
 			return finalRes
-		case <-d.writerDone:
-			select {
-			case finalRes := <-res.waitCh:
-				return finalRes
-			default:
-				return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}}
-			}
-		case <-ctx.Done():
-			select {
-			case finalRes := <-res.waitCh:
-				return finalRes
-			default:
-				return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
-			}
+		default:
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}}
+		}
+	case <-ctx.Done():
+		select {
+		case finalRes := <-res.waitCh:
+			return finalRes
+		default:
+			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
 		}
 	}
-	return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "host read retry limit exceeded"}}
 }
 
 // runPhaseA commits reclaim phase A in a single store.Write transaction (ADR-0001 §8).
@@ -647,7 +675,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 		}
 	}
 
-	var toStop []cleanupReq
 	var committedSnap *readSnapshot
 	err = d.storeWrite(ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
@@ -725,15 +752,15 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 			return err
 		}
 		for _, s := range activeSessions {
-			ws.sessionGen[s.ID] = uint64(s.Gen)
+			ws.sessionHolders[s.ID] = s.Holder
 		}
-		sliceGens, err := q.ListSliceGenerations(ctx)
+		cpuCap, paused, switchRecs, err := loadSwitchState(ctx, tx)
 		if err != nil {
 			return err
 		}
-		for _, sg := range sliceGens {
-			ws.sliceGen[sg.Unit] = uint64(sg.Gen)
-		}
+		ws.cpuCapacity = cpuCap
+		ws.paused = paused
+		ws.switches = switchRecs
 		activeLeases, err := q.ListActiveLeases(ctx)
 		if err != nil {
 			return err
@@ -745,22 +772,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 			// Reset (new boot or manager restarted): GPU lock delay treated as elapsed (R4-1);
 			// all persisted cgroup orphans and preparations are gone.
 			ws.gpuLockDelayUntilBoot = 0
-			if d.cfg.Mode == contractv1.ModeCgroup {
-				if orphans, oerr := q.ListOrphanSlices(ctx); oerr == nil {
-					for _, o := range orphans {
-						if _, err := bumpSliceGenTx(ctx, tx, &ws, o.Unit); err != nil {
-							return err
-						}
-					}
-				}
-				if preps, perr := q.ListSlicePreparations(ctx); perr == nil {
-					for _, p := range preps {
-						if _, err := bumpSliceGenTx(ctx, tx, &ws, p.Unit); err != nil {
-							return err
-						}
-					}
-				}
-			}
 			if err := q.ClearOrphanSlices(ctx); err != nil {
 				return err
 			}
@@ -770,11 +781,10 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 
 			for _, s := range activeSessions {
 				if _, err := tx.ExecContext(ctx, `
-					UPDATE sessions SET state = 'expired', end_reason = 'host_reboot', ended_at_ms = ?, gen = gen + 1
+					UPDATE sessions SET state = 'expired', end_reason = 'host_reboot', pending_end_reason = NULL, ended_at_ms = ?
 					WHERE id = ? AND state = 'active'`, nowWallMs, s.ID); err != nil {
 					return err
 				}
-				ws.sessionGen[s.ID]++
 				er := contractv1.SessionEndReasonHostReboot
 				if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindSessionExpired, nil, &s.ID, contractv1.SessionPayload{
 					Tenant:    enum.Tenant(s.Tenant),
@@ -819,11 +829,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 					WHERE id = ? AND state = 'queued'`, nowWallMs, l.ID); err != nil {
 					return err
 				}
-				if d.cfg.Mode == contractv1.ModeCgroup {
-					if _, err := bumpSliceGenTx(ctx, tx, &ws, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
-						return err
-					}
-				}
 				waited := int(sumWaitMap(waits))
 				wm := buildWaitMsByReason(waits)
 				if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindLeaseCancelled, &l.ID, &l.SessionID, contractv1.TransitionPayload{
@@ -859,11 +864,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 					WHERE id = ? AND state IN ('granted', 'draining')`, nowWallMs, l.ID); err != nil {
 					return err
 				}
-				if d.cfg.Mode == contractv1.ModeCgroup {
-					if _, err := bumpSliceGenTx(ctx, tx, &ws, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
-						return err
-					}
-				}
 				if err := q.InsertUsageReceipt(ctx, store.InsertUsageReceiptParams{
 					LeaseID:       l.ID,
 					Measured:      0,
@@ -898,16 +898,26 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 				leasesEnded++
 			}
 		} else {
-			// Same boot, same manager: expire dead peer-bound sessions and renew surviving active sessions.
+			// Same boot, same manager: handle dead peers and durable pending_end_reason, then renew surviving sessions.
 			deadSessionIDs := make(map[string]bool)
 			for _, s := range activeSessions {
 				if s.BindPeer != 0 && peerProbe.deadSessions[s.ID] {
+					if d.cfg.Mode == contractv1.ModeCgroup {
+						// D-095, D-097: persist pending_end_reason='peer_exited' in Phase A and defer
+						// terminal session/lease expiry until after Phase B commits reclaim_done.
+						if _, err := tx.ExecContext(ctx, `
+							UPDATE sessions SET pending_end_reason = 'peer_exited'
+							WHERE id = ? AND state = 'active'`, s.ID); err != nil {
+							return err
+						}
+						ws.sessionPendingEnd[s.ID] = contractv1.SessionEndReasonPeerExited
+						continue
+					}
 					if _, err := tx.ExecContext(ctx, `
-						UPDATE sessions SET state = 'expired', end_reason = 'peer_exited', ended_at_ms = ?, gen = gen + 1
+						UPDATE sessions SET state = 'expired', end_reason = 'peer_exited', pending_end_reason = NULL, ended_at_ms = ?
 						WHERE id = ? AND state = 'active'`, nowWallMs, s.ID); err != nil {
 						return err
 					}
-					ws.sessionGen[s.ID]++
 					er := contractv1.SessionEndReasonPeerExited
 					if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindSessionExpired, nil, &s.ID, contractv1.SessionPayload{
 						Tenant:    enum.Tenant(s.Tenant),
@@ -922,12 +932,16 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 					sessionsEnded++
 					continue
 				}
+				if s.PendingEndReason.Valid {
+					// Review 0016 #3: never revive a session with a committed pending_end_reason across restart.
+					ws.sessionPendingEnd[s.ID] = contractv1.SessionEndReason(s.PendingEndReason.String)
+					continue
+				}
 				newExpWall := nowWallMs + s.TtlS*1000
 				if _, err := tx.ExecContext(ctx, `
-					UPDATE sessions SET expires_at_ms = ?, gen = gen + 1 WHERE id = ? AND state = 'active'`, newExpWall, s.ID); err != nil {
+					UPDATE sessions SET expires_at_ms = ? WHERE id = ? AND state = 'active'`, newExpWall, s.ID); err != nil {
 					return err
 				}
-				ws.sessionGen[s.ID]++
 				ws.sessionDeadlines[s.ID] = nowBootMs + s.TtlS*1000
 				sessionsRenewed++
 			}
@@ -965,38 +979,10 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 						}
 					}
 					if deadSessionIDs[l.SessionID] && contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
-						if d.cfg.Mode == contractv1.ModeCgroup {
-							obs := peerProbe.leaseState[l.ID]
-							// R6-1: Fail closed on populated or unknown cgroup.events.
-							switch obs.pop {
-							case popPopulated, popUnknown:
-								if obs.identityReplaced || (obs.cgID.valid && ws.leaseCgroupID[l.ID].replacedBy(obs.cgID)) {
-									ws.leaseCountersLost[l.ID] = true
-									if err := persistLeaseCountersLostTx(ctx, tx, l.ID); err != nil {
-										return err
-									}
-								}
-								if err := d.transitionToDrainingTx(ctx, tx, idSrc, &ws, l, enum.EndReasonSessionExpired, nil, nowBootMs, nowWallMs); err != nil {
-									return err
-								}
-							case popEmpty:
-								if err := d.endGrantedLeaseWithObservationTx(ctx, tx, idSrc, &ws, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, obs, true, nowBootMs, nowWallMs); err != nil {
-									return err
-								}
-								toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
-								leasesEnded++
-							case popAbsent:
-								if err := d.endGrantedLeaseWithObservationTx(ctx, tx, idSrc, &ws, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, obs, true, nowBootMs, nowWallMs); err != nil {
-									return err
-								}
-								leasesEnded++
-							}
-						} else {
-							if err := d.endGrantedLeaseTx(ctx, tx, idSrc, &ws, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, nowBootMs, nowWallMs); err != nil {
-								return err
-							}
-							leasesEnded++
+						if err := d.endGrantedLeaseTx(ctx, tx, idSrc, &ws, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, nowBootMs, nowWallMs); err != nil {
+							return err
 						}
+						leasesEnded++
 						continue
 					}
 					// Keep hold_overdue and lease_zombie alert rearming separate from usage accounting (ADR-0001 §2, R4-2).
@@ -1140,9 +1126,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 			ws.phaseALeasesEnded = leasesEnded
 		}
 
-		if err := d.refreshAlertsTx(ctx, tx, &ws, nowBootMs); err != nil {
-			return err
-		}
 		// R5-2: rebuild incremental metrics counters once in phase A from the current epoch's events.
 		if err := rebuildMetricsSinceStartTx(ctx, tx, &ws); err != nil {
 			return err
@@ -1151,7 +1134,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		committedSnap, err = d.captureSnapshotTx(ctx, tx, &ws)
+		committedSnap, err = d.captureSnapshotTx(ctx, tx, &ws, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -1163,9 +1146,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, facts hostFacts, peerProbe peerP
 	d.snap.Store(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
-	for _, cr := range toStop {
-		d.enqueueStopSlice(cr)
-	}
 	return nil
 }
 
@@ -1181,32 +1161,6 @@ func loadDrainingStartWallMs(ctx context.Context, tx store.Tx, leaseID string, f
 	return atMs
 }
 
-func (d *Daemon) buildTimerHostReadRequest(nowBootMs int64) hostReadRequest {
-	req := hostReadRequest{readMem: true}
-	if d.cfg.Mode != contractv1.ModeCgroup || d.ws.recovering {
-		return req
-	}
-	// GPU scans run separately so a slow /proc walk never delays expiry.
-	snap := d.snap.Load()
-	if snap == nil {
-		return req
-	}
-	for _, l := range snap.activeLeases {
-		st := contractv1.LeaseState(l.State)
-		if st == contractv1.LeaseStateGranted {
-			if d.isSessionDeadlineElapsed(l.SessionID, nowBootMs) {
-				if req.expLeaseSlices == nil {
-					req.expLeaseSlices = make(map[string]string)
-					req.expLeaseSessions = make(map[string]string)
-				}
-				req.expLeaseSlices[l.ID] = leaseSliceName(enum.Class(l.Class), l.ID)
-				req.expLeaseSessions[l.ID] = l.SessionID
-			}
-		}
-	}
-	return req
-}
-
 func (d *Daemon) writerLoop() {
 	defer close(d.writerDone)
 
@@ -1214,7 +1168,6 @@ func (d *Daemon) writerLoop() {
 	var timerCh <-chan struct{}
 	var retryBackoffMs int64
 	var retryAtBootMs int64
-	var timerHostInFlight bool
 	var gpuScanInFlight bool
 
 	setRetry := func(backoffMs, atMs int64) {
@@ -1244,7 +1197,7 @@ func (d *Daemon) writerLoop() {
 			timer = nil
 			timerCh = nil
 		}
-		if d.hasPanicFailure() || timerHostInFlight {
+		if d.hasPanicFailure() {
 			return
 		}
 		nowBootMs := d.opts.Clock.Boot().Milliseconds()
@@ -1294,8 +1247,8 @@ func (d *Daemon) writerLoop() {
 		case <-timerCh:
 			timer = nil
 			timerCh = nil
-			// R6-14, R7-8: Writer never reads ProcFS/CgroupFS; dispatch GPU scans independently
-			// of non-GPU timer host reads so a slow /proc walk cannot delay expiries/timeouts.
+			// Dispatch slow /proc/*/fd GPU scans to gpuScanWorkerLoop so they never block due work;
+			// run non-GPU due work (including synchronous cgroupfs/meminfo reads per D-097) on the writer.
 			nowBootMs := d.opts.Clock.Boot().Milliseconds()
 			nowWallMs := d.opts.Clock.Wall().UnixMilli()
 			if d.cfg.Mode == contractv1.ModeCgroup && d.ws.hasGPU && !gpuScanInFlight &&
@@ -1312,28 +1265,25 @@ func (d *Daemon) writerLoop() {
 			reconcileDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering &&
 				nowBootMs-d.ws.lastReconcileBootMs >= liveReconcileIntervalMs
 			if retryAtBootMs > 0 || periodicDue || reconcileDue || d.hasNonGPUDueWork(nowBootMs, nowWallMs) {
-				hreq := d.buildTimerHostReadRequest(nowBootMs)
-				select {
-				case d.timerHostWorkCh <- hreq:
-					timerHostInFlight = true
-				default:
-					// A timer host read is already queued; it will deliver cmdTimerDueWork and rearm.
-					timerHostInFlight = true
+				err := d.runDueWorkIfNeeded(d.lifeCtx)
+				if d.isStopping() {
+					drainOnStop()
+					return
 				}
-			} else {
-				rearm()
+				if err != nil {
+					if d.lifeCtx.Err() == nil {
+						bumpBackoff()
+					}
+				} else if !d.hasPendingInvalidations() {
+					setRetry(0, 0)
+				}
 			}
+			rearm()
 		case req := <-d.cmdCh:
-			if req.kind == cmdTimerDueWork {
-				timerHostInFlight = false
-			}
 			if req.kind == cmdGPUScanResult {
 				gpuScanInFlight = false
 			}
-			if req.mem.totalMiB > 0 {
-				d.ws.lastValidMem = req.mem
-			}
-			if req.kind == cmdSyncDueWork || req.kind == cmdTimerDueWork {
+			if req.kind == cmdSyncDueWork {
 				if retryAtBootMs > 0 && d.opts.Clock.Boot().Milliseconds() < retryAtBootMs {
 					req.resp <- writerResp{status: http.StatusOK}
 					rearm()
@@ -1351,16 +1301,11 @@ func (d *Daemon) writerLoop() {
 				drainOnStop()
 				return
 			}
-			if res.needRead != nil {
-				req.resp <- res
-				rearm()
-				continue
-			}
 			isInternalErr := res.apiErr != nil && res.apiErr.code == contractv1.ErrorCodeInternal
 			ctxCanceled := req.ctx != nil && req.ctx.Err() != nil
 			switch req.kind {
-			case cmdSyncDueWork, cmdTimerDueWork, cmdGPUScanResult, cmdCgroupEventsResult, cmdMemoryEventsResult,
-				cmdSliceRemoved, cmdWatcherRescan, cmdApplyPeriodicReinspect, cmdFinishPrep, cmdFinishPrepCleanup, cmdPrepCleanupAlert:
+			case cmdSyncDueWork, cmdGPUScanResult, cmdCgroupEventsHint, cmdMemoryEventsHint,
+				cmdSliceRemoved, cmdWatcherRescan, cmdApplyPeriodicBatch, cmdFinishPrep, cmdFinishPrepCleanup, cmdPrepCleanupAlert:
 				if isInternalErr {
 					if !ctxCanceled {
 						bumpBackoff()
@@ -1401,7 +1346,15 @@ func (d *Daemon) nextTimerDeadlineMsForLoop(ws *writerState, skipGPUScan bool) (
 		}
 	}
 	if d.cfg.Mode != contractv1.ModeCgroup || !ws.recovering {
+		if len(ws.sessionPendingEnd) > 0 {
+			return 1, true
+		}
 		for _, dl := range ws.sessionDeadlines {
+			setMin(dl)
+		}
+	}
+	if ws.hasQueuedLeases {
+		for _, dl := range ws.recentMemGrantDeadlines {
 			setMin(dl)
 		}
 	}
@@ -1444,57 +1397,10 @@ func (d *Daemon) nextTimerDeadlineMsForLoop(ws *writerState, skipGPUScan bool) (
 }
 
 func (d *Daemon) hasDueWork(nowBootMs, nowWallMs int64) bool {
-	if d.hasPendingInvalidations() {
+	if d.hasNonPeriodicDueWork(nowBootMs, nowWallMs) {
 		return true
-	}
-	expectedWall := d.ws.clockAnchorWallMs + (nowBootMs - d.ws.clockAnchorBootMs)
-	div := nowWallMs - expectedWall
-	if div > clockDivergenceThresholdMs || div < -clockDivergenceThresholdMs {
-		return true
-	}
-	if d.cfg.Mode != contractv1.ModeCgroup || !d.ws.recovering {
-		for _, dl := range d.ws.sessionDeadlines {
-			if dl <= nowBootMs {
-				return true
-			}
-		}
-	}
-	if d.ws.gpuLockDelayUntilBoot > 0 && nowBootMs >= d.ws.gpuLockDelayUntilBoot {
-		return true
-	}
-	if d.ws.lastPassNextMs > 0 && nowBootMs >= d.ws.lastPassNextMs {
-		return true
-	}
-	for _, rt := range d.ws.leaseRetryAt {
-		if rt > 0 && nowBootMs >= rt {
-			return true
-		}
-	}
-	waitAlertMs := int64(d.cfg.WaitAlertS) * 1000
-	for _, qa := range d.ws.queuedAlerts {
-		if qa.isPaused {
-			continue
-		}
-		eligible := qa.foldedNonPausedMs + max(int64(0), nowBootMs-qa.markMs)
-		if eligible >= waitAlertMs {
-			return true
-		}
-	}
-	for _, ga := range d.ws.grantedAlerts {
-		if max(int64(0), nowBootMs-ga.alertOriginBootMs) >= ga.maxHoldMs {
-			return true
-		}
-	}
-	drainAlertMs := int64(d.cfg.DrainAlertS) * 1000
-	for _, da := range d.ws.drainingAlerts {
-		if max(int64(0), nowBootMs-da.alertOriginBootMs) >= drainAlertMs {
-			return true
-		}
 	}
 	if d.cfg.Mode == contractv1.ModeCgroup {
-		if d.ws.hasGPU && d.ws.nextGPUScanBootMs > 0 && nowBootMs >= d.ws.nextGPUScanBootMs {
-			return true
-		}
 		if !d.ws.recovering && d.ws.hasChargedLeases && nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs {
 			return true
 		}
@@ -1502,20 +1408,16 @@ func (d *Daemon) hasDueWork(nowBootMs, nowWallMs int64) bool {
 			return true
 		}
 	}
-	return nowBootMs-d.ws.lastGCBootMs >= gcIntervalMs
+	return false
 }
 
-func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueReads dueHostReads, allowGPUScan bool, finalReadRound bool) (*hostReadRequest, error) {
+func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
-	if mem.totalMiB <= 0 {
-		mem = d.ws.lastValidMem
-	}
-
 	if !d.hasDueWork(nowBootMs, nowWallMs) {
-		return nil, nil
+		return nil
 	}
 
 	// 10-minute live reconcile trigger (cgroup mode, no DB write needed here).
@@ -1524,145 +1426,29 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 		d.publishSnapshotNoTx()
 		d.triggerReconcile()
 		if !d.hasDueWork(nowBootMs, nowWallMs) {
-			return nil, nil
+			return nil
 		}
 	}
 
 	periodicDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering && d.ws.hasChargedLeases &&
 		nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs
 
-	gpuScanDue := allowGPUScan && d.cfg.Mode == contractv1.ModeCgroup && d.ws.hasGPU &&
-		d.ws.nextGPUScanBootMs > 0 && nowBootMs >= d.ws.nextGPUScanBootMs
-
-	// Check if ONLY periodic reinspect was due (no DB write, no host read on writer).
-	if periodicDue && !gpuScanDue && !d.hasNonPeriodicDueWork(nowBootMs, nowWallMs) {
-		d.ws.lastPeriodicReinspectBootMs = nowBootMs
-		d.publishSnapshotNoTx()
-		d.triggerPeriodicReinspect()
-		return nil, nil
-	}
-
-	// If GPU scan or cgroup due-work needs host observations not yet supplied by a worker, request them (R6-14).
-	var needReq *hostReadRequest
-	ensureNeedReq := func() *hostReadRequest {
-		if needReq == nil {
-			needReq = &hostReadRequest{}
-		}
-		return needReq
-	}
-	if gpuScanDue && !dueReads.hasGPU {
-		ensureNeedReq().gpuScan = true
-	}
-
-	if d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering {
-		var expSIDs []string
-		for sid, dl := range d.ws.sessionDeadlines {
-			if dl <= nowBootMs || d.ws.sessionExpiredPending[sid] {
-				expSIDs = append(expSIDs, sid)
-			}
-		}
-		if len(expSIDs) > 0 {
-			var grantedToCheck []store.Lease
-			if err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
-				for _, sid := range expSIDs {
-					ls, err := listSessionActiveLeasesTx(ctx, tx, sid)
-					if err != nil {
-						return err
-					}
-					for _, l := range ls {
-						if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
-							grantedToCheck = append(grantedToCheck, l)
-						}
-					}
-				}
-				return nil
-			}); err != nil {
-				return nil, err
-			}
-			for _, l := range grantedToCheck {
-				sn := leaseSliceName(enum.Class(l.Class), l.ID)
-				obs, ok := dueReads.expLeases[l.ID]
-				stale := ok && (obs.sliceGen != d.ws.sliceGen[sn] ||
-					(obs.hasSessionGen && obs.sessionGen != d.ws.sessionGen[l.SessionID]))
-				if !ok || (stale && !finalReadRound) {
-					nr := ensureNeedReq()
-					if nr.expLeaseSlices == nil {
-						nr.expLeaseSlices = make(map[string]string)
-						nr.expLeaseSessions = make(map[string]string)
-					}
-					nr.expLeaseSlices[l.ID] = sn
-					nr.expLeaseSessions[l.ID] = l.SessionID
-				} else if stale {
-					obs.pop = popPopulated
-					dueReads.expLeases[l.ID] = obs
-				}
-			}
-		}
-	}
-	if needReq != nil {
-		return needReq, nil
-	}
-
-	// If GPU scan was skipped (allowGPUScan == false) and nothing else is due, return without a DB write.
-	if !gpuScanDue && !d.hasNonPeriodicDueWork(nowBootMs, nowWallMs) {
+	// Check if ONLY periodic reinspect was due (no DB write needed here).
+	if !d.hasNonPeriodicDueWork(nowBootMs, nowWallMs) {
 		if periodicDue {
 			d.ws.lastPeriodicReinspectBootMs = nowBootMs
 			d.publishSnapshotNoTx()
 			d.triggerPeriodicReinspect()
 		}
-		return nil, nil
-	}
-
-	// Ignore stale GPU scan results (R6-14).
-	applyGPU := gpuScanDue && dueReads.hasGPU && dueReads.gpuScanGen >= d.ws.lastGPUScanGen
-
-	// Check if ONLY the GPU scan was due and emits no event -> update snapshot without a DB write.
-	if applyGPU && !d.hasNonGPUDueWork(nowBootMs, nowWallMs) {
-		if dueReads.gpuScanErr != nil {
-			d.ws.gpuScanOK = false
-			d.ws.lastGPUScanGen = dueReads.gpuScanGen
-			d.ws.nextGPUScanBootMs = nowBootMs + gpuScanIntervalMs
-			if periodicDue {
-				d.ws.lastPeriodicReinspectBootMs = nowBootMs
-			}
-			d.publishSnapshotNoTx()
-			if periodicDue {
-				d.triggerPeriodicReinspect()
-			}
-			return nil, nil
-		}
-		snap := d.snap.Load()
-		var activeLeases []store.Lease
-		if snap != nil {
-			activeLeases = snap.activeLeases
-		}
-		unleased, nextTracked, emitDet, emitClr := classifyGPUHolders(d.opts.CgroupRoot, activeLeases, dueReads.gpuSamples, d.ws.gpuHolders, nowWallMs)
-		if !emitDet && !emitClr {
-			d.ws.gpuScanOK = true
-			d.ws.lastGPUScanGen = dueReads.gpuScanGen
-			d.ws.gpuHolders = nextTracked
-			d.ws.gpuScan = contractv1.StatusCapacityGPUScan{
-				ScanScope: contractv1.StatusCapacityGPUScanScanScopeOwnUid,
-				ScannedAt: tsFromMs(nowWallMs),
-				Unleased:  unleased,
-			}
-			d.ws.nextGPUScanBootMs = nowBootMs + gpuScanIntervalMs
-			if periodicDue {
-				d.ws.lastPeriodicReinspectBootMs = nowBootMs
-			}
-			d.publishSnapshotNoTx()
-			if periodicDue {
-				d.triggerPeriodicReinspect()
-			}
-			return nil, nil
-		}
+		return nil
 	}
 
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
+	mem := d.readMemInWriter()
 	pendingInvals := d.pendingDBInvalidations()
 	next := d.ws.clone()
 	epoch := next.epoch
@@ -1678,13 +1464,6 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 				UPDATE leases SET verified_epoch = NULL
 				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
 				return err
-			}
-			if d.cfg.Mode == contractv1.ModeCgroup {
-				if l, lerr := q.GetLeaseByID(ctx, lid); lerr == nil {
-					if _, err := bumpSliceGenTx(ctx, tx, &next, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
-						return err
-					}
-				}
 			}
 		}
 
@@ -1708,14 +1487,20 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 
 		// 2. Expired sessions (deterministic order; deferred until phase B commits in cgroup mode).
 		type expSess struct {
-			id string
-			dl int64
+			id     string
+			dl     int64
+			reason contractv1.SessionEndReason
 		}
 		var expired []expSess
 		if d.cfg.Mode != contractv1.ModeCgroup || !next.recovering {
+			seen := make(map[string]bool)
+			for sid, reason := range next.sessionPendingEnd {
+				seen[sid] = true
+				expired = append(expired, expSess{id: sid, dl: 0, reason: reason})
+			}
 			for sid, dl := range next.sessionDeadlines {
-				if dl <= nowBootMs || next.sessionExpiredPending[sid] {
-					expired = append(expired, expSess{id: sid, dl: dl})
+				if dl <= nowBootMs && !seen[sid] {
+					expired = append(expired, expSess{id: sid, dl: dl, reason: contractv1.SessionEndReasonTTLElapsed})
 				}
 			}
 		}
@@ -1731,23 +1516,28 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					delete(next.sessionDeadlines, es.id)
-					delete(next.sessionExpiredPending, es.id)
+					delete(next.sessionPendingEnd, es.id)
 					continue
 				}
 				return err
 			}
 			if contractv1.SessionState(sessRow.State) != contractv1.SessionStateActive {
 				delete(next.sessionDeadlines, es.id)
-				delete(next.sessionExpiredPending, es.id)
+				delete(next.sessionPendingEnd, es.id)
 				continue
 			}
+			er := es.reason
+			if sessRow.PendingEndReason.Valid {
+				er = contractv1.SessionEndReason(sessRow.PendingEndReason.String)
+			}
+			if er == "" {
+				er = contractv1.SessionEndReasonTTLElapsed
+			}
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE sessions SET state = 'expired', end_reason = 'ttl_elapsed', ended_at_ms = ?, gen = gen + 1
-				WHERE id = ? AND state = 'active'`, nowWallMs, es.id); err != nil {
+				UPDATE sessions SET state = 'expired', end_reason = ?, pending_end_reason = NULL, ended_at_ms = ?
+				WHERE id = ? AND state = 'active'`, string(er), nowWallMs, es.id); err != nil {
 				return err
 			}
-			next.sessionGen[es.id]++
-			er := contractv1.SessionEndReasonTTLElapsed
 			if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSessionExpired, nil, &es.id, contractv1.SessionPayload{
 				Tenant:    enum.Tenant(sessRow.Tenant),
 				Holder:    contractv1.Label(sessRow.Holder),
@@ -1758,7 +1548,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 				return err
 			}
 			delete(next.sessionDeadlines, es.id)
-			delete(next.sessionExpiredPending, es.id)
+			delete(next.sessionPendingEnd, es.id)
 
 			// End active leases of this session.
 			sessLeases, err := listSessionActiveLeasesTx(ctx, tx, es.id)
@@ -1774,8 +1564,9 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 					needPass = true
 				case contractv1.LeaseStateGranted:
 					if d.cfg.Mode == contractv1.ModeCgroup {
-						obs := dueReads.expLeases[l.ID]
-						// R6-1: Fail closed on populated or unknown cgroup.events.
+						sn := leaseSliceName(enum.Class(l.Class), l.ID)
+						obs := d.observeSliceForReleaseInWriter(sn)
+						// R6-1, D-097: Fail closed on populated or unknown cgroup.events.
 						switch obs.pop {
 						case popPopulated, popUnknown:
 							if obs.identityReplaced || (obs.cgID.valid && next.leaseCgroupID[l.ID].replacedBy(obs.cgID)) {
@@ -1791,7 +1582,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 							if err := d.endGrantedLeaseWithObservationTx(ctx, tx, idSrc, &next, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, obs, true, nowBootMs, nowWallMs); err != nil {
 								return err
 							}
-							toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
+							toStop = append(toStop, cleanupReq{sliceName: sn})
 							needPass = true
 						case popAbsent:
 							if err := d.endGrantedLeaseWithObservationTx(ctx, tx, idSrc, &next, l, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, obs, true, nowBootMs, nowWallMs); err != nil {
@@ -1837,9 +1628,17 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 			}
 		}
 
-		// 4. Scheduled pass (timeouts, lock delay, or prep retry backoff).
+		// 4. Scheduled pass (timeouts, lock delay, D-076 memory lag expiry, or prep retry backoff).
 		if next.lastPassNextMs > 0 && nowBootMs >= next.lastPassNextMs {
 			needPass = true
+		}
+		if next.hasQueuedLeases {
+			for lid, dl := range next.recentMemGrantDeadlines {
+				if dl > 0 && nowBootMs >= dl {
+					delete(next.recentMemGrantDeadlines, lid)
+					needPass = true
+				}
+			}
 		}
 		// R6-13: Consume due retry marks once so they cannot spin indefinitely.
 		for lid, rt := range next.leaseRetryAt {
@@ -1864,41 +1663,6 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 			return err
 		}
 
-		// 5b. GPU scan events (pinned rules 12, 13, R6-14, R6-22).
-		if applyGPU {
-			next.lastGPUScanGen = dueReads.gpuScanGen
-			if dueReads.gpuScanErr != nil {
-				next.gpuScanOK = false
-			} else {
-				activeNow, err := q.ListActiveLeases(ctx)
-				if err != nil {
-					return err
-				}
-				unleased, nextTracked, emitDet, emitClr := classifyGPUHolders(d.opts.CgroupRoot, activeNow, dueReads.gpuSamples, next.gpuHolders, nowWallMs)
-				next.gpuScanOK = true
-				next.gpuHolders = nextTracked
-				next.gpuScan = contractv1.StatusCapacityGPUScan{
-					ScanScope: contractv1.StatusCapacityGPUScanScanScopeOwnUid,
-					ScannedAt: tsFromMs(nowWallMs),
-					Unleased:  unleased,
-				}
-				if emitDet {
-					if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindGPUUnleasedDetected, nil, nil, contractv1.GPUUnleasedPayload{
-						Holders: unleased,
-					}); err != nil {
-						return err
-					}
-				} else if emitClr {
-					if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindGPUUnleasedCleared, nil, nil, contractv1.GPUUnleasedPayload{
-						Holders: []contractv1.UnleasedGPUHolder{},
-					}); err != nil {
-						return err
-					}
-				}
-			}
-			next.nextGPUScanBootMs = nowBootMs + gpuScanIntervalMs
-		}
-
 		// 6. Retention GC (ADR-0001 §14, README rule 9).
 		if nowBootMs-next.lastGCBootMs >= gcIntervalMs {
 			if err := runRetentionGCTx(ctx, tx, nowWallMs-retentionMs, &next); err != nil {
@@ -1907,18 +1671,15 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 			next.lastGCBootMs = nowBootMs
 		}
 
-		if err := d.refreshAlertsTx(ctx, tx, &next, nowBootMs); err != nil {
-			return err
-		}
 		if periodicDue {
 			next.lastPeriodicReinspectBootMs = nowBootMs
 		}
-		committedSnap, err = d.captureSnapshotTx(ctx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
 		d.recordWriteErr(ctx, err)
-		return nil, err
+		return err
 	}
 
 	for _, lid := range pendingInvals {
@@ -1936,7 +1697,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context, mem memSnapshot, dueRea
 		d.triggerPeriodicReinspect()
 	}
 	d.launchPrepIfPending()
-	return nil, nil
+	return nil
 }
 
 func (d *Daemon) hasNonPeriodicDueWork(nowBootMs, nowWallMs int64) bool {
@@ -1949,8 +1710,18 @@ func (d *Daemon) hasNonPeriodicDueWork(nowBootMs, nowWallMs int64) bool {
 		return true
 	}
 	if d.cfg.Mode != contractv1.ModeCgroup || !d.ws.recovering {
+		if len(d.ws.sessionPendingEnd) > 0 {
+			return true
+		}
 		for _, dl := range d.ws.sessionDeadlines {
 			if dl <= nowBootMs {
+				return true
+			}
+		}
+	}
+	if d.ws.hasQueuedLeases {
+		for _, dl := range d.ws.recentMemGrantDeadlines {
+			if dl > 0 && nowBootMs >= dl {
 				return true
 			}
 		}
@@ -1993,23 +1764,45 @@ func (d *Daemon) hasNonGPUDueWork(nowBootMs, nowWallMs int64) bool {
 	return d.hasNonPeriodicDueWork(nowBootMs, nowWallMs)
 }
 
-func (d *Daemon) evaluateElapsedSessionDeadlines(nowBootMs int64) {
-	for sid, dl := range d.ws.sessionDeadlines {
-		if dl <= nowBootMs {
-			d.ws.sessionExpiredPending[sid] = true
-		}
+func (d *Daemon) isSessionDeadlineElapsed(sid string, nowBootMs int64) bool {
+	if _, ok := d.ws.sessionPendingEnd[sid]; ok {
+		return true
 	}
+	dl, ok := d.ws.sessionDeadlines[sid]
+	return ok && dl <= nowBootMs
 }
 
-func (d *Daemon) isSessionDeadlineElapsed(sid string, nowBootMs int64) bool {
-	if d.ws.sessionExpiredPending[sid] {
-		return true
+// persistPendingSessionExpiry durably records sessions.pending_end_reason before returning 410
+// while recovery gates committing the terminal session expiry (review 0016 #3, D-097).
+func (d *Daemon) persistPendingSessionExpiry(ctx context.Context, sid string, reason contractv1.SessionEndReason) *apiError {
+	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	next := d.ws.clone()
+	next.sessionPendingEnd[sid] = reason
+	delete(next.sessionDeadlines, sid)
+	var committedSnap *readSnapshot
+	err := d.storeWrite(ctx, func(tx store.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions SET pending_end_reason = ?
+			WHERE id = ? AND state = 'active' AND pending_end_reason IS NULL`, string(reason), sid); err != nil {
+			return err
+		}
+		var serr error
+		committedSnap, serr = d.captureSnapshotTx(ctx, tx, &next, nowBootMs)
+		return serr
+	})
+	if err != nil {
+		d.recordWriteErr(ctx, err)
+		return &apiError{
+			status:  http.StatusInternalServerError,
+			code:    contractv1.ErrorCodeInternal,
+			message: "failed to record pending session expiry",
+		}
 	}
-	if dl, ok := d.ws.sessionDeadlines[sid]; ok && dl <= nowBootMs {
-		d.ws.sessionExpiredPending[sid] = true
-		return true
-	}
-	return false
+	d.ws = next
+	d.snap.Store(committedSnap)
+	d.setDBWritable(true)
+	d.broadcast()
+	return nil
 }
 
 func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
@@ -2024,67 +1817,65 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		}
 	}()
 
-	// Review 0015 item 2: elapsed deadlines are final; recovery does not pause deadline evaluation.
-	d.evaluateElapsedSessionDeadlines(d.opts.Clock.Boot().Milliseconds())
-
-	// Event-worker and async host-worker notifications apply directly without blocking on unrelated due work.
+	// Event-worker hints and batched inspection workers apply directly without blocking on unrelated due work.
 	switch req.kind {
 	case cmdSliceRemoved:
 		return d.handleSliceRemovedCmd(req)
 	case cmdWatcherRescan:
 		return d.handleWatcherRescanCmd(req)
-	case cmdCgroupEventsResult:
-		return d.handleCgroupEventsCmd(req)
-	case cmdMemoryEventsResult:
-		return d.handleMemoryEventsCmd(req)
+	case cmdCgroupEventsHint:
+		return d.handleCgroupEventsHint(req)
+	case cmdMemoryEventsHint:
+		return d.handleMemoryEventsHint(req)
 	case cmdPrepCleanupAlert:
 		return d.handlePrepCleanupAlert(req)
 	case cmdGPUScanResult:
 		return d.handleGPUScanResult(req)
+	case cmdApplyPhaseBBatch:
+		return d.handleApplyPhaseBBatch(req)
+	case cmdPlanPhaseBOrphans:
+		return d.handlePlanPhaseBOrphans(req)
+	case cmdApplyPhaseBOrphans:
+		return d.handleApplyPhaseBOrphans(req)
+	case cmdApplyLiveReconcileBatch:
+		return d.handleApplyLiveReconcileBatch(req)
+	case cmdApplyLiveOrphans:
+		return d.handleApplyLiveOrphans(req)
+	case cmdApplyPeriodicBatch:
+		return d.handleApplyPeriodicBatch(req)
 	default:
 	}
 
-	// R6-12: Worker callbacks (Phase B, prep finish, live reconcile, periodic reinspect)
+	// R6-12: Worker completion callbacks (Phase B commit, prep finish, cleanup finish)
 	// run due work first, same as external commands. When nothing is due (e.g. S-4),
 	// runDueWorkIfNeeded performs zero SQLite writes.
 	// R7-1: Respect the due-work retry backoff on internal worker callbacks so a failing DB
 	// does not trigger redundant due-work commits on every worker notification.
 	skipDueForBackoff := false
-	if !isExternalHTTPCmd(req.kind) && req.kind != cmdSyncDueWork && req.kind != cmdTimerDueWork {
+	if !isExternalHTTPCmd(req.kind) && req.kind != cmdSyncDueWork {
 		if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && d.opts.Clock.Boot().Milliseconds() < retryAt {
 			skipDueForBackoff = true
 		}
 	}
-	allowGPU := req.kind == cmdSyncDueWork
-	var needRead *hostReadRequest
-	var err error
 	if !skipDueForBackoff {
-		needRead, err = d.runDueWorkIfNeeded(req.ctx, req.mem, req.dueReads, allowGPU, req.finalReadRound)
-	}
-	if needRead != nil {
-		return writerResp{needRead: needRead}
-	}
-	if err != nil {
-		return writerResp{apiErr: &apiError{
-			status:  http.StatusInternalServerError,
-			code:    contractv1.ErrorCodeInternal,
-			message: "internal database error",
-		}}
+		if err := d.runDueWorkIfNeeded(req.ctx); err != nil {
+			return writerResp{apiErr: &apiError{
+				status:  http.StatusInternalServerError,
+				code:    contractv1.ErrorCodeInternal,
+				message: "internal database error",
+			}}
+		}
 	}
 
 	switch req.kind {
-	case cmdSyncDueWork, cmdTimerDueWork:
+	case cmdSyncDueWork:
 		return writerResp{status: http.StatusOK}
-	case cmdFinishPhaseB:
-		return d.handleFinishPhaseB(req)
+	case cmdCommitPhaseB:
+		return d.handleCommitPhaseB(req)
 	case cmdFinishPrep:
 		return d.handleFinishPrep(req)
 	case cmdFinishPrepCleanup:
 		return d.handleFinishPrepCleanup(req)
-	case cmdApplyLiveReconcile:
-		return d.handleApplyLiveReconcile(req)
-	case cmdApplyPeriodicReinspect:
-		return d.handleApplyPeriodicReinspect(req)
 	case cmdOpenSession:
 		return d.handleOpenSession(req)
 	case cmdHeartbeat:
@@ -2180,8 +1971,8 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 		}
 		view = d.buildSessionView(row, &secret)
 		next.sessionDeadlines[sid] = nowBootMs + int64(in.TTLS)*1000
-		next.sessionGen[sid] = 0
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		next.sessionHolders[sid] = string(in.Holder)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -2204,13 +1995,25 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 	if contractv1.SessionState(sessRow.State) != contractv1.SessionStateActive {
 		return writerResp{apiErr: sessionEndedErr(sessRow)}
 	}
+	if sessRow.PendingEndReason.Valid {
+		er := contractv1.SessionEndReason(sessRow.PendingEndReason.String)
+		return writerResp{apiErr: &apiError{
+			status:           http.StatusGone,
+			code:             contractv1.ErrorCodeSessionEnded,
+			message:          "session ended: " + string(er),
+			sessionEndReason: er,
+		}}
+	}
 
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	// Review 0015 item 2: elapsed deadlines are final — a heartbeat cannot extend a passed deadline,
-	// even while recovery gates committing the terminal session expiry.
+	// Review 0015 item 2, 0016 #3: elapsed deadlines are final — persist pending_end_reason before
+	// returning 410 ttl_elapsed so a crash or restart cannot revive the session via FR-60.
 	if d.isSessionDeadlineElapsed(sessRow.ID, nowBootMs) {
+		if perr := d.persistPendingSessionExpiry(req.ctx, sessRow.ID, contractv1.SessionEndReasonTTLElapsed); perr != nil {
+			return writerResp{apiErr: perr}
+		}
 		return writerResp{apiErr: &apiError{
 			status:           http.StatusGone,
 			code:             contractv1.ErrorCodeSessionEnded,
@@ -2226,11 +2029,10 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 
 	err := d.storeWrite(req.ctx, func(tx store.Tx) error {
 		if _, err := tx.ExecContext(req.ctx, `
-			UPDATE sessions SET last_heartbeat_at_ms = ?, expires_at_ms = ?, gen = gen + 1
+			UPDATE sessions SET last_heartbeat_at_ms = ?, expires_at_ms = ?
 			WHERE id = ? AND state = 'active'`, nowWallMs, expWallMs, sessRow.ID); err != nil {
 			return err
 		}
-		next.sessionGen[sessRow.ID]++
 		leases, err := listSessionActiveLeasesTx(req.ctx, tx, sessRow.ID)
 		if err != nil {
 			return err
@@ -2252,7 +2054,7 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 			Leases:    briefs,
 		}
 		next.sessionDeadlines[sessRow.ID] = nowBootMs + sessRow.TtlS*1000
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -2298,46 +2100,7 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-
-	// In cgroup mode, request CgroupFS observations from caller worker outside writer (R6-1, R6-14).
-	if d.cfg.Mode == contractv1.ModeCgroup {
-		var grantedLeases []store.Lease
-		if err := d.opts.Store.Read(req.ctx, func(tx store.Tx) error {
-			ls, err := listSessionActiveLeasesTx(req.ctx, tx, sessRow.ID)
-			if err != nil {
-				return err
-			}
-			for _, l := range ls {
-				if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted {
-					grantedLeases = append(grantedLeases, l)
-				}
-			}
-			return nil
-		}); err != nil {
-			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to read session leases"}}
-		}
-		var missing map[string]string
-		for _, l := range grantedLeases {
-			sn := leaseSliceName(enum.Class(l.Class), l.ID)
-			obs, ok := req.closeObs[l.ID]
-			// Unified generation fence (review 0015 item 1): discard observation if slice or session gen changed.
-			stale := ok && (obs.sliceGen != d.ws.sliceGen[sn] ||
-				(obs.hasSessionGen && obs.sessionGen != d.ws.sessionGen[sessRow.ID]))
-			if !ok || (stale && !req.finalReadRound) {
-				if missing == nil {
-					missing = make(map[string]string)
-				}
-				missing[l.ID] = sn
-			} else if stale {
-				obs.pop = popPopulated
-				req.closeObs[l.ID] = obs
-			}
-		}
-		if len(missing) > 0 {
-			nr := &hostReadRequest{closeSlices: missing, closeSessionID: sessRow.ID}
-			return writerResp{needRead: nr}
-		}
-	}
+	mem := d.readMemInWriter()
 
 	next := d.ws.clone()
 	var view contractv1.SessionView
@@ -2346,11 +2109,10 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		if _, err := tx.ExecContext(req.ctx, `
-			UPDATE sessions SET state = 'closed', end_reason = 'client_close', ended_at_ms = ?, gen = gen + 1
+			UPDATE sessions SET state = 'closed', end_reason = 'client_close', pending_end_reason = NULL, ended_at_ms = ?
 			WHERE id = ? AND state = 'active'`, nowWallMs, sessRow.ID); err != nil {
 			return err
 		}
-		next.sessionGen[sessRow.ID]++
 		er := contractv1.SessionEndReasonClientClose
 		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSessionClosed, nil, &sessRow.ID, contractv1.SessionPayload{
 			Tenant:    enum.Tenant(sessRow.Tenant),
@@ -2362,7 +2124,7 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 			return err
 		}
 		delete(next.sessionDeadlines, sessRow.ID)
-		delete(next.sessionExpiredPending, sessRow.ID)
+		delete(next.sessionPendingEnd, sessRow.ID)
 
 		sessLeases, err := listSessionActiveLeasesTx(req.ctx, tx, sessRow.ID)
 		if err != nil {
@@ -2379,8 +2141,9 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 				freed = true
 			case contractv1.LeaseStateGranted:
 				if d.cfg.Mode == contractv1.ModeCgroup {
-					obs := req.closeObs[l.ID]
-					// R6-1: Fail closed on populated or unknown cgroup.events.
+					sn := leaseSliceName(enum.Class(l.Class), l.ID)
+					obs := d.observeSliceForReleaseInWriter(sn)
+					// R6-1, D-097: Fail closed on populated or unknown cgroup.events.
 					switch obs.pop {
 					case popPopulated, popUnknown:
 						if obs.identityReplaced || (obs.cgID.valid && next.leaseCgroupID[l.ID].replacedBy(obs.cgID)) {
@@ -2396,7 +2159,7 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 						if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, l, contractv1.LeaseStateReleased, enum.EndReasonSessionClosed, &oc, obs, true, nowBootMs, nowWallMs); err != nil {
 							return err
 						}
-						toStop = append(toStop, cleanupReq{sliceName: leaseSliceName(enum.Class(l.Class), l.ID)})
+						toStop = append(toStop, cleanupReq{sliceName: sn})
 						freed = true
 					case popAbsent:
 						if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, l, contractv1.LeaseStateReleased, enum.EndReasonSessionClosed, &oc, obs, true, nowBootMs, nowWallMs); err != nil {
@@ -2413,20 +2176,18 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 			default:
 			}
 		}
-		if freed {
-			if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
+		if freed && (next.hasQueuedLeases || next.lastPassNextMs > 0) {
+			if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 				return err
 			}
 		}
-		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
-			return err
-		}
-		updated, err := store.NewQueries(tx).GetSession(req.ctx, sessRow.ID)
-		if err != nil {
-			return err
-		}
+		updated := sessRow
+		updated.State = string(contractv1.SessionStateClosed)
+		updated.EndReason = sql.NullString{String: string(contractv1.SessionEndReasonClientClose), Valid: true}
+		updated.PendingEndReason = sql.NullString{}
+		updated.EndedAtMs = sql.NullInt64{Int64: nowWallMs, Valid: true}
 		view = d.buildSessionView(updated, nil)
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -2447,14 +2208,9 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 }
 
 func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
-	sessRow, apiErr := d.authSessionBySecret(req.ctx, req.secret)
-	if apiErr != nil {
-		return writerResp{apiErr: apiErr}
+	if req.secret == "" {
+		return writerResp{apiErr: &apiError{status: http.StatusUnauthorized, code: contractv1.ErrorCodeUnauthorized, message: "missing bearer token"}}
 	}
-	if contractv1.SessionState(sessRow.State) != contractv1.SessionStateActive {
-		return writerResp{apiErr: sessionEndedErr(sessRow)}
-	}
-
 	canonicalBytes, err := json.Marshal(req.leaseRequest)
 	if err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "canonicalize request failed"}}
@@ -2464,36 +2220,40 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	if d.isSessionDeadlineElapsed(sessRow.ID, nowBootMs) {
-		return writerResp{apiErr: &apiError{
-			status:           http.StatusGone,
-			code:             contractv1.ErrorCodeSessionEnded,
-			message:          "session ended: ttl_elapsed",
-			sessionEndReason: contractv1.SessionEndReasonTTLElapsed,
-		}}
-	}
+	mem := d.readMemInWriter()
+	secretHash := hashSecret(req.secret)
 
-	// Check replay read-only first so replays and conflicts commit nothing (README rule 2).
+	// Authenticate session and check replay in a single read-only transaction (README rule 2).
+	var sessRow store.Session
+	var sessFound bool
 	var existing *store.Lease
 	var existingView contractv1.LeaseView
 	err = d.opts.Store.Read(req.ctx, func(tx store.Tx) error {
-		row, err := store.NewQueries(tx).GetLeaseBySessionRequest(req.ctx, store.GetLeaseBySessionRequestParams{
+		var rerr error
+		sessRow, sessFound, rerr = findSessionBySecret(req.ctx, tx, secretHash)
+		if rerr != nil || !sessFound {
+			return rerr
+		}
+		if contractv1.SessionState(sessRow.State) != contractv1.SessionStateActive || sessRow.PendingEndReason.Valid || d.isSessionDeadlineElapsed(sessRow.ID, nowBootMs) {
+			return nil
+		}
+		row, rerr := store.NewQueries(tx).GetLeaseBySessionRequest(req.ctx, store.GetLeaseBySessionRequestParams{
 			SessionID: sessRow.ID,
 			RequestID: string(req.leaseRequest.RequestID),
 		})
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(rerr, sql.ErrNoRows) {
 			return nil
 		}
-		if err != nil {
-			return err
+		if rerr != nil {
+			return rerr
 		}
 		existing = &row
 		if subtle.ConstantTimeCompare(row.RequestSha256, reqHash[:]) == 1 && contractv1.LeaseState(row.State) != contractv1.LeaseStateRejected {
-			existingView, err = d.buildLeaseViewTx(
-				req.ctx, tx, row, sessRow.Holder, req.mem, d.ws.hasGPU, nowBootMs, nowWall,
+			existingView, rerr = d.buildLeaseViewTx(
+				req.ctx, tx, row, sessRow.Holder, mem, d.ws.hasGPU, nowBootMs, nowWall,
 				nil, d.ws.leaseGrantedBoot, d.ws.leasePublished, &d.ws.gpuLockDelayUntilBoot, d.ws.cgroupInput(),
 			)
-			return err
+			return rerr
 		}
 		return nil
 	})
@@ -2502,6 +2262,32 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 			return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeInternal, message: "daemon failing: unable to compute lease view"}}
 		}
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to check replay"}}
+	}
+	if !sessFound {
+		return writerResp{apiErr: &apiError{status: http.StatusUnauthorized, code: contractv1.ErrorCodeUnauthorized, message: "invalid session secret"}}
+	}
+	if contractv1.SessionState(sessRow.State) != contractv1.SessionStateActive {
+		return writerResp{apiErr: sessionEndedErr(sessRow)}
+	}
+	if sessRow.PendingEndReason.Valid {
+		er := contractv1.SessionEndReason(sessRow.PendingEndReason.String)
+		return writerResp{apiErr: &apiError{
+			status:           http.StatusGone,
+			code:             contractv1.ErrorCodeSessionEnded,
+			message:          "session ended: " + string(er),
+			sessionEndReason: er,
+		}}
+	}
+	if d.isSessionDeadlineElapsed(sessRow.ID, nowBootMs) {
+		if perr := d.persistPendingSessionExpiry(req.ctx, sessRow.ID, contractv1.SessionEndReasonTTLElapsed); perr != nil {
+			return writerResp{apiErr: perr}
+		}
+		return writerResp{apiErr: &apiError{
+			status:           http.StatusGone,
+			code:             contractv1.ErrorCodeSessionEnded,
+			message:          "session ended: ttl_elapsed",
+			sessionEndReason: contractv1.SessionEndReasonTTLElapsed,
+		}}
 	}
 	if existing != nil {
 		if subtle.ConstantTimeCompare(existing.RequestSha256, reqHash[:]) != 1 {
@@ -2536,9 +2322,10 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
-		snap, _, _, _, _, err := d.buildPolicySnapshotTx(req.ctx, tx, req.mem, next.hasGPU, next.leaseGrantedBoot, next.leasePublished, &next.gpuLockDelayUntilBoot, next.cgroupInput())
-		if err != nil {
-			return err
+		admitSnap := policy.Snapshot{
+			CPUCapacity:  next.cpuCapacity,
+			MemBudgetMiB: mem.totalMiB - d.cfg.MemReserveMiB,
+			HasGPU:       next.hasGPU,
 		}
 
 		need := policy.Need{
@@ -2561,7 +2348,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 			waitTimeoutS = sql.NullInt64{Int64: int64(*req.leaseRequest.WaitTimeoutS), Valid: true}
 		}
 
-		rejectedReason = policy.Admit(snap, need)
+		rejectedReason = policy.Admit(admitSnap, need)
 		if rejectedReason != nil {
 			seq, err := q.InsertLease(req.ctx, store.InsertLeaseParams{
 				ID:             leaseID,
@@ -2599,7 +2386,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 			}); err != nil {
 				return err
 			}
-			committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+			committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 			return err
 		}
 
@@ -2636,25 +2423,31 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 			return err
 		}
 
-		if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
-			return err
-		}
-		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
+		passActive, passWaits, passUnmodified, err := d.runPassTxWithData(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall, "")
+		if err != nil {
 			return err
 		}
 
-		row, err := q.GetLeaseByID(req.ctx, leaseID)
-		if err != nil {
-			return err
+		willPrepareThis := d.cfg.Mode == contractv1.ModeCgroup && next.preparing != nil &&
+			next.preparing.leaseID == leaseID && next.preparing.opID != d.ws.prepLaunchedOpID
+		if !willPrepareThis {
+			row, err := q.GetLeaseByID(req.ctx, leaseID)
+			if err != nil {
+				return err
+			}
+			createdView, err = d.buildLeaseViewTx(
+				req.ctx, tx, row, sessRow.Holder, mem, next.hasGPU, nowBootMs, nowWall,
+				nil, next.leaseGrantedBoot, next.leasePublished, &next.gpuLockDelayUntilBoot, next.cgroupInput(),
+			)
+			if err != nil {
+				return err
+			}
 		}
-		createdView, err = d.buildLeaseViewTx(
-			req.ctx, tx, row, sessRow.Holder, req.mem, next.hasGPU, nowBootMs, nowWall,
-			nil, next.leaseGrantedBoot, next.leasePublished, &next.gpuLockDelayUntilBoot, next.cgroupInput(),
-		)
-		if err != nil {
-			return err
+		if passUnmodified {
+			committedSnap, err = d.captureSnapshotFromDataTx(req.ctx, tx, &next, passActive, passWaits, nowBootMs)
+		} else {
+			committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		}
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
 		return err
 	})
 	if err != nil {
@@ -2664,7 +2457,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 
 	var waitCh chan writerResp
 	if d.cfg.Mode == contractv1.ModeCgroup && next.preparing != nil &&
-		next.preparing.leaseID == leaseID && next.preparing.leaseID != d.ws.prepLaunchedID {
+		next.preparing.leaseID == leaseID && next.preparing.opID != d.ws.prepLaunchedOpID {
 		waitCh = make(chan writerResp, 1)
 		next.prepWaitCh = waitCh
 	}
@@ -2815,25 +2608,6 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 		return writerResp{status: http.StatusOK, body: *replayReceipt}
 	}
 
-	// In cgroup mode, request slice observation from caller worker outside writer (R6-1, R6-14, pinned rule 6).
-	// Unified generation fence (review 0015 item 1): discard observation if slice or session gen changed.
-	var sliceName string
-	if d.cfg.Mode == contractv1.ModeCgroup && contractv1.LeaseState(leaseRow.State) == contractv1.LeaseStateGranted {
-		sliceName = leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-		stale := req.hasReleaseObs && (req.releaseObs.sliceGen != d.ws.sliceGen[sliceName] ||
-			(req.releaseObs.hasSessionGen && req.releaseObs.sessionGen != d.ws.sessionGen[leaseRow.SessionID]))
-		if !req.hasReleaseObs || (stale && !req.finalReadRound) {
-			nr := &hostReadRequest{
-				releaseSliceName: sliceName,
-				releaseSessionID: leaseRow.SessionID,
-			}
-			return writerResp{needRead: nr}
-		}
-		if stale {
-			req.releaseObs.pop = popPopulated
-		}
-	}
-
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
@@ -2842,6 +2616,14 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	mem := d.readMemInWriter()
+
+	var sliceName string
+	var releaseObs terminalObs
+	if d.cfg.Mode == contractv1.ModeCgroup && contractv1.LeaseState(leaseRow.State) == contractv1.LeaseStateGranted {
+		sliceName = leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
+		releaseObs = d.observeSliceForReleaseInWriter(sliceName)
+	}
 
 	next := d.ws.clone()
 	var receipt contractv1.ReleaseReceipt
@@ -2873,9 +2655,9 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 				Usage:          nil,
 			}
 		case contractv1.LeaseStateGranted:
-			// R6-1: Fail closed on populated or unknown cgroup.events (keep capacity held as draining).
-			if d.cfg.Mode == contractv1.ModeCgroup && (req.releaseObs.pop == popPopulated || req.releaseObs.pop == popUnknown) {
-				if req.releaseObs.identityReplaced || (req.releaseObs.cgID.valid && next.leaseCgroupID[leaseRow.ID].replacedBy(req.releaseObs.cgID)) {
+			// R6-1, D-097: Fail closed on populated or unknown cgroup.events (keep capacity held as draining).
+			if d.cfg.Mode == contractv1.ModeCgroup && (releaseObs.pop == popPopulated || releaseObs.pop == popUnknown) {
+				if releaseObs.identityReplaced || (releaseObs.cgID.valid && next.leaseCgroupID[leaseRow.ID].replacedBy(releaseObs.cgID)) {
 					next.leaseCountersLost[leaseRow.ID] = true
 					if err := persistLeaseCountersLostTx(req.ctx, tx, leaseRow.ID); err != nil {
 						return err
@@ -2902,10 +2684,10 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 				runPass = false
 			} else {
 				if d.cfg.Mode == contractv1.ModeCgroup {
-					if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateReleased, enum.EndReasonClientRelease, &oc, req.releaseObs, true, nowBootMs, nowWallMs); err != nil {
+					if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateReleased, enum.EndReasonClientRelease, &oc, releaseObs, true, nowBootMs, nowWallMs); err != nil {
 						return err
 					}
-					stopAfterCommit = req.releaseObs.pop == popEmpty
+					stopAfterCommit = releaseObs.pop == popEmpty
 				} else {
 					if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateReleased, enum.EndReasonClientRelease, &oc, nowBootMs, nowWallMs); err != nil {
 						return err
@@ -2935,15 +2717,12 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 			return errors.New("unexpected lease state")
 		}
 
-		if runPass {
-			if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
+		if runPass && (next.hasQueuedLeases || next.lastPassNextMs > 0) {
+			if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 				return err
 			}
 		}
-		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
-			return err
-		}
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -2987,7 +2766,7 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 		leaseRow = l
 		if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted && l.ConfirmedAtMs.Valid {
 			v, err := d.buildLeaseViewTx(
-				req.ctx, tx, l, "", req.mem, d.ws.hasGPU, nowBootMs, nowWall,
+				req.ctx, tx, l, "", d.ws.lastValidMem, d.ws.hasGPU, nowBootMs, nowWall,
 				nil, d.ws.leaseGrantedBoot, d.ws.leasePublished, &d.ws.gpuLockDelayUntilBoot, d.ws.cgroupInput(),
 			)
 			if err != nil {
@@ -3009,8 +2788,14 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 	if st == contractv1.LeaseStateGranted {
 		if d.cfg.Mode == contractv1.ModeCgroup {
 			sliceName := leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-			// 1. Placement check (ADR-0001 §7.2, pinned rule 7, S-2d).
-			if !isCallerInSlice(d.opts.CgroupRoot, sliceName, req.callerCgroup) {
+			// 1. Pinned peer placement check synchronously inside the writer turn (D-097, R6-16, S-2d).
+			var callerCgroup string
+			if req.peerPin != nil {
+				if cg, rerr := req.peerPin.readCgroup(d.opts.ProcFS, req.peerPID); rerr == nil {
+					callerCgroup = cg
+				}
+			}
+			if !isCallerInSlice(d.opts.CgroupRoot, sliceName, callerCgroup) {
 				return d.denyConfirm(req, leaseRow, contractv1.ConfirmDeniedPayloadCauseNotPlaced, &apiError{
 					status:     http.StatusForbidden,
 					code:       contractv1.ErrorCodeNotPlaced,
@@ -3028,31 +2813,22 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 					retryAfterS: 1,
 				}}
 			}
+			// 3. Live directory identity check: reject confirm if the slice was removed or replaced since verification.
+			cgNow, cgErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
+			if cgErr != nil || !cgNow.valid || (d.ws.leaseCgroupID[leaseRow.ID].valid && d.ws.leaseCgroupID[leaseRow.ID].replacedBy(cgNow)) {
+				d.markLeaseUnverifiedInMem(leaseRow.ID)
+				d.triggerReconcile()
+				return writerResp{apiErr: &apiError{
+					status:      http.StatusServiceUnavailable,
+					code:        contractv1.ErrorCodeDaemonRecovering,
+					message:     "lease slice not yet verified in this daemon start",
+					retryAfterS: 1,
+				}}
+			}
 		}
 
 		if alreadyConfirmedView != nil {
-			// Repeated confirm on an already-confirmed, placed, verified granted lease:
-			// does not alter confirmed_at or rev; in cgroup mode bumps the durable slice gen
-			// to fence any in-flight terminal observation (review 0015 item 1).
-			if d.cfg.Mode == contractv1.ModeCgroup {
-				sliceName := leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-				next := d.ws.clone()
-				var committedSnap *readSnapshot
-				if err := d.storeWrite(req.ctx, func(tx store.Tx) error {
-					if _, err := bumpSliceGenTx(req.ctx, tx, &next, sliceName); err != nil {
-						return err
-					}
-					var serr error
-					committedSnap, serr = d.captureSnapshotTx(req.ctx, tx, &next)
-					return serr
-				}); err != nil {
-					d.recordWriteErr(req.ctx, err)
-					return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to confirm lease"}}
-				}
-				d.ws = next
-				d.snap.Store(committedSnap)
-				d.setDBWritable(true)
-			}
+			// Repeated confirm on an already-confirmed, placed, verified granted lease commits nothing.
 			return writerResp{status: http.StatusOK, body: *alreadyConfirmedView}
 		}
 
@@ -3065,23 +2841,18 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 				WHERE id = ? AND state = 'granted' AND confirmed_at_ms IS NULL`, nowWallMs, leaseRow.ID); err != nil {
 				return err
 			}
-			if d.cfg.Mode == contractv1.ModeCgroup {
-				if _, err := bumpSliceGenTx(req.ctx, tx, &next, leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)); err != nil {
-					return err
-				}
-			}
 			updated, err := store.NewQueries(tx).GetLeaseByID(req.ctx, leaseRow.ID)
 			if err != nil {
 				return err
 			}
 			view, err = d.buildLeaseViewTx(
-				req.ctx, tx, updated, "", req.mem, next.hasGPU, nowBootMs, nowWall,
+				req.ctx, tx, updated, "", next.lastValidMem, next.hasGPU, nowBootMs, nowWall,
 				nil, next.leaseGrantedBoot, next.leasePublished, &next.gpuLockDelayUntilBoot, next.cgroupInput(),
 			)
 			if err != nil {
 				return err
 			}
-			committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+			committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 			return err
 		})
 		if err != nil {
@@ -3116,6 +2887,7 @@ func (d *Daemon) denyConfirm(req writerReq, leaseRow store.Lease, cause contract
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
 	}
 	nowWallMs := d.opts.Clock.Wall().UnixMilli()
+	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	next := d.ws.clone()
 	var committedSnap *readSnapshot
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
@@ -3126,7 +2898,7 @@ func (d *Daemon) denyConfirm(req writerReq, leaseRow store.Lease, cause contract
 		}); err != nil {
 			return err
 		}
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -3149,6 +2921,7 @@ func (d *Daemon) handleSetSwitch(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	mem := d.readMemInWriter()
 
 	next := d.ws.clone()
 	var rec contractv1.SwitchRecord
@@ -3187,13 +2960,17 @@ func (d *Daemon) handleSetSwitch(req writerReq) writerResp {
 		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSwitchChanged, nil, nil, rec); err != nil {
 			return err
 		}
-		if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
+		cpuCap, paused, switchRecs, err := loadSwitchState(req.ctx, tx)
+		if err != nil {
 			return err
 		}
-		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
+		next.cpuCapacity = cpuCap
+		next.paused = paused
+		next.switches = switchRecs
+		if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
 			return err
 		}
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -3255,23 +3032,6 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 		return writerResp{apiErr: checkErr}
 	}
 
-	// Request fenced receipt read from caller worker outside writer for a draining lease (R6-14, R6-15, review 0015 items 1 & 3).
-	if d.cfg.Mode == contractv1.ModeCgroup && contractv1.LeaseState(leaseRow.State) == contractv1.LeaseStateDraining {
-		sliceName := leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-		stale := req.hasRevokeObs && (req.revokeObs.sliceGen != d.ws.sliceGen[sliceName] ||
-			(req.revokeObs.hasSessionGen && req.revokeObs.sessionGen != d.ws.sessionGen[leaseRow.SessionID]))
-		if !req.hasRevokeObs || (stale && !req.finalReadRound) {
-			nr := &hostReadRequest{
-				revokeSliceName: sliceName,
-				revokeSessionID: leaseRow.SessionID,
-			}
-			return writerResp{needRead: nr}
-		}
-		if stale {
-			req.revokeObs.usage = sliceUsage{measured: false}
-		}
-	}
-
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
@@ -3280,6 +3040,13 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
+	mem := d.readMemInWriter()
+
+	var revokeObs terminalObs
+	if d.cfg.Mode == contractv1.ModeCgroup && contractv1.LeaseState(leaseRow.State) == contractv1.LeaseStateDraining {
+		sliceName := leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
+		revokeObs = d.observeSliceForRevokeInWriter(sliceName)
+	}
 
 	next := d.ws.clone()
 	var view contractv1.LeaseView
@@ -3293,7 +3060,7 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 			}
 		case contractv1.LeaseStateDraining:
 			if d.cfg.Mode == contractv1.ModeCgroup {
-				if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, req.revokeObs, false, nowBootMs, nowWallMs); err != nil {
+				if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, revokeObs, false, nowBootMs, nowWallMs); err != nil {
 					return err
 				}
 			} else {
@@ -3304,24 +3071,23 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 		default:
 			return errors.New("unexpected lease state")
 		}
-		if err := d.runPassTx(req.ctx, tx, idSrc, &next, req.mem, nowBootMs, nowWall); err != nil {
-			return err
-		}
-		if err := d.refreshAlertsTx(req.ctx, tx, &next, nowBootMs); err != nil {
-			return err
+		if next.hasQueuedLeases || next.lastPassNextMs > 0 {
+			if err := d.runPassTx(req.ctx, tx, idSrc, &next, mem, nowBootMs, nowWall); err != nil {
+				return err
+			}
 		}
 		updated, err := store.NewQueries(tx).GetLeaseByID(req.ctx, leaseRow.ID)
 		if err != nil {
 			return err
 		}
 		view, err = d.buildLeaseViewTx(
-			req.ctx, tx, updated, "", req.mem, next.hasGPU, nowBootMs, nowWall,
+			req.ctx, tx, updated, "", mem, next.hasGPU, nowBootMs, nowWall,
 			nil, next.leaseGrantedBoot, next.leasePublished, &next.gpuLockDelayUntilBoot, next.cgroupInput(),
 		)
 		if err != nil {
 			return err
 		}
-		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next)
+		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
 	if err != nil {
@@ -3345,9 +3111,9 @@ func pruneLeaseWriterState(ws *writerState, leaseID string) {
 	delete(ws.queuedAlerts, leaseID)
 	delete(ws.grantedAlerts, leaseID)
 	delete(ws.drainingAlerts, leaseID)
+	delete(ws.recentMemGrantDeadlines, leaseID)
 	delete(ws.leaseRetryAt, leaseID)
 	delete(ws.leaseMemBaseline, leaseID)
-	delete(ws.sliceRemovalGen, leaseID)
 	delete(ws.leaseCgroupID, leaseID)
 	delete(ws.leaseCountersLost, leaseID)
 }
@@ -3400,11 +3166,6 @@ func (d *Daemon) endQueuedLeaseTx(
 		WHERE id = ? AND state = 'queued'`,
 		string(toState), string(endReason), outcomeNull, nowWallMs, l.ID); err != nil {
 		return err
-	}
-	if d.cfg.Mode == contractv1.ModeCgroup {
-		if _, err := bumpSliceGenTx(ctx, tx, ws, leaseSliceName(enum.Class(l.Class), l.ID)); err != nil {
-			return err
-		}
 	}
 	pruneLeaseWriterState(ws, l.ID)
 
@@ -3539,17 +3300,31 @@ func (d *Daemon) runPassTxWithFailed(
 	nowWall time.Time,
 	prepFailedLeaseID string,
 ) error {
+	_, _, _, err := d.runPassTxWithData(ctx, tx, idSrc, ws, mem, nowBootMs, nowWall, prepFailedLeaseID)
+	return err
+}
+
+func (d *Daemon) runPassTxWithData(
+	ctx context.Context,
+	tx store.Tx,
+	idSrc *uuidv7Source,
+	ws *writerState,
+	mem memSnapshot,
+	nowBootMs int64,
+	nowWall time.Time,
+	prepFailedLeaseID string,
+) ([]store.Lease, map[string]map[enum.WaitReason]int64, bool, error) {
 	nowWallMs := nowWall.UnixMilli()
 	q := store.NewQueries(tx)
 
-	snap, activeLeases, waitsByLease, _, _, err := d.buildPolicySnapshotTx(ctx, tx, mem, ws.hasGPU, ws.leaseGrantedBoot, ws.leasePublished, &ws.gpuLockDelayUntilBoot, ws.cgroupInputWithFailed(prepFailedLeaseID))
+	snap, activeLeases, waitsByLease, err := d.buildPolicySnapshotForWriterTx(ctx, tx, ws, mem, nowBootMs, ws.cgroupInputWithFailed(prepFailedLeaseID))
 	if err != nil {
-		return err
+		return nil, nil, false, err
 	}
 
 	dec, err := safePass(snap, nowBootMs)
 	if err != nil {
-		return err
+		return nil, nil, false, err
 	}
 
 	leaseByID := make(map[string]store.Lease, len(activeLeases))
@@ -3561,6 +3336,7 @@ func (d *Daemon) runPassTxWithFailed(
 		queuedByID[pq.ID] = pq
 	}
 	prePos, preClassPos := computeQueuePositions(snap.Queued)
+	unmodified := len(dec.TimedOut) == 0 && len(dec.Granted) == 0
 
 	// 1. TimedOut exits.
 	for _, exit := range dec.TimedOut {
@@ -3576,7 +3352,7 @@ func (d *Daemon) runPassTxWithFailed(
 				Reason:  string(exit.Fold.Reason),
 				WaitMs:  exit.Fold.Ms,
 			}); err != nil {
-				return err
+				return nil, nil, false, err
 			}
 			waits[exit.Fold.Reason] += exit.Fold.Ms
 		}
@@ -3586,24 +3362,24 @@ func (d *Daemon) runPassTxWithFailed(
 		pqAfter.MarkMs = nowBootMs
 		wsWait, err := buildWaitStatus(pqAfter, exit.Wait, prePos[exit.LeaseID], preClassPos[exit.LeaseID], nowBootMs, nowWall, false)
 		if err != nil {
-			return err
+			return nil, nil, false, err
 		}
 		// R4-3: persist the complete final WaitStatus in the timeout transaction so terminal views are identical across restarts.
 		finalWaitRaw, err := json.Marshal(wsWait)
 		if err != nil {
-			return err
+			return nil, nil, false, err
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE leases SET state = 'timed_out', end_reason = 'wait_timeout', ended_at_ms = ?,
 			       wait_mark_boot_ms = NULL, published_reasons_json = NULL, final_wait_json = ?, retry_at_boot_ms = NULL, rev = rev + 1
 			WHERE id = ? AND state = 'queued'`, nowWallMs, string(finalWaitRaw), exit.LeaseID); err != nil {
-			return err
+			return nil, nil, false, err
 		}
 
 		// Emit lease_wait_changed when no prior wait event exists or the digest changed (README rule 12).
 		if len(pq.Published) == 0 || !sameReasonDigest(exit.Wait, pq.Published) {
 			if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
-				return err
+				return nil, nil, false, err
 			}
 		}
 		pruneLeaseWriterState(ws, exit.LeaseID)
@@ -3620,7 +3396,7 @@ func (d *Daemon) runPassTxWithFailed(
 			WaitedMs:       &waited,
 			WaitMsByReason: &wm,
 		}); err != nil {
-			return err
+			return nil, nil, false, err
 		}
 	}
 
@@ -3637,7 +3413,7 @@ func (d *Daemon) runPassTxWithFailed(
 				Reason:  string(exit.Fold.Reason),
 				WaitMs:  exit.Fold.Ms,
 			}); err != nil {
-				return err
+				return nil, nil, false, err
 			}
 			waits[exit.Fold.Reason] += exit.Fold.Ms
 		}
@@ -3646,7 +3422,7 @@ func (d *Daemon) runPassTxWithFailed(
 			UPDATE leases SET state = 'granted', granted_at_ms = ?, granted_boot_ms = ?, mode = ?,
 			       wait_mark_boot_ms = NULL, published_reasons_json = NULL, retry_at_boot_ms = NULL, rev = rev + 1
 			WHERE id = ? AND state = 'queued'`, nowWallMs, nowBootMs, string(d.cfg.Mode), exit.LeaseID); err != nil {
-			return err
+			return nil, nil, false, err
 		}
 		ws.leaseGrantedBoot[exit.LeaseID] = nowBootMs
 		if l.MaxHoldS.Valid && !l.HoldOverdueAlertedAtMs.Valid {
@@ -3670,7 +3446,7 @@ func (d *Daemon) runPassTxWithFailed(
 			WaitedMs:       &waited,
 			WaitMsByReason: &wm,
 		}); err != nil {
-			return err
+			return nil, nil, false, err
 		}
 	}
 
@@ -3685,6 +3461,7 @@ func (d *Daemon) runPassTxWithFailed(
 		if !w.Changed {
 			continue
 		}
+		unmodified = false
 		l := leaseByID[w.LeaseID]
 		pq := queuedByID[w.LeaseID]
 		waits := waitsByLease[w.LeaseID]
@@ -3697,18 +3474,18 @@ func (d *Daemon) runPassTxWithFailed(
 				Reason:  string(w.Fold.Reason),
 				WaitMs:  w.Fold.Ms,
 			}); err != nil {
-				return err
+				return nil, nil, false, err
 			}
 			waits[w.Fold.Reason] += w.Fold.Ms
 		}
 		pubJSON, err := marshalPolicyReasons(w.Reasons)
 		if err != nil {
-			return err
+			return nil, nil, false, err
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE leases SET wait_mark_boot_ms = ?, published_reasons_json = ?, rev = rev + 1
 			WHERE id = ? AND state = 'queued'`, nowBootMs, pubJSON, w.LeaseID); err != nil {
-			return err
+			return nil, nil, false, err
 		}
 		ws.leasePublished[w.LeaseID] = cloneReasons(w.Reasons)
 
@@ -3718,10 +3495,10 @@ func (d *Daemon) runPassTxWithFailed(
 		pqAfter.Published = w.Reasons
 		wsWait, err := buildWaitStatus(pqAfter, w.Reasons, postPos[w.LeaseID], postClassPos[w.LeaseID], nowBootMs, nowWall, true)
 		if err != nil {
-			return err
+			return nil, nil, false, err
 		}
 		if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
-			return err
+			return nil, nil, false, err
 		}
 	}
 
@@ -3730,6 +3507,7 @@ func (d *Daemon) runPassTxWithFailed(
 		if l, ok := leaseByID[dec.Prepare]; ok {
 			sn := leaseSliceName(enum.Class(l.Class), l.ID)
 			ws.preparing = &activePrep{
+				opID:          d.nextOpID(),
 				leaseID:       l.ID,
 				sliceName:     sn,
 				need:          needFromLease(l),
@@ -3737,10 +3515,11 @@ func (d *Daemon) runPassTxWithFailed(
 				startedBootMs: nowBootMs,
 			}
 			if l.RetryAtBootMs.Valid {
+				unmodified = false
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE leases SET retry_at_boot_ms = NULL
 					WHERE id = ? AND state = 'queued'`, l.ID); err != nil {
-					return err
+					return nil, nil, false, err
 				}
 			}
 			if err := q.UpsertSlicePreparation(ctx, store.UpsertSlicePreparationParams{
@@ -3748,16 +3527,13 @@ func (d *Daemon) runPassTxWithFailed(
 				LeaseID:       l.ID,
 				StartedBootMs: nowBootMs,
 			}); err != nil {
-				return err
-			}
-			if _, err := bumpSliceGenTx(ctx, tx, ws, sn); err != nil {
-				return err
+				return nil, nil, false, err
 			}
 		}
 	}
 
 	ws.lastPassNextMs = dec.NextMs
-	return nil
+	return activeLeases, waitsByLease, unmodified, nil
 }
 
 func (d *Daemon) checkAlertsTx(ctx context.Context, tx store.Tx, idSrc *uuidv7Source, ws *writerState, nowBootMs, nowWallMs int64) error {
@@ -3852,25 +3628,27 @@ func (d *Daemon) checkAlertsTx(ctx context.Context, tx store.Tx, idSrc *uuidv7So
 	return nil
 }
 
-func (d *Daemon) refreshAlertsTx(ctx context.Context, tx store.Tx, ws *writerState, nowBootMs int64) error {
-	activeLeases, err := store.NewQueries(tx).ListActiveLeases(ctx)
-	if err != nil {
-		return err
-	}
-	waitsByLease, err := loadAllActiveLeaseWaits(ctx, tx)
-	if err != nil {
-		return err
-	}
+func (d *Daemon) refreshAlertsFromData(
+	ctx context.Context,
+	tx store.Tx,
+	ws *writerState,
+	activeLeases []store.Lease,
+	waitsByLease map[string]map[enum.WaitReason]int64,
+	nowBootMs int64,
+) {
 	prevGrantedAlerts := ws.grantedAlerts
 	prevDrainingAlerts := ws.drainingAlerts
 	hadCharged := ws.hasChargedLeases
 	ws.queuedAlerts = make(map[string]queuedAlertInfo)
 	ws.grantedAlerts = make(map[string]grantedAlertInfo)
 	ws.drainingAlerts = make(map[string]drainingAlertInfo)
+	ws.recentMemGrantDeadlines = make(map[string]int64)
 	ws.hasChargedLeases = false
+	ws.hasQueuedLeases = false
 	for _, l := range activeLeases {
 		switch contractv1.LeaseState(l.State) {
 		case contractv1.LeaseStateQueued:
+			ws.hasQueuedLeases = true
 			if l.WaitLongAlertedAtMs.Valid {
 				continue
 			}
@@ -3885,6 +3663,15 @@ func (d *Daemon) refreshAlertsTx(ctx context.Context, tx store.Tx, ws *writerSta
 			}
 		case contractv1.LeaseStateGranted:
 			ws.hasChargedLeases = true
+			if l.MemMib > 0 {
+				gb := ws.leaseGrantedBoot[l.ID]
+				if gb == 0 && l.GrantedBootMs.Valid {
+					gb = l.GrantedBootMs.Int64
+				}
+				if gb > 0 && nowBootMs < gb+memGrantLagWindowMs {
+					ws.recentMemGrantDeadlines[l.ID] = gb + memGrantLagWindowMs
+				}
+			}
 			if !l.MaxHoldS.Valid || l.HoldOverdueAlertedAtMs.Valid {
 				continue
 			}
@@ -3903,6 +3690,15 @@ func (d *Daemon) refreshAlertsTx(ctx context.Context, tx store.Tx, ws *writerSta
 			}
 		case contractv1.LeaseStateDraining:
 			ws.hasChargedLeases = true
+			if l.MemMib > 0 {
+				gb := ws.leaseGrantedBoot[l.ID]
+				if gb == 0 && l.GrantedBootMs.Valid {
+					gb = l.GrantedBootMs.Int64
+				}
+				if gb > 0 && nowBootMs < gb+memGrantLagWindowMs {
+					ws.recentMemGrantDeadlines[l.ID] = gb + memGrantLagWindowMs
+				}
+			}
 			if l.ZombieAlertedAtMs.Valid {
 				continue
 			}
@@ -3922,7 +3718,6 @@ func (d *Daemon) refreshAlertsTx(ctx context.Context, tx store.Tx, ws *writerSta
 		// Start the 10 s periodic re-inspection window from when the first charged lease appears.
 		ws.lastPeriodicReinspectBootMs = nowBootMs
 	}
-	return nil
 }
 
 func runRetentionGCTx(ctx context.Context, tx store.Tx, cutoffMs int64, ws *writerState) error {
@@ -4138,7 +3933,7 @@ func insertEventTx(
 func listActiveSessionsTx(ctx context.Context, tx store.Tx) ([]store.Session, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, secret_sha256, tenant, holder, ttl_s, bind_peer, peer_pid, peer_start_ticks,
-		       state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms, gen
+		       state, end_reason, pending_end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms
 		FROM sessions WHERE state = 'active' ORDER BY opened_at_ms ASC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -4149,8 +3944,8 @@ func listActiveSessionsTx(ctx context.Context, tx store.Tx) ([]store.Session, er
 		var s store.Session
 		if err := rows.Scan(
 			&s.ID, &s.SecretSha256, &s.Tenant, &s.Holder, &s.TtlS, &s.BindPeer,
-			&s.PeerPid, &s.PeerStartTicks, &s.State, &s.EndReason,
-			&s.OpenedEpoch, &s.OpenedAtMs, &s.LastHeartbeatAtMs, &s.ExpiresAtMs, &s.EndedAtMs, &s.Gen,
+			&s.PeerPid, &s.PeerStartTicks, &s.State, &s.EndReason, &s.PendingEndReason,
+			&s.OpenedEpoch, &s.OpenedAtMs, &s.LastHeartbeatAtMs, &s.ExpiresAtMs, &s.EndedAtMs,
 		); err != nil {
 			return nil, err
 		}

@@ -195,7 +195,6 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 	// Create one healthy granted lease first so we can verify unaffected reads still succeed after panic.
 	sessRes := d.sendWriter(ctx, writerReq{
 		kind:        cmdOpenSession,
-		mem:         memSnapshot{totalMiB: 46080, availMiB: 40000},
 		sessionOpen: contractv1.SessionOpen{Tenant: enum.TenantAdhoc, Holder: "healthy", TTLS: 60},
 		peerPID:     os.Getpid(),
 	})
@@ -206,7 +205,6 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 	healthySecret := string(*sv.Secret)
 	grantRes := d.sendWriter(ctx, writerReq{
 		kind:   cmdSubmitLease,
-		mem:    memSnapshot{totalMiB: 46080, availMiB: 40000},
 		secret: healthySecret,
 		leaseRequest: contractv1.LeaseRequest{
 			RequestID: "ok-1",
@@ -257,7 +255,6 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 	// Trigger a write command that runs policy.Pass -> must recover R3-7 panic without crashing.
 	res := d.sendWriter(ctx, writerReq{
 		kind: cmdSetSwitch,
-		mem:  memSnapshot{totalMiB: 46080, availMiB: 40000},
 		switchSet: contractv1.SwitchSet{
 			Key:        contractv1.SwitchKeyPauseWork,
 			Value:      1,

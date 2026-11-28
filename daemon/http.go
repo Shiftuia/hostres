@@ -252,6 +252,24 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	nowWallMs := d.opts.Clock.Wall().UnixMilli()
+	// Step-4 pinned rule 12: run a due GPU scan outside the writer before answering read views on a deaf clock.
+	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasGPU &&
+		snap.nextGPUScanBootMs > 0 && nowBootMs >= snap.nextGPUScanBootMs {
+		gen := d.gpuScanGenSeq.Add(1)
+		samples, gerr := scanGPUHolders(d.opts.ProcFS)
+		res := d.sendWriter(ctx, writerReq{
+			kind: cmdGPUScanResult,
+			gpuScanRes: gpuScanResultPayload{
+				gen:     gen,
+				samples: samples,
+				err:     gerr,
+			},
+		})
+		if res.apiErr != nil {
+			return memSnapshot{}, res.apiErr
+		}
+		snap = d.snap.Load()
+	}
 	if snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs) {
 		return mem, nil
 	}
@@ -259,7 +277,7 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && nowBootMs < retryAt {
 		return mem, nil
 	}
-	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork, mem: mem})
+	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork})
 	if res.apiErr != nil {
 		return memSnapshot{}, res.apiErr
 	}
@@ -452,15 +470,9 @@ func (d *Daemon) httpOpenSession(w http.ResponseWriter, r *http.Request) {
 		expectedTokHash = tokHash
 	}
 
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	cred, _ := peerCredFromRequest(r)
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:              cmdOpenSession,
-		mem:               mem,
 		sessionOpen:       req,
 		expectedTokenHash: expectedTokHash,
 		peerPID:           cred.pid,
@@ -477,14 +489,8 @@ func (d *Daemon) httpHeartbeat(w http.ResponseWriter, r *http.Request, sid strin
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:      cmdHeartbeat,
-		mem:       mem,
 		sessionID: sid,
 		secret:    bearerSecret(r),
 	})
@@ -549,14 +555,8 @@ func (d *Daemon) httpCloseSession(w http.ResponseWriter, r *http.Request, sid st
 		writeAPIError(w, apiErr)
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:         cmdCloseSession,
-		mem:          mem,
 		sessionID:    sid,
 		secret:       bearerSecret(r),
 		sessionClose: *val.(*contractv1.SessionClose),
@@ -662,14 +662,8 @@ func (d *Daemon) httpSubmitLease(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:         cmdSubmitLease,
-		mem:          mem,
 		secret:       bearerSecret(r),
 		leaseRequest: *val.(*contractv1.LeaseRequest),
 	})
@@ -836,14 +830,8 @@ func (d *Daemon) httpReleaseLease(w http.ResponseWriter, r *http.Request, id str
 		writeAPIError(w, apiErr)
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:       cmdReleaseLease,
-		mem:        mem,
 		secret:     bearerSecret(r),
 		leaseID:    id,
 		releaseReq: *val.(*contractv1.ReleaseRequest),
@@ -860,28 +848,12 @@ func (d *Daemon) httpConfirmLease(w http.ResponseWriter, r *http.Request, id str
 		writeAPIError(w, apiErr)
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	cred, _ := peerCredFromRequest(r)
-	callerCgroup := ""
-	if d.cfg.Mode == contractv1.ModeCgroup && cred.pid > 0 {
-		// R6-16: Pin the peer with SO_PEERPIDFD and read cgroup through the live pin (outside any write tx).
-		// If pinning is unavailable or the peer exited, callerCgroup stays empty and confirm is denied.
-		if cred.pin != nil {
-			if cg, err := cred.pin.readCgroup(d.opts.ProcFS, cred.pid); err == nil {
-				callerCgroup = cg
-			}
-		}
-	}
 	res := d.sendWriter(r.Context(), writerReq{
-		kind:         cmdConfirmLease,
-		mem:          mem,
-		leaseID:      id,
-		peerPID:      cred.pid,
-		callerCgroup: callerCgroup,
+		kind:    cmdConfirmLease,
+		leaseID: id,
+		peerPID: cred.pid,
+		peerPin: cred.pin,
 	})
 	if res.apiErr != nil {
 		writeAPIError(w, res.apiErr)
@@ -896,14 +868,8 @@ func (d *Daemon) httpSetSwitch(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:      cmdSetSwitch,
-		mem:       mem,
 		switchSet: *val.(*contractv1.SwitchSet),
 	})
 	if res.apiErr != nil {
@@ -923,14 +889,8 @@ func (d *Daemon) httpRevokeLease(w http.ResponseWriter, r *http.Request, id stri
 		writeAPIError(w, apiErr)
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:      cmdRevokeLease,
-		mem:       mem,
 		leaseID:   id,
 		revokeReq: *val.(*contractv1.RevokeRequest),
 	})

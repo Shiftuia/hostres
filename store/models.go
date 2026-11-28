@@ -105,17 +105,12 @@ type Session struct {
 	PeerStartTicks    sql.NullInt64
 	State             string
 	EndReason         sql.NullString
+	PendingEndReason  sql.NullString
 	OpenedEpoch       int64
 	OpenedAtMs        int64
 	LastHeartbeatAtMs int64
 	ExpiresAtMs       int64
 	EndedAtMs         sql.NullInt64
-	Gen               int64
-}
-
-type SliceGeneration struct {
-	Unit string
-	Gen  int64
 }
 
 type SlicePreparation struct {

@@ -239,9 +239,9 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 	})
 }
 
-// TestR8_Principle3_ConfirmFencesTerminalObservation verifies review 0013 principle 3 / review 0015 item 1:
-// both initial and replayed confirms bump the durable per-slice generation fence so an earlier
-// popEmpty observation cannot end a lease.
+// TestR8_Principle3_ConfirmFencesTerminalObservation verifies D-097 writer-owned confirm and
+// terminal observation: confirm validates placement and live slice identity synchronously on the
+// writer, replays without altering confirmed_at/rev, and terminal observations read cgroupfs live.
 func TestR8_Principle3_ConfirmFencesTerminalObservation(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
@@ -256,28 +256,23 @@ func TestR8_Principle3_ConfirmFencesTerminalObservation(t *testing.T) {
 	lid := lv["lease_id"].(string)
 	slice := leaseSliceName(enum.ClassWork, lid)
 
-	gen0 := h.d.currentSliceGen(slice)
 	h.host.setSelfCgroup(slice)
-	if code, body := h.confirmLeaseJSON(lid); code != http.StatusOK {
-		t.Fatalf("first confirm = %d %v", code, body)
+	code, body1 := h.confirmLeaseJSON(lid)
+	if code != http.StatusOK {
+		t.Fatalf("first confirm = %d %v", code, body1)
 	}
-	gen1 := h.d.currentSliceGen(slice)
-	if gen1 <= gen0 {
-		t.Fatalf("first confirm did not advance slice gen: %d -> %d", gen0, gen1)
+	code, body2 := h.confirmLeaseJSON(lid)
+	if code != http.StatusOK {
+		t.Fatalf("replayed confirm = %d %v", code, body2)
 	}
-
-	if code, body := h.confirmLeaseJSON(lid); code != http.StatusOK {
-		t.Fatalf("replayed confirm = %d %v", code, body)
-	}
-	gen2 := h.d.currentSliceGen(slice)
-	if gen2 <= gen1 {
-		t.Fatalf("replayed confirm did not advance slice gen: %d -> %d", gen1, gen2)
+	if body1["confirmed_at"] != body2["confirmed_at"] || body1["rev"] != body2["rev"] {
+		t.Fatalf("replayed confirm mutated view: first=%v second=%v", body1, body2)
 	}
 
-	// Verify observeSliceForRelease records the current durable slice gen.
-	obs := h.d.observeSliceForRelease(slice, "")
-	if obs.sliceGen != gen2 {
-		t.Fatalf("obs.sliceGen = %d, want %d", obs.sliceGen, gen2)
+	// Verify observeSliceForReleaseInWriter samples live cgroupfs population cleanly.
+	obs := h.d.observeSliceForReleaseInWriter(slice)
+	if obs.pop != popEmpty {
+		t.Fatalf("obs.pop = %v, want popEmpty", obs.pop)
 	}
 	if errors.Is(h.d.lifeCtx.Err(), context.Canceled) {
 		t.Fatal("daemon unexpectedly canceled")

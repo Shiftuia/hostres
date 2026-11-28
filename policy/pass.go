@@ -313,7 +313,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			timedOut[q.ID] = true
 			continue
 		}
-		if !paused {
+		if !paused && !tenantLim {
 			if q.Need.Class == enum.ClassInteractive {
 				reserveAllKinds(&walkReserved, q.Need)
 			} else {
@@ -423,6 +423,9 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 
 func recordReservation(s Snapshot, nowMs int64, state *allocState, res *[kindCount][]seqID, q Queued) {
 	if s.Paused[q.Need.Class] {
+		return
+	}
+	if q.Need.Class == enum.ClassInteractive && state.interCount[q.Need.Tenant] >= s.InteractiveMaxPerTenant {
 		return
 	}
 	all := q.Need.Class == enum.ClassInteractive
