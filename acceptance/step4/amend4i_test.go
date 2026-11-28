@@ -143,18 +143,27 @@ func TestStaleReconcileKeepsNewGPUOrphanCharge(t *testing.T) {
 	slice := leaseSlice("prod", id)
 	h.host.createSlice(slice, 400, unset, unset)
 	const other = "res-work-L0193a5c0000070008000000000003301.slice"
-	h.host.placeUnit(other, "other.scope")
+	h.host.createSlice(other, 100, unset, unset)
 	// Hold delivery of the stop job after systemd has removed the old directory.
 	job := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(job) })
 	defer resume()
+	inspectOther := make(chan struct{})
+	resumeOther := sync.OnceFunc(func() { close(inspectOther) })
+	defer resumeOther()
 	h.host.setPlan(slice, jobPlan{stopJobGate: job})
+	h.host.setPlan(other, jobPlan{inspectGate: inspectOther})
 	mark, before := h.host.mark(), h.maxEventSeq()
 	h.clk.Advance(5 * time.Minute)
 	ok2xx(t, h.heartbeat(v), "heartbeat holder")
 	ok2xx(t, h.heartbeat(g), "heartbeat request owner")
 	h.clk.Advance(5 * time.Minute)
 	h.host.awaitStopped(t, mark, slice)
+	resume()
+	// The worker has collected the old absence but cannot deliver its orphan
+	// batch while the next unit's inspection is blocked.
+	h.host.awaitCall(t, mark, "GetUnitProperties", other, false)
+	h.host.placeUnitUnseen(other, "other.scope")
 
 	// Before the old absence reaches the writer, the queued request's new
 	// preparation discovers an already populated replacement at the same name.
@@ -166,8 +175,12 @@ func TestStaleReconcileKeepsNewGPUOrphanCharge(t *testing.T) {
 			return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == unit
 		})
 	}
-	resume()
 	waitOrphan(slice)
+	if n := h.dbInt(`SELECT count(*) FROM orphan_slices
+		WHERE unit = ? AND lease_id = ? AND populated = 1 AND charged = 1`, slice, id); n != 1 {
+		t.Fatalf("replacement did not own the durable GPU charge before the stale hint")
+	}
+	resumeOther()
 	waitOrphan(other) // witness the rescan in the durable event stream before checking charges
 	h.wantCapacityCharge(4, 0, id)
 	competitor := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))

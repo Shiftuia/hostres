@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path"
 	"runtime"
 	"slices"
 	"strconv"
@@ -56,9 +57,16 @@ type jobPlan struct {
 	// inspectGate (plans by name only): GetUnitProperties and SetUnitProperties of the unit block until it is
 	// closed, so no inspection of the slice can complete while a test holds it.
 	inspectGate chan struct{}
+	// Hold the sampled properties of one GetUnitProperties call before delivering them.
+	inspectReply *inspectionReplyGate
 	// stopGate (by name, or from a queued plan): StopUnit of the unit blocks until it is closed or its ctx ends.
 	stopGate    chan struct{}
 	stopJobGate chan struct{} // delay the job result after the stop took effect
+}
+
+type inspectionReplyGate struct {
+	captured chan string
+	resume   chan struct{}
 }
 
 // holdInspection blocks a GetUnitProperties or SetUnitProperties of name while its plan's inspectGate is open.
@@ -160,6 +168,7 @@ type cgroupReadGate struct {
 	path      string
 	entered   chan struct{}
 	resume    chan struct{}
+	err       error // injected open error after resuming
 }
 
 func newFakeHost(t *testing.T, clk *fakeClock) *fakeHost {
@@ -391,8 +400,20 @@ func (f *fakeHost) mkSliceLocked(name string) string {
 		f.writeUsageLocked(dir, usage{})
 		f.cg[dir+"/cgroup.events"] = []byte("populated 0\nfrozen 0\n")
 		f.cg[dir+"/cgroup.controllers"] = []byte("cpu memory pids\n")
+		f.writeLimitsLocked(dir, fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset})
 	}
 	return p
+}
+
+func (f *fakeHost) writeLimitsLocked(dir string, u fakeUnit) {
+	f.cg[dir+"/cpu.weight"] = fmt.Appendf(nil, "%d\n", u.cpuWeight)
+	for file, limit := range map[string]uint64{"memory.high": u.memHigh, "memory.max": u.memMax} {
+		if limit == unset {
+			f.cg[dir+"/"+file] = []byte("max\n")
+		} else {
+			f.cg[dir+"/"+file] = fmt.Appendf(nil, "%d\n", limit)
+		}
+	}
 }
 
 func (f *fakeHost) writeUsageLocked(dir string, u usage) {
@@ -529,8 +550,9 @@ func (f *fakeHost) removeSliceWithNotification(slice string, notify bool) {
 func (f *fakeHost) createSlice(slice string, cpuWeight, memHigh, memMax uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.units[slice] = &fakeUnit{cpuWeight: cpuWeight, memHigh: memHigh, memMax: memMax}
-	f.mkSliceLocked(slice)
+	u := fakeUnit{cpuWeight: cpuWeight, memHigh: memHigh, memMax: memMax}
+	f.units[slice] = &u
+	f.writeLimitsLocked(f.mkSliceLocked(slice), u)
 	f.notifyLocked()
 }
 
@@ -554,9 +576,13 @@ func (f *fakeHost) omitUnitFromList(slice string) {
 
 // gateCgroupRead pauses the next open of path without blocking other host reads or changes.
 func (f *fakeHost) gateCgroupRead(path string) *cgroupReadGate {
+	return f.gateCgroupOpen(path, nil)
+}
+
+func (f *fakeHost) gateCgroupOpen(path string, err error) *cgroupReadGate {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	gate := &cgroupReadGate{path: path, entered: make(chan struct{}), resume: make(chan struct{})}
+	gate := &cgroupReadGate{path: path, entered: make(chan struct{}), resume: make(chan struct{}), err: err}
 	f.readGate = gate
 	return gate
 }
@@ -864,8 +890,11 @@ func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, mode string, 
 	plan, ok := f.plans[name]
 	if !ok && isLeaseSlice(name) && len(f.next) > 0 {
 		plan, f.next = f.next[0], f.next[1:]
-		if plan.inspectGate != nil || plan.stopGate != nil || plan.stopJobGate != nil { // later calls on this unit meet the same gates
-			f.plans[name] = jobPlan{inspectGate: plan.inspectGate, stopGate: plan.stopGate, stopJobGate: plan.stopJobGate}
+		if plan.inspectGate != nil || plan.inspectReply != nil || plan.stopGate != nil || plan.stopJobGate != nil {
+			f.plans[name] = jobPlan{
+				inspectGate: plan.inspectGate, inspectReply: plan.inspectReply,
+				stopGate: plan.stopGate, stopJobGate: plan.stopJobGate,
+			}
 		}
 	}
 	f.mu.Unlock()
@@ -904,7 +933,7 @@ func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, mode string, 
 		}
 		f.units[name] = u
 		if strings.HasSuffix(name, ".slice") {
-			f.mkSliceLocked(name)
+			f.writeLimitsLocked(f.mkSliceLocked(name), *u)
 		}
 	}
 	f.jobSeq++
@@ -1021,6 +1050,9 @@ func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, runtime
 		err = errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
 	default:
 		s.applyLocked(u, c.props)
+		if dir := slicePath(name); f.dirs[dir] {
+			f.writeLimitsLocked(dir, *u)
+		}
 	}
 	f.notifyLocked()
 	f.mu.Unlock()
@@ -1051,7 +1083,25 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 			out["ControlGroup"] = cgRoot + "/" + p
 		}
 	}
+	plan := f.plans[name]
+	gate := plan.inspectReply
+	if gate != nil {
+		plan.inspectReply = nil
+		f.plans[name] = plan
+	}
 	f.mu.Unlock()
+	if gate != nil {
+		gate.captured <- name
+		select {
+		case <-gate.resume:
+		case <-ctx.Done():
+			s.end(c, ctx.Err())
+			return nil, ctx.Err()
+		case <-f.dead:
+			s.end(c, errDBusDown)
+			return nil, errDBusDown
+		}
+	}
 	s.end(c, nil)
 	return out, nil
 }
@@ -1085,6 +1135,19 @@ func (s fakeSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error)
 type cgroupFS struct{ f *fakeHost }
 
 func (c cgroupFS) Open(name string) (fs.File, error) {
+	return c.open(name, true)
+}
+
+func (c cgroupFS) Stat(name string) (fs.FileInfo, error) {
+	f, err := c.open(name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Stat()
+}
+
+func (c cgroupFS) open(name string, listable bool) (fs.File, error) {
 	f := c.f
 	f.mu.Lock()
 	f.seq++
@@ -1094,11 +1157,25 @@ func (c cgroupFS) Open(name string) (fs.File, error) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
 	}
 	m := fstest.MapFS{}
-	for p := range f.dirs {
-		m[p] = &fstest.MapFile{Mode: fs.ModeDir | 0o755, Sys: &syscall.Stat_t{Dev: 1, Ino: f.dirInodes[p]}}
-	}
-	for p, d := range f.cg {
-		m[p] = &fstest.MapFile{Data: bytes.Clone(d), Mode: 0o444}
+	isDir := f.dirs[name] || name == "."
+	if data, ok := f.cg[name]; ok {
+		m[name] = &fstest.MapFile{Data: bytes.Clone(data), Mode: 0o444}
+	} else if isDir {
+		if name != "." {
+			m[name] = &fstest.MapFile{Mode: fs.ModeDir | 0o755, Sys: &syscall.Stat_t{Dev: 1, Ino: f.dirInodes[name]}}
+		}
+		if listable {
+			for dir := range f.dirs {
+				if path.Dir(dir) == name {
+					m[dir] = &fstest.MapFile{Mode: fs.ModeDir | 0o755, Sys: &syscall.Stat_t{Dev: 1, Ino: f.dirInodes[dir]}}
+				}
+			}
+			for file := range f.cg {
+				if path.Dir(file) == name {
+					m[file] = &fstest.MapFile{Mode: 0o444}
+				}
+			}
+		}
 	}
 	gate := f.readGate
 	if gate != nil && gate.reached(name) {
@@ -1115,8 +1192,23 @@ func (c cgroupFS) Open(name string) (fs.File, error) {
 		case <-f.dead:
 			return nil, fs.ErrClosed
 		}
+		if gate.err != nil {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: gate.err}
+		}
 	}
-	return m.Open(name)
+	file, err := m.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if probe := f.clk.recoveryProbe.Load(); probe != nil && isDir {
+		if isLeaseSlice(path.Base(name)) {
+			probe.recordIdentity(name)
+		}
+		if dir, ok := file.(fs.ReadDirFile); ok && listable {
+			return recoveryDir{ReadDirFile: dir, probe: probe}, nil
+		}
+	}
+	return file, nil
 }
 
 // fakeWatcher is the inotify notifier on CgroupFS. A watched file that changes gives an event; a removed

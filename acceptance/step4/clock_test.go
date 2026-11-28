@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -35,10 +36,11 @@ type fakeClock struct {
 	timers map[*fakeTimer]struct{}
 	deaf   bool // TimerAt hands out timers that never fire (TestDueWorkRunsBeforeEveryCall)
 
-	seq       uint64        // activity sequence
-	lastReply uint64        // seq of the last reply faultProxy wrote (or dropped)
-	inflight  int           // proxied requests read but not yet answered
-	changed   chan struct{} // closed and replaced on every change of the ledger, the timers or the clocks
+	seq           uint64        // activity sequence
+	lastReply     uint64        // seq of the last reply faultProxy wrote (or dropped)
+	inflight      int           // proxied requests read but not yet answered
+	changed       chan struct{} // closed and replaced on every change of the ledger, the timers or the clocks
+	recoveryProbe atomic.Pointer[recoveryFSProbe]
 }
 
 // setDeaf makes every later TimerAt return a timer that never fires, even when already due.
@@ -96,6 +98,11 @@ func (c *fakeClock) Boot() time.Duration {
 func (c *fakeClock) TimerAt(deadline time.Duration) clock.Timer { return c.timerAt(deadline, "") }
 
 func (c *fakeClock) timerAt(deadline time.Duration, owner string) clock.Timer {
+	if probe := c.recoveryProbe.Load(); probe != nil && onStack(writerLoopFn) {
+		// The writer rearms its timer at each turn boundary. The probe keeps a
+		// session alive while phase B runs so the writer always has a deadline.
+		probe.turn.Add(1)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.seq++
