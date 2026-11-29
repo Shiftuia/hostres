@@ -7,6 +7,19 @@ Update this file in the commit that changes it; history lives in git.
 2. **Faro and later clients.** Ф3: Faro integration against the installed broker and warning and alert forwarding through Faro, plus the installed unit's failure alert. Ф5: Studio and variants migration with legacy-lock handoff and fallback alerts; confirm the Ф5 resource and deadline defaults first.
 3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once Dima schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
 4. **Dima, local (Mac): portable client check.** On a Mac, run `go test ./client/... ./clock/...` and fix anything that fails. Then add a client test that follows a lease to its terminal view with `Lease.Watch`, against the in-process fake used by the client tests; no test calls it yet. Done when both pass on macOS and Linux and the two "Not verified" rows for the client are removed. Do not touch `daemon/` or `contracts/`, which branch `f2-decouple` is changing.
+5. **Dima, local (Mac): architecture tests and an architecture skill.** Goal: dependency direction and client-agnosticism are checked by `make check`, not by reviewers. This is the Go equivalent of an ArchUnit test.
+   - Add tools/archcheck (new), a Go test run by `make check` with the standard library only and no regex. It reads `go list -deps -json ./...` and enforces a layer matrix written as data in the test:
+     - `policy` (pure decisions) imports no `adapters/*`, `daemon`, `store`, `cli` or `client`;
+     - `adapters/*` import no `daemon`, `policy` or `store`;
+     - `contractv1` and `contractv1/types` import only the standard library and each other (the published leaf);
+     - `client` imports only `contractv1/...` and `clock`, never `daemon`, `store` or `adapters`;
+     - only `cmd/hostres` wires everything together;
+     - no package imports a module outside go.mod's allowlist.
+
+     Before freezing the matrix, read the real graph, and propose changes to it in the PR description rather than bending the code.
+   - Add a vocabulary test: no Go identifier, string literal, schema, DDL or example in the repo contains a client name. The list is written as data: `faro`, `studio`, `variants`, `hq`, `randy`, `dima`, `claude`, `codex`. Tests may allow-list the vocabulary test itself.
+   - Add .agents/skills/architecture/SKILL.md (new) (≤ 120 lines): the layer map, the rule "hostres is a generic broker; it knows no client", the rule that the contract leaf is the only thing clients import, and a note that tools/archcheck (new) enforces all of this. Add it to the skills list in `AGENTS.md`.
+   - Branch `arch-tests` from main **after `f2-decouple` merges** (it removes the client names that the vocabulary test would flag). The task is done when `make check` is green and a deliberate bad import makes it fail; show that in the PR description.
 
 ## Known defects
 - **K-6** (minor): a late removal notification for an earlier slice of the same name can fail a running preparation, raising `enforcement_error` and delaying the grant by 5 s (a try-once request times out). The removal hint is forwarded from the watcher in `daemon/cgroup_worker.go` and fails the preparation check in `daemon/writer_cgroup.go`. Fix: when the notification generation is the only failed check, inspect again at once without the alert or the retry mark. Residue noted in `acceptance/step4/amend4a5_test.go`.
