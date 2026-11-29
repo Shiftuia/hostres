@@ -25,7 +25,7 @@ func TestRetryDoesNotHoldBackARequestThatFits(t *testing.T) {
 	start := func(t *testing.T, a policy.Need) *world {
 		t.Helper()
 		w := newWorld(t, cgroup)
-		w.hold("W", need(contractv1.ClassWork, faro, 8, 0, false), nil) // 4 of 12 tokens free
+		w.hold("W", need(contractv1.ClassWork, clientA, 8, 0, false), nil) // 4 of 12 tokens free
 		if d := w.submit("A", a, nil); d.Prepare != "A" {
 			t.Fatalf("t=0: picked %q, want A", d.Prepare)
 		}
@@ -38,10 +38,10 @@ func TestRetryDoesNotHoldBackARequestThatFits(t *testing.T) {
 		w.at(1_000)
 		return w
 	}
-	bNeed := need(contractv1.ClassWork, faro, 1, 0, false)
+	bNeed := need(contractv1.ClassWork, clientA, 1, 0, false)
 
 	t.Run("work in its retry", func(t *testing.T) {
-		w := start(t, need(contractv1.ClassWork, faro, 1, 0, false))
+		w := start(t, need(contractv1.ClassWork, clientA, 1, 0, false))
 		d := w.submit("B", bNeed, nil)
 		if d.Prepare != "B" {
 			t.Fatalf("t=1000: picked %q, want B: A is in its retry until 5000, and B fits and needs no kind A "+
@@ -57,7 +57,7 @@ func TestRetryDoesNotHoldBackARequestThatFits(t *testing.T) {
 	})
 
 	t.Run("interactive in its retry", func(t *testing.T) {
-		w := start(t, need(contractv1.ClassInteractive, variants, 1, 0, false))
+		w := start(t, need(contractv1.ClassInteractive, clientC, 1, 0, false))
 		d := w.submit("B", bNeed, nil)
 		if d.Prepare != "" {
 			t.Fatalf("t=1000: picked %q; the interactive A reserves every kind it needs, in its retry too (FR-32)", d.Prepare)
@@ -75,7 +75,7 @@ func TestRetryDoesNotHoldBackARequestThatFits(t *testing.T) {
 // wait led by enforcement_unavailable, and it is never picked again: a try-once lease is never prepared twice.
 func TestS8dStalledWriterNeverPreparesTryOnceTwice(t *testing.T) {
 	w := newWorld(t, cgroup)
-	if d := w.submit("A", need(contractv1.ClassWork, faro, 1, 0, false), tryOnce); d.Prepare != "A" {
+	if d := w.submit("A", need(contractv1.ClassWork, clientA, 1, 0, false), tryOnce); d.Prepare != "A" {
 		t.Fatalf("t=0: picked %q, want A", d.Prepare)
 	}
 	w.at(1_000)
@@ -109,8 +109,8 @@ func TestGPUAbsentWaiterIsNeverGranted(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			w := newWorld(t, mode)
 			w.s.HasGPU = false
-			w.restore("G", need(contractv1.ClassProd, studio, 1, 0, true), nil, nil)
-			w.restore("B", need(contractv1.ClassWork, faro, 1, 0, false), nil, nil)
+			w.restore("G", need(contractv1.ClassProd, clientB, 1, 0, true), nil, nil)
+			w.restore("B", need(contractv1.ClassWork, clientA, 1, 0, false), nil, nil)
 			for _, at := range []int64{0, 1_000} {
 				w.at(at)
 				d := w.pass()
@@ -142,12 +142,12 @@ func TestTimeoutKeepsItsHistoricalBlocker(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				w := newWorld(t, mode)
-				w.hold("H", need(contractv1.ClassProd, studio, 1, 0, true), ptr(600))
-				w.submit("T", need(contractv1.ClassWork, faro, 1, 0, true), ptr(10))
+				w.hold("H", need(contractv1.ClassProd, clientB, 1, 0, true), ptr(600))
+				w.submit("T", need(contractv1.ClassWork, clientA, 1, 0, true), ptr(10))
 				wantOnly(t, "t=0: T", w.waitOf("T").Reasons, gpuHeld, "H")
 				if withU {
 					w.at(100)
-					w.submit("U", need(contractv1.ClassWork, faro, 1, 0, true), nil)
+					w.submit("U", need(contractv1.ClassWork, clientA, 1, 0, true), nil)
 				}
 				w.advance(9_999)
 				w.at(10_000)
@@ -175,8 +175,8 @@ func TestSlotsGrantGivesAHoldEstimate(t *testing.T) {
 	}
 	w := newWorld(t, slots)
 	w.at(1_000)
-	w.enqueue("A", need(contractv1.ClassWork, faro, 1, 0, true), nil, ptr(60))
-	w.enqueue("B", need(contractv1.ClassWork, faro, 1, 0, true), nil, nil)
+	w.enqueue("A", need(contractv1.ClassWork, clientA, 1, 0, true), nil, ptr(60))
+	w.enqueue("B", need(contractv1.ClassWork, clientA, 1, 0, true), nil, nil)
 	d := w.pass()
 	if len(d.Granted) != 1 || d.Granted[0].LeaseID != "A" {
 		t.Fatalf("granted %v, want A", exitIDs(d.Granted))
@@ -196,21 +196,21 @@ func TestFoldNeverHasEmptyReason(t *testing.T) {
 	for _, mode := range []contractv1.Mode{slots, cgroup} {
 		t.Run(string(mode), func(t *testing.T) {
 			w := newWorld(t, mode)
-			w.hold("W", need(contractv1.ClassWork, faro, 8, 0, false), nil)
+			w.hold("W", need(contractv1.ClassWork, clientA, 8, 0, false), nil)
 			for i, at := range []int64{0, 1_000} {
 				w.advance(at)
 				id := func(s string) string { return s + string(rune('0'+i)) }
-				w.submit(id("C"), need(contractv1.ClassBg, faro, 12, 0, false), nil)
+				w.submit(id("C"), need(contractv1.ClassBg, clientA, 12, 0, false), nil)
 				if q := w.queued(id("C")); q.Published == nil {
 					t.Errorf("t=%d: %s is queued after its first pass with no published wait", w.now, id("C"))
 				}
 				w.cancel(id("C")) // cancel at the enqueue instant: ExitFold of 0 ms
-				w.submit(id("T"), need(contractv1.ClassBg, faro, 12, 0, false), tryOnce)
+				w.submit(id("T"), need(contractv1.ClassBg, clientA, 12, 0, false), tryOnce)
 				if e := w.endOf(id("T")); e.how != "timed_out" || e.waited() != 0 {
 					t.Errorf("t=%d: try-once %s ended %s after %d ms, want timed_out after 0 ms", w.now, id("T"), e.how, e.waited())
 				}
-				w.submit(id("G"), need(contractv1.ClassWork, faro, 1, 0, false), nil)
-				w.submit(id("Q"), need(contractv1.ClassBg, faro, 12, 0, false), nil)
+				w.submit(id("G"), need(contractv1.ClassWork, clientA, 1, 0, false), nil)
+				w.submit(id("Q"), need(contractv1.ClassBg, clientA, 12, 0, false), nil)
 				w.restart(false) // phase A at the enqueue instant of Q: a 0 ms crash fold
 				if mode == cgroup {
 					w.phaseB()

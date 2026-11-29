@@ -38,7 +38,7 @@ func TestD105_ClientDisconnectBeforeCommitKeepsDaemonRunning(t *testing.T) {
 	})
 
 	// The writer is serial, so this is answered after that commit; a stopping daemon refuses it.
-	h.openSession("faro", 60)
+	h.openSession("client-a", 60)
 	if ctx.Err() == nil {
 		t.Fatal("the request never reached its commit")
 	}

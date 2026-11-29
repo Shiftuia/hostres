@@ -22,7 +22,7 @@ import (
 func TestR10_WriterReReadsOrphanBeforeClearing(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	// slice_generations is gone: the writer rereads the slice instead of fencing on generations.
 	var genTableCount int
@@ -89,7 +89,7 @@ func TestR10_WriterReReadsOrphanBeforeClearing(t *testing.T) {
 func TestR10_ElapsedDeadlineFinalDuringRecovery(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	sid, sec := h.openFaro(10)
+	sid, sec := h.openClient(10)
 
 	code, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r10-ttl", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
@@ -141,7 +141,7 @@ func TestR10_ElapsedDeadlineFinalDuringRecovery(t *testing.T) {
 func TestR10_TerminalReceiptEmitsThrottleAlertAtomically(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	code, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r10-throttle", "class": "work", "cpu_tokens": 2, "mem_mib": 1024, "gpu": "none",
@@ -185,7 +185,7 @@ func TestR10_TerminalReceiptEmitsThrottleAlertAtomically(t *testing.T) {
 func TestR10_CancelledPrepRetainsChargeWhileWorkerRuns(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	startEntered := make(chan struct{})
 	startResume := make(chan struct{})

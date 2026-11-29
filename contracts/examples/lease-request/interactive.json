@@ -1,10 +1,10 @@
 {
-  "request_id": "variants:job-8812:0193a6f0",
+  "request_id": "client-c:job-8812:0193a6f0",
   "class": "interactive",
   "cpu_tokens": 6,
   "mem_mib": 6144,
   "gpu": "exclusive",
   "max_hold_s": 1800,
   "wait_timeout_s": 1680,
-  "holder_label": "variants job 8812"
+  "holder_label": "job 8812"
 }

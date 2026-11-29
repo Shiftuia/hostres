@@ -68,7 +68,7 @@ func wantEventAfterReclaim(t *testing.T, reclaimed, event map[string]any) {
 // Review 0014 major 1: the only memory.high sample appears while the daemon is down.
 func TestRecoveryReleasePreservesThrottleWarning(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	before := h.maxEventSeq()
@@ -102,7 +102,7 @@ func TestRecoveryReleasePreservesThrottleWarning(t *testing.T) {
 // Review 0014 major 2: a same-name replacement retains only its own counters.
 func TestRecoveryRevokeDiscardsReplacementCounters(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 0, "exclusive"))
 	id := str(t, l, "lease_id")
 	slice := h.placeIn(l, "old.scope")
@@ -181,7 +181,7 @@ func TestRecoveryGatesSessionCloseAndTTL(t *testing.T) {
 		t.Run(op.name, func(t *testing.T) {
 			h := newHarness(t)
 			const ttl = 10
-			f := h.open("faro", ttl)
+			f := h.open("client-a", ttl)
 			l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 			id := str(t, l, "lease_id")
 			h.restartDown(time.Second)
@@ -240,7 +240,7 @@ func cancelPreparingLease(t *testing.T, h *harness, v sess, memMiB int) (id, sli
 func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 	t.Run("populated cleanup blocks slots restart", func(t *testing.T) {
 		h := newHarness(t)
-		v, g := h.open("variants", 600), h.open("video-studio", 600)
+		v, g := h.open("client-c", 600), h.open("client-b", 600)
 		id, slice, sub, resumePrep := cancelPreparingLease(t, h, v, 0)
 		h.host.placeUnitUnseen(slice, "stray.scope")
 		mark, before := h.host.mark(), h.maxEventSeq()
@@ -279,7 +279,7 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 
 	t.Run("empty cleanup retains ownership through stop", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
+		v := h.open("client-c", 600)
 		id, slice, sub, resumePrep := cancelPreparingLease(t, h, v, 0)
 		stopGate := make(chan struct{})
 		resumeStop := sync.OnceFunc(func() { close(stopGate) })
@@ -328,7 +328,7 @@ func (h *harness) wantCapacityCharge(cpu, mem int64, holder any) {
 
 func TestChargeViewsIncludePersistedPreparationDuringRecovery(t *testing.T) {
 	h := newHarness(t)
-	v := h.open("variants", 600)
+	v := h.open("client-c", 600)
 	h.host.setFailSet(true)
 	stopGate := make(chan struct{})
 	resumeStop := sync.OnceFunc(func() { close(stopGate) })
@@ -354,7 +354,7 @@ func TestChargeViewsIncludePersistedPreparationDuringRecovery(t *testing.T) {
 
 func TestChargeViewsIncludeRecoveredGPUOrphan(t *testing.T) {
 	h := newHarness(t)
-	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	v, g := h.open("client-c", 600), h.open("client-b", 600)
 	slice := h.makeGPUOrphan(v)
 	id := h.leaseIDOf(v, "L")
 	h.restart(time.Second)
@@ -372,7 +372,7 @@ func TestChargeViewsIncludeRecoveredGPUOrphan(t *testing.T) {
 
 func TestPreparationRetryDeadlineSurvivesRestart(t *testing.T) {
 	h := newHarness(t)
-	v := h.open("variants", 600)
+	v := h.open("client-c", 600)
 	h.host.queuePlan(jobPlan{noUnit: true})
 	mark := h.host.mark()
 	r := h.submit(v, leaseReq("L", "work", 4, 0, "none"))

@@ -1,0 +1,30 @@
+{
+  "version": {
+    "major": 2,
+    "minor": 0,
+    "patch": 0
+  },
+  "schemas": {
+    "v1/common.schema.json": "8a0a0b900b80860be942e4caa9eb3a372b3771ffc3746098851896abff006368",
+    "v1/error.schema.json": "1379e188ac2347381e440d448c2b26d213f75490bcf56b6557c5dd0b5239f722",
+    "v1/event.schema.json": "8b985ae19a22fb6e8d189b48ddebef0cd9ce87e28793315788384cb09dcf13a3",
+    "v1/grant.schema.json": "0102ef768307067c16d19fb82933c2098f0089476bda89348778514d77500bac",
+    "v1/health.schema.json": "05d573679220571069e132fa68c91d727f2ce2b5bcda6fe7b2a49253155577a2",
+    "v1/heartbeat-request.schema.json": "11c4a3a77a7c219a177d1c50a4da004ce1fe3a1efe26bfdfd97bb024f89b38ae",
+    "v1/heartbeat-response.schema.json": "56e7f393858152ee119aa8ecca5d5e0290d29c090978e51c10482b1cf682e7ee",
+    "v1/lease-request.schema.json": "a831b05e02f4ea913f3b49c4bb2817334737c13c1dda30976c18ebc133af19a4",
+    "v1/lease.schema.json": "3f56fdb1243c20abe21cefe2be554da97f788c309493d51a5de93e12054225f7",
+    "v1/metrics.schema.json": "85008765ba3758da2e7484d8d2f0cbca17f0972fd7c9561c12fe1e44a761cf76",
+    "v1/release-receipt.schema.json": "55af03f0b9669587b2cafc8a7f65a0c314d5ffeeb49e446f1c348c393f51979b",
+    "v1/release-request.schema.json": "bd5f58fc6dbdb10dc663ec302afd5741877ec191c762f8362422039031fb7e29",
+    "v1/revoke-request.schema.json": "7baf7eabde78ac36efc3060c3367a8151af2b05219dc95f8eda7efe2236e91a1",
+    "v1/session-close.schema.json": "5965317c697acaabbbe6f77be63bed47a9f6f15455e39f1b16cd46f28f40df70",
+    "v1/session-open.schema.json": "770ede39a9d4f79ba4b023689154e41a1e2d3a226c4e94c3c04b50f9b55f80d5",
+    "v1/session.schema.json": "c3bbf058fae7d8caf42c4b393f20560b4b49d85eaf606964ebe5e7d00f5528fa",
+    "v1/status.schema.json": "7428f879b1ad1ed296d3f40733ee453370ef46e96df4e2b8066cdd0880612ced",
+    "v1/switch-record.schema.json": "9f03016c5026d2943ab81f2d97d80b96cd15310fd93b8549025fdd49c8cffdee",
+    "v1/switch-set.schema.json": "a4d84881c28a03f32d2a51fe1f6a7a63c35e7088e4231764bd785540e8bdfb30",
+    "v1/usage-summary.schema.json": "08025c76e0c90316909ccd2d85da6a32d9a655a5487becc538d51d1e8e8f8b64",
+    "v1/wait-status.schema.json": "3b11e1ac2637a819099b92f66a676eb6c6f4b412126d83efe205dd745ce96d19"
+  }
+}

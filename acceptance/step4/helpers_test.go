@@ -44,9 +44,9 @@ var errInjected = errors.New("injected commit failure (acceptance step 4)")
 
 // Tenant tokens written to $STATE_DIR/tokens/<tenant>. 32 characters each.
 var tenantTokens = map[string]string{
-	"faro":         strings.Repeat("fa", 16),
-	"video-studio": strings.Repeat("5d", 16),
-	"variants":     strings.Repeat("7a", 16),
+	"client-a": strings.Repeat("fa", 16),
+	"client-b": strings.Repeat("5d", 16),
+	"client-c": strings.Repeat("7a", 16),
 }
 
 // HTTP status per error code (the spec's wire contract).

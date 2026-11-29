@@ -28,6 +28,31 @@ const (
 	EndReasonWaitTimeout     = enum.EndReasonWaitTimeout
 )
 
+type ErrorCode = enum.ErrorCode
+
+const (
+	ErrorCodeCursorUnknown       = enum.ErrorCodeCursorUnknown
+	ErrorCodeDaemonRecovering    = enum.ErrorCodeDaemonRecovering
+	ErrorCodeForbidden           = enum.ErrorCodeForbidden
+	ErrorCodeIdempotencyConflict = enum.ErrorCodeIdempotencyConflict
+	ErrorCodeInternal            = enum.ErrorCodeInternal
+	ErrorCodeInvalidRequest      = enum.ErrorCodeInvalidRequest
+	ErrorCodeInvalidTransition   = enum.ErrorCodeInvalidTransition
+	ErrorCodeLeaseCancelled      = enum.ErrorCodeLeaseCancelled
+	ErrorCodeLeaseExpired        = enum.ErrorCodeLeaseExpired
+	ErrorCodeLeaseRejected       = enum.ErrorCodeLeaseRejected
+	ErrorCodeLeaseReleased       = enum.ErrorCodeLeaseReleased
+	ErrorCodeLeaseRevoked        = enum.ErrorCodeLeaseRevoked
+	ErrorCodeLeaseTimedOut       = enum.ErrorCodeLeaseTimedOut
+	ErrorCodeNotOwner            = enum.ErrorCodeNotOwner
+	ErrorCodeNotPlaced           = enum.ErrorCodeNotPlaced
+	ErrorCodeSessionEnded        = enum.ErrorCodeSessionEnded
+	ErrorCodeUnauthorized        = enum.ErrorCodeUnauthorized
+	ErrorCodeUnknownLease        = enum.ErrorCodeUnknownLease
+	ErrorCodeUnknownSession      = enum.ErrorCodeUnknownSession
+	ErrorCodeUnsupportedVersion  = enum.ErrorCodeUnsupportedVersion
+)
+
 type Mode = enum.Mode
 
 const (

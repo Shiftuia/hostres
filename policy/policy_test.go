@@ -27,7 +27,7 @@ func TestTimeoutFallbackPreservesHistoricalHolders(t *testing.T) {
 			{
 				ID:           "T",
 				Seq:          2,
-				Need:         policy.Need{Class: contractv1.ClassWork, Tenant: "faro", CPU: 2},
+				Need:         policy.Need{Class: contractv1.ClassWork, Tenant: "client-a", CPU: 2},
 				WaitTimeoutS: intPtr(10),
 				MarkMs:       0,
 				Published: []policy.Reason{{
@@ -60,8 +60,8 @@ func TestCgroupPickTriggersPostStateTryOnceTimeout(t *testing.T) {
 	const nWaiters = 2000
 	queued := make([]policy.Queued, 0, 2+nWaiters)
 	queued = append(queued,
-		policy.Queued{ID: "Q1", Seq: 2, Need: policy.Need{Class: contractv1.ClassProd, Tenant: "faro", CPU: 4, GPU: true}},
-		policy.Queued{ID: "Q2", Seq: 3, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "faro", CPU: 10}},
+		policy.Queued{ID: "Q1", Seq: 2, Need: policy.Need{Class: contractv1.ClassProd, Tenant: "client-a", CPU: 4, GPU: true}},
+		policy.Queued{ID: "Q2", Seq: 3, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "client-a", CPU: 10}},
 	)
 	for i := range nWaiters {
 		queued = append(queued, policy.Queued{
@@ -80,7 +80,7 @@ func TestCgroupPickTriggersPostStateTryOnceTimeout(t *testing.T) {
 		HasGPU:                  true,
 		InteractiveMaxPerTenant: 1,
 		Charged: []policy.Charged{
-			{ID: "H", Seq: 1, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "faro", GPU: true}},
+			{ID: "H", Seq: 1, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "client-a", GPU: true}},
 		},
 		Queued: queued,
 	}
@@ -110,7 +110,7 @@ func TestGuardPreventsEmptyReasonPositiveFold(t *testing.T) {
 	q := policy.Queued{
 		ID:     "Q",
 		Seq:    1,
-		Need:   policy.Need{Class: contractv1.ClassWork, Tenant: "faro", CPU: 1},
+		Need:   policy.Need{Class: contractv1.ClassWork, Tenant: "client-a", CPU: 1},
 		MarkMs: 1_000,
 	}
 	assertPanics := func(name string, fn func()) {
@@ -154,7 +154,7 @@ func TestAbsentGPUWithSurvivingHolderReportsNoBlockersOrETA(t *testing.T) {
 			{
 				ID:        "H",
 				Seq:       1,
-				Need:      policy.Need{Class: contractv1.ClassWork, Tenant: "faro", GPU: true},
+				Need:      policy.Need{Class: contractv1.ClassWork, Tenant: "client-a", GPU: true},
 				GrantedMs: 1_000,
 				MaxHoldS:  intPtr(600),
 			},
@@ -163,7 +163,7 @@ func TestAbsentGPUWithSurvivingHolderReportsNoBlockersOrETA(t *testing.T) {
 			{
 				ID:     "Q",
 				Seq:    2,
-				Need:   policy.Need{Class: contractv1.ClassWork, Tenant: "faro", GPU: true},
+				Need:   policy.Need{Class: contractv1.ClassWork, Tenant: "client-a", GPU: true},
 				MarkMs: 5_000,
 			},
 		},
@@ -203,13 +203,13 @@ func TestPrepHoldBlocksNewPrepWithoutGlobalEnforcementDown(t *testing.T) {
 		Paused:                  map[contractv1.Class]bool{},
 		PrepHold:                &policy.Preparation{LeaseID: "L", StartedMs: 0},
 		Charged: []policy.Charged{
-			{ID: "W", Seq: 1, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "faro", CPU: 6}},
-			{ID: "L", Seq: 2, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "variants", CPU: 4}},
+			{ID: "W", Seq: 1, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "client-a", CPU: 6}},
+			{ID: "L", Seq: 2, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "client-c", CPU: 4}},
 		},
 		Queued: []policy.Queued{
-			{ID: "N2", Seq: 3, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassProd, Tenant: "video-studio", CPU: 1}},
-			{ID: "N", Seq: 4, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassProd, Tenant: "video-studio", CPU: 4}},
-			{ID: "L", Seq: 2, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "variants", CPU: 4}, RetryAtMs: 5_000},
+			{ID: "N2", Seq: 3, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassProd, Tenant: "client-b", CPU: 1}},
+			{ID: "N", Seq: 4, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassProd, Tenant: "client-b", CPU: 4}},
+			{ID: "L", Seq: 2, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassWork, Tenant: "client-c", CPU: 4}, RetryAtMs: 5_000},
 		},
 	}
 

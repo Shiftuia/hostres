@@ -23,7 +23,15 @@ SCHEMA_ROOT_TYPES := \
 	--schema-root-type $(SCHEMA_BASE)usage-summary.schema.json=UsageSummary \
 	--schema-root-type $(SCHEMA_BASE)wait-status.schema.json=WaitStatus
 
-.PHONY: contracts queries check realproc
+.PHONY: contracts contract-manifest check-contract-manifest queries check realproc
+
+# Fails when a schema differs from the hashes recorded with the contract version.
+check-contract-manifest:
+	@go run ./tools/contractmanifest check
+
+# Records changed schemas under a new version; BUMP is patch, minor or major.
+contract-manifest:
+	go run ./tools/contractmanifest update -bump "$(BUMP)"
 
 contracts:
 	@mkdir -p contractv1 contractv1/enum contractv1/types

@@ -144,7 +144,7 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 		Queued: []policy.Queued{{
 			ID:        "0193a6f2-0000-7000-8000-000000000001",
 			Seq:       1,
-			Need:      policy.Need{Class: enum.ClassWork, Tenant: "faro", CPU: 2},
+			Need:      policy.Need{Class: enum.ClassWork, Tenant: "client-a", CPU: 2},
 			MarkMs:    0,
 			Published: nil,
 		}},
@@ -258,7 +258,7 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 		switchSet: contractv1.SwitchSet{
 			Key:        contractv1.SwitchKeyPauseWork,
 			Value:      1,
-			Actor:      contractv1.ActorCli,
+			Actor:      "cli",
 			ReasonCode: contractv1.ReasonCodeTest,
 		},
 	})

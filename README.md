@@ -1,6 +1,6 @@
 # hostres
 
-hostres is the host resource broker for Dima's home server. Faro, video-studio and variants ask it for leases on CPU tokens, memory and the one exclusive GPU. Requests queue by class and FIFO within a class, with safe first-fit backfill and live wait reasons. On Linux with cgroup v2, systemd user slices enforce CPU weights and memory limits; hosts without cgroups can run in an explicit slots mode. The Go client also builds on macOS.
+hostres is a resource broker for one host. Its clients ask it for leases on CPU tokens, memory and the one exclusive GPU, and the wire contract in `contracts/` is the only coupling between them. Requests queue by class and FIFO within a class, with safe first-fit backfill and live wait reasons. On Linux with cgroup v2, systemd user slices enforce CPU weights and memory limits; hosts without cgroups can run in an explicit slots mode. The Go client also builds on macOS.
 
 - [Specification](docs/SPEC.md): behaviour, wire contract, invariants and acceptance scenarios.
 - [Status](docs/status.md): what is next, known defects and what is not verified yet.

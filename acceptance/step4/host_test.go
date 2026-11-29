@@ -482,7 +482,7 @@ func (f *fakeHost) setPopulatedLocked(dir string, notify bool) {
 
 // ---- what the tests do to the host (none of this goes through the daemon) ----
 
-// placeUnit is a client starting `unit` with Slice=slice through the user manager (faro's StartTransientUnit,
+// placeUnit is a client starting `unit` with Slice=slice through the user manager (client-a's StartTransientUnit,
 // systemd-run --slice): a missing slice is created implicitly with default properties, the unit's cgroup holds
 // the payload, and the slice becomes populated (implicit slice creation).
 func (f *fakeHost) placeUnit(slice, unit string) {

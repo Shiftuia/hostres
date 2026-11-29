@@ -47,10 +47,11 @@ func TestSchemasUseNoRegexKeyword(t *testing.T) {
 // knownFormats are the formats the strict decoders assert. The validator is jsonschema/v6 with these registered
 // as project formats, each checked by structure without regex. uuidv7 is the broker
 // identity format (review 0005, R-3); uuid stays for identities the broker does not mint (boot_id).
-var knownFormats = map[string]bool{"date-time": true, "uuid": true, "uuidv7": true, "hostname": true, "uri": true}
+var knownFormats = map[string]bool{
+	"date-time": true, "uuid": true, "uuidv7": true, "hostname": true, "uri": true, "actor-name": true,
+}
 
-// TestSchemaFormatsAreKnown: every `format` is one the strict decoders check (date-time, uuid, uuidv7, hostname,
-// uri).
+// TestSchemaFormatsAreKnown: every format can be checked structurally by the strict decoders.
 func TestSchemaFormatsAreKnown(t *testing.T) {
 	for name, schema := range loadSchemas(t) {
 		walkSchema(schema, "#", func(ptr, key string, value any) {
@@ -404,7 +405,6 @@ func TestSchemaEnumsEqualDDLChecks(t *testing.T) {
 		{"events", "kind", dig(event, "$defs", "kind", "enum"), "event kind"},
 		{"events", "severity", common("severity"), "common severity"},
 		{"switches", "key", common("switch_key"), "common switch_key"},
-		{"switches", "actor", common("actor"), "common actor"},
 		{"switches", "reason_code", common("reason_code"), "common reason_code"},
 	}
 	up, _ := migrationSQL(t)

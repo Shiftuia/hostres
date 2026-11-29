@@ -81,7 +81,7 @@ func TestRegressions(t *testing.T) {
 				t.Errorf("accepted non-UUIDv7 lease_id %s", id)
 			}
 		}
-		if _, err := mustDecoder(t, "status.schema.json")(loadFixture(t, "status/variants-waits-for-render.json")); err != nil {
+		if _, err := mustDecoder(t, "status.schema.json")(loadFixture(t, "status/client-c-waits-for-render.json")); err != nil {
 			t.Fatalf("rejected valid UUIDv4 boot_id: %v", err)
 		}
 	})
@@ -103,7 +103,7 @@ func TestRegressions(t *testing.T) {
 	})
 
 	t.Run("R-6 timestamp offsets and verbatim round-trip", func(t *testing.T) {
-		hb := loadFixture(t, "heartbeat-response/faro-resumed-after-restart.json")
+		hb := loadFixture(t, "heartbeat-response/client-a-resumed-after-restart.json")
 		for _, bad := range []string{"2026-11-26T09:12:00+24:00", "2026-11-26T09:12:00-24:00", "2026-11-26T09:12:00+00:60"} {
 			if _, err := mustDecoder(t, "heartbeat-response.schema.json")(bytes.Replace(hb, []byte("2026-11-26T09:12:00.000Z"), []byte(bad), 1)); err == nil {
 				t.Errorf("accepted invalid offset %s", bad)
@@ -157,7 +157,7 @@ func TestRegressions(t *testing.T) {
 		}{
 			{"error.schema.json", "error/tombstone.json", func(v any) bool { _, ok := v.(*contractv1.ErrorReply); return ok }},
 			{"event.schema.json", "event/lease-granted.json", func(v any) bool { _, ok := v.(*contractv1.EventRecord); return ok }},
-			{"lease.schema.json", "lease/variants-queued.json", func(v any) bool { _, ok := v.(*contractv1.LeaseView); return ok }},
+			{"lease.schema.json", "lease/client-c-queued.json", func(v any) bool { _, ok := v.(*contractv1.LeaseView); return ok }},
 			{"session.schema.json", "session/opened.json", func(v any) bool { _, ok := v.(*contractv1.SessionView); return ok }},
 		} {
 			if got, err := mustDecoder(t, tc.schema)(loadFixture(t, tc.fixture)); err != nil || !tc.ok(got) {
@@ -311,7 +311,7 @@ func TestRegressions(t *testing.T) {
 		if !errors.As(err, &ve) {
 			t.Fatalf("expected schema ValidationError for cpu_usec=2^63, got %T: %v", err, err)
 		}
-		status := loadFixture(t, "status/variants-waits-for-render.json")
+		status := loadFixture(t, "status/client-c-waits-for-render.json")
 		under := bytes.Replace(status, []byte(`"free_tokens": 4`), []byte(`"free_tokens": -9223372036854775809`), 1)
 		if bytes.Equal(status, under) {
 			t.Fatal("free_tokens replace did not match")

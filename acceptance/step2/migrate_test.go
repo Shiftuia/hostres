@@ -237,7 +237,6 @@ func TestMigratedEnumsEqualContract(t *testing.T) {
 		{"events", "kind", dig(eventSchema, "$defs", "kind", "enum"), "event kind"},
 		{"events", "severity", common("severity"), "common severity"},
 		{"switches", "key", common("switch_key"), "common switch_key"},
-		{"switches", "actor", common("actor"), "common actor"},
 		{"switches", "reason_code", common("reason_code"), "common reason_code"},
 	}
 	for _, p := range pairs {

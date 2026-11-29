@@ -4,7 +4,7 @@ description: Use when writing, amending, running or debugging the acceptance tes
 ---
 # Acceptance tests
 
-`acceptance/step1` to `acceptance/step5` define "done" for each delivery step and stay as regression tests. A step's delivery gate, the scenarios it must pass and the Faro gate it unlocks, is its row in S-16. Their author is separate from the implementer (ADR 0015): an implementing run never edits `acceptance/`; if a test looks wrong it reports the evidence instead. A comment "pinned rule N" in a step's tests refers to the numbered list in that step's reference file:
+`acceptance/step1` to `acceptance/step5` define "done" for each delivery step and stay as regression tests. A step's delivery gate, the scenarios it must pass, is its row in S-16. Their author is separate from the implementer (ADR 0015): an implementing run never edits `acceptance/`; if a test looks wrong it reports the evidence instead. A comment "pinned rule N" in a step's tests refers to the numbered list in that step's reference file:
 
 | Step | Covers | Reference |
 |---|---|---|

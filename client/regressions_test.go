@@ -355,7 +355,7 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 		}
 
 		_, err = a.SetSwitch(context.Background(), contractv1.SwitchSet{
-			Key: contractv1.SwitchKeyPauseWork, Value: 1, Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest,
+			Key: contractv1.SwitchKeyPauseWork, Value: 1, Actor: "cli", ReasonCode: contractv1.ReasonCodeTest,
 		})
 		if !errors.Is(err, client.ErrOutcomeUnknown) {
 			t.Fatalf("SetSwitch drop = %v, want ErrOutcomeUnknown", err)
@@ -365,7 +365,7 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 		}
 
 		_, err = a.Revoke(context.Background(), uuid.MustParse(testLeaseID), contractv1.RevokeRequest{
-			Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest,
+			Actor: "cli", ReasonCode: contractv1.ReasonCodeTest,
 		})
 		if !errors.Is(err, client.ErrOutcomeUnknown) {
 			t.Fatalf("Revoke drop = %v, want ErrOutcomeUnknown", err)
@@ -782,21 +782,21 @@ func TestR4_15_OutboundValidationAndForwardCompatibleInbound(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Missing tenant_token for faro.
+		// Missing tenant_token for client-a.
 		if _, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
-			Tenant: "faro", Holder: "faro", TTLS: 60,
+			Tenant: "client-a", Holder: "client-a", TTLS: 60,
 		}); err == nil {
 			t.Error("OpenSession sent invalid request without tenant_token")
 		}
 		// Invalid switch value 0 for cpu_capacity_tokens.
 		if _, err := a.SetSwitch(context.Background(), contractv1.SwitchSet{
-			Key: contractv1.SwitchKeyCPUCapacityTokens, Value: 0, Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest,
+			Key: contractv1.SwitchKeyCPUCapacityTokens, Value: 0, Actor: "cli", ReasonCode: contractv1.ReasonCodeTest,
 		}); err == nil {
 			t.Error("SetSwitch sent invalid cpu_capacity_tokens=0")
 		}
 		// Invalid revoke actor.
 		if _, err := a.Revoke(context.Background(), uuid.MustParse(testLeaseID), contractv1.RevokeRequest{
-			Actor: "not-an-actor", ReasonCode: contractv1.ReasonCodeTest,
+			Actor: "not.an.actor", ReasonCode: contractv1.ReasonCodeTest,
 		}); err == nil {
 			t.Error("Revoke sent invalid actor")
 		}

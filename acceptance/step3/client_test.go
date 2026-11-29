@@ -38,10 +38,10 @@ func ctxT(t testing.TB) context.Context {
 	return ctx
 }
 
-func openFaro(t testing.TB, c *client.Client, ttl int) *client.Session {
+func openClientA(t testing.TB, c *client.Client, ttl int) *client.Session {
 	t.Helper()
-	tok := contractv1.Secret(tenantTokens["faro"])
-	s, err := c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: "faro", Holder: "faro", TTLS: ttl, TenantToken: &tok})
+	tok := contractv1.Secret(tenantTokens["client-a"])
+	s, err := c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: "client-a", Holder: "client-a", TTLS: ttl, TenantToken: &tok})
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestClientSessionAndLease(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
 	ctx := ctxT(t)
-	s := openFaro(t, c, 300)
+	s := openClientA(t, c, 300)
 	if s.ID() == uuid.Nil || len(s.Secret()) < 32 {
 		t.Fatalf("session id %v / secret %q", s.ID(), s.Secret())
 	}
@@ -124,7 +124,7 @@ func TestClientTypedErrors(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
 	ctx := ctxT(t)
-	s := openFaro(t, c, 300)
+	s := openClientA(t, c, 300)
 
 	_, err := s.Submit(ctx, work("big", 13))
 	e := asError(t, err, contractv1.ErrorCodeLeaseRejected)
@@ -175,7 +175,7 @@ func TestClientTypedErrors(t *testing.T) {
 	wantCode(t, err, contractv1.ErrorCodeLeaseReleased)
 
 	bad := contractv1.Secret(strings32('b'))
-	_, err = c.OpenSession(ctx, contractv1.SessionOpen{Tenant: "faro", Holder: "faro", TenantToken: &bad})
+	_, err = c.OpenSession(ctx, contractv1.SessionOpen{Tenant: "client-a", Holder: "client-a", TenantToken: &bad})
 	wantCode(t, err, contractv1.ErrorCodeUnauthorized)
 
 	if err := s.Close(ctx, contractv1.OutcomeSuccess); err != nil {
@@ -194,7 +194,7 @@ func TestClientReplayAndCancelByRequest(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
 	ctx := ctxT(t)
-	s := openFaro(t, c, 300)
+	s := openClientA(t, c, 300)
 	if _, err := s.Submit(ctx, work("fill", 12)); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestClientAcquireWaitsForTheGrant(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
 	ctx := ctxT(t)
-	s := openFaro(t, c, 300)
+	s := openClientA(t, c, 300)
 	fill, err := s.Submit(ctx, work("fill", 12))
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +270,7 @@ func TestClientResumeSessionAfterRestart(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
 	ctx := ctxT(t)
-	s := openFaro(t, c, 300)
+	s := openClientA(t, c, 300)
 	l, err := s.Submit(ctx, work("r", 2))
 	if err != nil {
 		t.Fatal(err)
@@ -386,7 +386,7 @@ func cursorOf(t testing.TB, ev contractv1.EventRecord) client.Cursor {
 func TestClientCursorResumesAcrossRestart(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
-	s := openFaro(t, c, 300)
+	s := openClientA(t, c, 300)
 	l, err := s.Submit(ctxT(t), work("x", 1))
 	if err != nil {
 		t.Fatal(err)
@@ -422,7 +422,7 @@ func TestClientCursorResumesAcrossRestart(t *testing.T) {
 func TestClientCursorUnknownAfterRestore(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
-	s := openFaro(t, c, 600)
+	s := openClientA(t, c, 600)
 	if _, err := s.Submit(ctxT(t), work("before-backup", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func copyFile(t testing.TB, src, dst string) {
 // payload has neither.
 func TestClientProjectionReadsTheViewOnATrigger(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 60)
+	f := h.open("client-a", 60)
 	L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 	if r := h.confirm(L); r.status != 200 {
 		t.Fatalf("confirm: %v", r)
@@ -622,17 +622,17 @@ func TestClientAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := ctxT(t)
-	rec, err := a.SetSwitch(ctx, contractv1.SwitchSet{Key: contractv1.SwitchKeyPauseWork, Value: 1, Actor: contractv1.ActorCli,
+	rec, err := a.SetSwitch(ctx, contractv1.SwitchSet{Key: contractv1.SwitchKeyPauseWork, Value: 1, Actor: "cli",
 		ReasonCode: contractv1.ReasonCodeTest})
 	if err != nil || rec.Source != "row" || rec.Value != 1 {
 		t.Fatalf("SetSwitch: %+v, %v", rec, err)
 	}
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	Q := str(t, h.submitOK(f, leaseReq("Q", "work", 1, 0, "none")), "lease_id")
-	v, err := a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest})
+	v, err := a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: "cli", ReasonCode: contractv1.ReasonCodeTest})
 	if err != nil || v.State != contractv1.LeaseStateRevoked {
 		t.Fatalf("Revoke: %+v, %v", v, err)
 	}
-	_, err = a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest})
+	_, err = a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: "cli", ReasonCode: contractv1.ReasonCodeTest})
 	wantCode(t, err, contractv1.ErrorCodeLeaseRevoked)
 }

@@ -10,6 +10,9 @@ warn_check_time() {
 }
 trap warn_check_time EXIT
 
+# First, so a schema change without a version decision fails before any slow step.
+make -s check-contract-manifest
+
 gen_out="$(make -s contracts 2>&1)"
 if [[ -n "$gen_out" ]]; then
   printf '%s\n' "$gen_out" >&2

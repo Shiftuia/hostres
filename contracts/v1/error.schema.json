@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/error.schema.json",
   "title": "Error reply (every non-2xx response)",
-  "description": "code decides; message is evidence for humans and is never parsed. Each code has one HTTP status. A client that meets a code it does not know (a later minor) handles it by HTTP status: 4xx = do not retry, 5xx = retry with backoff.",
+  "description": "code decides; message is evidence for humans and is never parsed. Each code has one HTTP status, except internal, which has 500 and 503. A client that meets a code it does not know (a later minor) handles it by HTTP status: 4xx = do not retry, 5xx = retry with backoff.",
   "type": "object",
   "additionalProperties": false,
   "required": ["code", "message"],

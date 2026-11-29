@@ -17,7 +17,7 @@ import (
 // pass must reopen recovery even though no more watch events arrive.
 func TestPhaseBCompletesAfterWatcherOverflow(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	h.restartDown(time.Second)
@@ -54,8 +54,8 @@ func TestPhaseBCompletesAfterWatcherOverflow(t *testing.T) {
 	if calls := h.host.callsSince(mark, "GetUnitProperties", slice); len(calls) < 2 {
 		t.Error("phase B completed without reinspecting the slice after the overflow")
 	}
-	h.host.placeUnit(slice, "faro-L.scope")
-	h.host.setCaller(sliceCgroup(slice) + "/faro-L.scope") // rule 7: a descendant of the slice, never the slice itself
+	h.host.placeUnit(slice, "client-a-L.scope")
+	h.host.setCaller(sliceCgroup(slice) + "/client-a-L.scope") // rule 7: a descendant of the slice, never the slice itself
 	ok2xx(t, h.confirm(id), "confirm after overflow recovery")
 }
 
@@ -70,7 +70,7 @@ func startPhaseBRetry(t *testing.T, h *harness) {
 // blocked in the second batch, and that inspection times out once.
 func TestPhaseBDefersTerminalDrainsAcrossRetry(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	empty := h.acquire(f, leaseReq("empty", "work", 1, 0, "none"))
 	emptySlice := h.placeIn(empty, "empty.scope")
 	emptyID := str(t, empty, "lease_id")
@@ -131,7 +131,7 @@ func TestPhaseBDefersTerminalDrainsAcrossRetry(t *testing.T) {
 // populated slice and before the writer publishes draining.
 func TestEmptyWatchHintSurvivesReleaseTurn(t *testing.T) {
 	h := newHarness(t)
-	f, v := h.open("faro", 600), h.open("variants", 600)
+	f, v := h.open("client-a", 600), h.open("client-c", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "exclusive"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	h.host.placeUnitUnseen(slice, "payload.scope")
@@ -180,7 +180,7 @@ func awaitInspectionSample(t *testing.T, gate *inspectionReplyGate) string {
 // different limits. The old reply cannot establish that B enforces the lease.
 func TestPreparationRejectsPropertiesOfReplacedSlice(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	gate := newInspectionReplyGate()
 	resume := sync.OnceFunc(func() { close(gate.resume) })
 	defer resume()
@@ -205,7 +205,7 @@ func TestPreparationRejectsPropertiesOfReplacedSlice(t *testing.T) {
 
 func TestPhaseBRejectsPropertiesOfReplacedSlice(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "exclusive"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	h.restartDown(time.Second)
@@ -233,8 +233,8 @@ func TestPhaseBRejectsPropertiesOfReplacedSlice(t *testing.T) {
 		h.clk.Advance(5 * time.Second)
 	}
 	h.awaitPhaseB()
-	h.host.placeUnit(slice, "faro-L.scope")
-	h.host.setCaller(sliceCgroup(slice) + "/faro-L.scope") // rule 7: a descendant of the slice, never the slice itself
+	h.host.placeUnit(slice, "client-a-L.scope")
+	h.host.setCaller(sliceCgroup(slice) + "/client-a-L.scope") // rule 7: a descendant of the slice, never the slice itself
 	ok2xx(t, h.confirm(id), "confirm after inspecting and correcting the replacement")
 }
 
@@ -266,7 +266,7 @@ func phaseBRetryArmed(h *harness, deadline time.Duration) bool {
 // with replacement and reports ENOENT. The replacement is already populated.
 func TestReleaseKeepsGPUAfterTransientPopulationENOENT(t *testing.T) {
 	h := newHarness(t)
-	f, v := h.open("faro", 600), h.open("variants", 600)
+	f, v := h.open("client-a", 600), h.open("client-c", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 0, "exclusive"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	next := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
@@ -300,7 +300,7 @@ func TestReleaseKeepsGPUAfterTransientPopulationENOENT(t *testing.T) {
 // unreadable, even though total memory still supplies the configured budget.
 func TestAdmissionWaitsForReadableMeminfo(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	h.host.mu.Lock()
 	h.host.proc["meminfo"] = []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n")
 	h.host.mu.Unlock()
@@ -329,7 +329,7 @@ func TestAdmissionWaitsForReadableMeminfo(t *testing.T) {
 // result is held. Its same-name empty replacement still needs a stop.
 func TestPreparationCleanupRetrySurvivesFullStopBacklog(t *testing.T) {
 	h := newHarness(t)
-	f, v := h.open("faro", 600), h.open("variants", 600)
+	f, v := h.open("client-a", 600), h.open("client-c", 600)
 	const backlog = 256
 	fillers := make([]string, 0, backlog)
 	for i := range backlog {

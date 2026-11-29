@@ -21,7 +21,7 @@ import (
 func TestR9_RecoveryGateAndRevokeIdentity(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	sid, sec := h.openFaro(600)
+	sid, sec := h.openClient(600)
 
 	code, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r9-revoke-id", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -46,7 +46,7 @@ func TestR9_RecoveryGateAndRevokeIdentity(t *testing.T) {
 	resp := h.d.sendWriter(context.Background(), writerReq{
 		kind:      cmdRevokeLease,
 		leaseID:   lid,
-		revokeReq: contractv1.RevokeRequest{Actor: contractv1.ActorDima, ReasonCode: contractv1.ReasonCodeIncident},
+		revokeReq: contractv1.RevokeRequest{Actor: "alice", ReasonCode: contractv1.ReasonCodeIncident},
 	})
 	if resp.apiErr != nil {
 		t.Fatalf("revoke failed: %v", resp.apiErr)
@@ -68,7 +68,7 @@ func TestR9_RecoveryGateAndRevokeIdentity(t *testing.T) {
 	for _, req := range []writerReq{
 		{kind: cmdReleaseLease, leaseID: lid, secret: sec, releaseReq: contractv1.ReleaseRequest{Outcome: contractv1.OutcomeSuccess}},
 		{kind: cmdCloseSession, sessionID: sid, secret: sec, sessionClose: contractv1.SessionClose{Outcome: contractv1.OutcomeSuccess}},
-		{kind: cmdRevokeLease, leaseID: lid, revokeReq: contractv1.RevokeRequest{Actor: contractv1.ActorDima, ReasonCode: contractv1.ReasonCodeIncident}},
+		{kind: cmdRevokeLease, leaseID: lid, revokeReq: contractv1.RevokeRequest{Actor: "alice", ReasonCode: contractv1.ReasonCodeIncident}},
 	} {
 		r := h.d.sendWriter(context.Background(), req)
 		if r.apiErr == nil || r.apiErr.status != http.StatusServiceUnavailable || r.apiErr.code != contractv1.ErrorCodeDaemonRecovering {
@@ -83,7 +83,7 @@ func TestR9_RecoveryGateAndRevokeIdentity(t *testing.T) {
 func TestR9_AbortedPrepDurableOwnership(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	stopEntered := make(chan struct{})
 	stopResume := make(chan struct{})
@@ -179,7 +179,7 @@ func TestR9_AbortedPrepDurableOwnership(t *testing.T) {
 func TestR9_UnifiedChargesAndPersistedRetry(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	// Force a failed ordinary preparation with missing slice so retry_at_boot_ms is persisted.
 	h.host.mu.Lock()

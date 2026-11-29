@@ -58,9 +58,9 @@ var classes = []contractv1.Class{interactive, prod, work, bg}
 
 func randomNeed(r *rand.Rand) policy.Need {
 	class := classes[r.IntN(len(classes))]
-	tenant := []string{faro, studio, adhoc, variants, reports}[r.IntN(5)]
+	tenant := []string{clientA, clientB, adhoc, clientC, reports}[r.IntN(5)]
 	if class == interactive && tenant == adhoc {
-		tenant = variants // adhoc may not ask for interactive; the other tenants may
+		tenant = clientC // adhoc may not ask for interactive; the other tenants may
 	}
 	n := policy.Need{Class: class}
 	setTenant(&n, tenant)

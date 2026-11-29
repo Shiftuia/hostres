@@ -53,16 +53,16 @@ func TestIsCallerInSliceS2dCases(t *testing.T) {
 	otherSlice := leaseSliceName(enum.ClassWork, "0193a5c0-0000-7000-8000-000000000002")
 	sliceCG := root + "/" + sliceRelPath(slice)
 
-	if !isCallerInSlice(root, slice, sliceCG+"/faro-run.service") {
+	if !isCallerInSlice(root, slice, sliceCG+"/worker-run.service") {
 		t.Fatal("unit inside lease slice should be accepted")
 	}
 	rejected := []string{
 		sliceCG,
 		root + "/app.slice/acceptance-test.service",
-		root + "/" + sliceRelPath(otherSlice) + "/hs-render-1.scope",
+		root + "/" + sliceRelPath(otherSlice) + "/hs-worker-1.scope",
 		root + "/res.slice/res-work.slice/x.service",
-		sliceCG + "x/faro-run.service",
-		"/user.slice/user-1001.slice/user@1001.service/" + sliceRelPath(slice) + "/faro-run.service",
+		sliceCG + "x/worker-run.service",
+		"/user.slice/user-1001.slice/user@1001.service/" + sliceRelPath(slice) + "/worker-run.service",
 	}
 	for _, cg := range rejected {
 		if isCallerInSlice(root, slice, cg) {
@@ -299,12 +299,12 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	if err := os.MkdirAll(tokDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	faroTok := strings.Repeat("fa", 16)
-	studioTok := strings.Repeat("5d", 16)
-	if err := os.WriteFile(filepath.Join(tokDir, "faro"), []byte(faroTok+"\n"), 0o600); err != nil {
+	tokA := strings.Repeat("fa", 16)
+	tokB := strings.Repeat("5d", 16)
+	if err := os.WriteFile(filepath.Join(tokDir, "client-a"), []byte(tokA+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tokDir, "video-studio"), []byte(studioTok+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tokDir, "client-b"), []byte(tokB+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -400,17 +400,17 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	}
 
 	fCode, fSess := doJSON(http.MethodPost, "/v1/sessions", "", map[string]any{
-		"tenant": "faro", "tenant_token": faroTok, "holder": "faro", "ttl_s": 300,
+		"tenant": "client-a", "tenant_token": tokA, "holder": "client-a", "ttl_s": 300,
 	})
 	if fCode != http.StatusCreated {
-		t.Fatalf("open faro session = HTTP %d %v", fCode, fSess)
+		t.Fatalf("open client-a session = HTTP %d %v", fCode, fSess)
 	}
 	fSec := fSess["secret"].(string)
 	gCode, gSess := doJSON(http.MethodPost, "/v1/sessions", "", map[string]any{
-		"tenant": "video-studio", "tenant_token": studioTok, "holder": "video-studio", "ttl_s": 600,
+		"tenant": "client-b", "tenant_token": tokB, "holder": "client-b", "ttl_s": 600,
 	})
 	if gCode != http.StatusCreated {
-		t.Fatalf("open studio session = HTTP %d %v", gCode, gSess)
+		t.Fatalf("open client-b session = HTTP %d %v", gCode, gSess)
 	}
 	gSec := gSess["secret"].(string)
 
@@ -425,7 +425,7 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	lSlice := lView["grant"].(map[string]any)["slice"].(string)
 
 	code, mView := doJSON(http.MethodPost, "/v1/leases", gSec, map[string]any{
-		"request_id": "render-M", "class": "work", "cpu_tokens": 11, "mem_mib": 0, "gpu": "none",
+		"request_id": "job-M", "class": "work", "cpu_tokens": 11, "mem_mib": 0, "gpu": "none",
 	})
 	if code != http.StatusCreated || mView["state"] != "queued" {
 		t.Fatalf("M submit = HTTP %d %v, want 201 queued", code, mView)
@@ -495,14 +495,14 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	}
 
 	// 5. All 5 S-2d unplaced caller cgroups return 403 not_placed and leave L unchanged.
-	host.placeUnit(otherSlice, "hs-render-1.scope")
-	host.placeUnit(lSlice, "faro-run.service")
+	host.placeUnit(otherSlice, "hs-worker-1.scope")
+	host.placeUnit(lSlice, "worker-run.service")
 	unplaced := []string{
 		host.root + "/app.slice/acceptance-test.service",
-		host.root + "/" + sliceRelPath(otherSlice) + "/hs-render-1.scope",
+		host.root + "/" + sliceRelPath(otherSlice) + "/hs-worker-1.scope",
 		host.root + "/res.slice/res-work.slice/x.service",
-		host.root + "/" + sliceRelPath(lSlice) + "x/faro-run.service",
-		"/user.slice/user-1001.slice/user@1001.service/" + sliceRelPath(lSlice) + "/faro-run.service",
+		host.root + "/" + sliceRelPath(lSlice) + "x/worker-run.service",
+		"/user.slice/user-1001.slice/user@1001.service/" + sliceRelPath(lSlice) + "/worker-run.service",
 	}
 	for _, cg := range unplaced {
 		host.setCaller(cg)

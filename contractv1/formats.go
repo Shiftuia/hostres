@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/Shiftuia/hostres/contractv1/enum"
 )
 
 func isDigit(c byte) bool      { return c >= '0' && c <= '9' }
@@ -216,13 +218,20 @@ func isURI(s string) bool {
 	return len(hier) > 0 && !strings.ContainsAny(hier, "[]")
 }
 
+// isActorName holds the rules of an actor beyond its character count: the byte
+// ceiling of a tenant name and none of the characters a tenant name excludes.
+func isActorName(s string) bool {
+	return len(s) <= enum.MaxNameBytes && !strings.ContainsAny(s, "./\\\x00")
+}
+
 func registerProjectFormats(c *jsonschema.Compiler) {
 	for name, check := range map[string]func(string) bool{
-		"uuid":      isUUID,
-		"uuidv7":    isUUIDv7,
-		"date-time": isDateTime,
-		"hostname":  isHostname,
-		"uri":       isURI,
+		"actor-name": isActorName,
+		"uuid":       isUUID,
+		"uuidv7":     isUUIDv7,
+		"date-time":  isDateTime,
+		"hostname":   isHostname,
+		"uri":        isURI,
 	} {
 		fn := check
 		errInvalid := errors.New("invalid " + name)

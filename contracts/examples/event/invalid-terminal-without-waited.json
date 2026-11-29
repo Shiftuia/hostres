@@ -13,7 +13,7 @@
     "from_state": "queued",
     "to_state": "cancelled",
     "class": "work",
-    "tenant": "faro",
+    "tenant": "client-a",
     "end_reason": "session_expired"
   }
 }

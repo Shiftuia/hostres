@@ -30,11 +30,12 @@ const t0Boot = time.Hour
 // gives a component (the client under test) its own view of the same clock, so its timers can be told apart
 // from the daemon's.
 type fakeClock struct {
-	mu     sync.Mutex
-	wall   time.Time
-	boot   time.Duration
-	timers map[*fakeTimer]struct{}
-	deaf   bool // TimerAt hands out timers that never fire (TestDueWorkRunsBeforeEveryCall)
+	mu               sync.Mutex
+	wall             time.Time
+	boot             time.Duration
+	timers           map[*fakeTimer]struct{}
+	deaf             bool             // TimerAt hands out timers that never fire (TestDueWorkRunsBeforeEveryCall)
+	observeTimerWait func(*fakeTimer) // set before start by tests that need to see a select evaluate C
 
 	seq       uint64        // activity sequence
 	lastReply uint64        // seq of the last reply faultProxy wrote (or dropped)
@@ -64,7 +65,12 @@ type fakeTimer struct {
 	armed    uint64 // seq when armed
 }
 
-func (ft *fakeTimer) C() <-chan struct{} { return ft.ch }
+func (ft *fakeTimer) C() <-chan struct{} {
+	if observe := ft.c.observeTimerWait; observe != nil {
+		observe(ft)
+	}
+	return ft.ch
+}
 
 func (ft *fakeTimer) Stop() {
 	ft.c.mu.Lock()

@@ -72,7 +72,7 @@ func TestPreparationCompletionFailures(t *testing.T) {
 	t.Run("unrecordable preparation is fatal", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		gate := make(chan struct{})
 		started := make(chan struct{}, 1)
@@ -124,8 +124,8 @@ func TestPreparationCompletionFailures(t *testing.T) {
 	t.Run("failed due-work commit at cleanup finish is fatal", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
-		_, secShort := h.openFaro(10)
+		_, sec := h.openClient(600)
+		_, secShort := h.openClient(10)
 		_ = secShort
 
 		stopEntered := make(chan struct{}, 1)
@@ -198,7 +198,7 @@ func TestR7_2_CleanupHoldAndUnstoppableOrphanSemantics(t *testing.T) {
 	t.Run("cleanup hold is not global EnforcementDown and preserves safe first-fit", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		// W holds 6 CPU tokens.
 		if code, lv := h.submitLeaseJSON(sec, map[string]any{
@@ -312,7 +312,7 @@ func TestR7_2_CleanupHoldAndUnstoppableOrphanSemantics(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				h := newR6CgroupHarness(t)
 				h.mustStartCgroup()
-				_, sec := h.openFaro(600)
+				_, sec := h.openClient(600)
 
 				// W holds 6 CPU tokens.
 				if code, lv := h.submitLeaseJSON(sec, map[string]any{
@@ -408,7 +408,7 @@ func TestR7_2_CleanupHoldAndUnstoppableOrphanSemantics(t *testing.T) {
 func TestR7_3_MemEventsBaselineSurvivesRescanAndPhaseB(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r7-3", "class": "work", "cpu_tokens": 2, "mem_mib": 512, "gpu": "none",
@@ -444,7 +444,7 @@ func TestR7_3_MemEventsBaselineSurvivesRescanAndPhaseB(t *testing.T) {
 func TestR7_4_DelegationLossPublishesEnforcementUnavailable(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	// Fill CPU so Q queues waiting cpu_capacity.
 	if code, lv := h.submitLeaseJSON(sec, map[string]any{
@@ -482,7 +482,7 @@ func TestR7_4_DelegationLossPublishesEnforcementUnavailable(t *testing.T) {
 func TestR7_5_PhaseBRecreatesInactiveAbsentGrantedSlice(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r7-5", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 	})
@@ -652,7 +652,7 @@ func TestR7_7_CgroupIdentityInvalidatesVerification(t *testing.T) {
 	}
 	h.waitPhaseBDone()
 
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 	// Assign inode 1001 on slice creation.
 	h.host.mu.Lock()
 	h.host.startHook = func(_ context.Context, name string, props []UnitProperty, ch chan<- string) (bool, error) {
@@ -748,7 +748,7 @@ func TestR7_8_SlowGPUScanDoesNotDelayTimerSessionExpiry(t *testing.T) {
 	}
 
 	// While GPU scan is blocked, open a session with 10 s TTL and advance 10 s on boot clock.
-	sid, sec := h.openFaro(10)
+	sid, sec := h.openClient(10)
 	h.clk.Advance(10 * time.Second)
 
 	// Without any HTTP traffic triggering syncDueWork, the timer MUST expire the session in the background.
@@ -771,7 +771,7 @@ func TestR7_8_SlowGPUScanDoesNotDelayTimerSessionExpiry(t *testing.T) {
 func TestR7_9_InMemoryMapsPrunedAtTerminalCommits(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r7-9", "class": "work", "cpu_tokens": 2, "mem_mib": 256, "gpu": "none",

@@ -11,7 +11,7 @@
     "switch_seq": 8,
     "key": "pause_work",
     "value": 1,
-    "actor": "dima",
+    "actor": "alice",
     "reason_code": "maintenance",
     "note": "kernel update",
     "at": "2026-11-26T09:30:00.000Z"

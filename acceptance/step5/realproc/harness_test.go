@@ -193,7 +193,7 @@ func newHarness(t *testing.T) *harness {
 	state := t.TempDir()
 	h := &harness{t: t, dir: t.TempDir(), db: filepath.Join(state, "hostres.db")}
 	must(t, os.MkdirAll(filepath.Join(state, "tokens"), 0o700))
-	for _, tenant := range []string{"faro", "variants"} {
+	for _, tenant := range []string{"client-a", "client-c"} {
 		must(t, os.WriteFile(filepath.Join(state, "tokens", tenant), []byte(token(tenant)+"\n"), 0o600))
 	}
 	h.cfg = daemon.DefaultConfig()

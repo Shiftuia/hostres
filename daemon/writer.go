@@ -1905,7 +1905,7 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 
 	in := req.sessionOpen
 	if in.TTLS == 0 {
-		in.TTLS = 60
+		in.TTLS = enum.DefaultTTLSeconds
 	}
 	if in.BindPeer && req.peerExit == nil {
 		return writerResp{apiErr: &apiError{status: http.StatusBadRequest, code: contractv1.ErrorCodeInvalidRequest, message: "missing verified session peer"}}

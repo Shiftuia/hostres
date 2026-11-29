@@ -1,6 +1,6 @@
 ---
 name: gpu-arbitration
-description: Use when changing or debugging how hostres grants, holds or reports the exclusive GPU, gpu_held waits, the slots lock delay, the unleased-holder scan, GPU presence, or the Studio and variants GPU-lock handoff.
+description: Use when changing or debugging how hostres grants, holds or reports the exclusive GPU, gpu_held waits, the slots lock delay, the unleased-holder scan, GPU presence, or how a client's own GPU lock relates to the charge.
 ---
 # GPU arbitration
 
@@ -26,10 +26,9 @@ The GPU is one advisory exclusive charge across every client (FR-50, ADR 0005). 
 - Events: one `gpu_unleased_detected` (alert) when a pid becomes unleased, none while the set is unchanged, one `gpu_unleased_cleared` when the list empties. Holder fields: `active` = engine time grew since the previous scan; `first_seen` kept across scans; `engine_ns`, `vram_bytes` null or the fdinfo values.
 - Scan results are advisory and never gate a grant or count as allocation evidence (ADR 0006).
 
-## Client handoff (Ф5, design only)
-- While legacy locks exist, broker-granted GPU work takes Studio's `pipeline-bridge/state/render.lock` after the grant and holds it until lease release. A fallback (broker down) takes legacy locks only and alerts: structured `HOSTRES_FALLBACK=<client>` per acquisition, one alert per outage. The shared flock protects a fallback workload across broker recovery; keep it one release beyond the last migration.
-- variants acquires before its encoder-touching preflight; its fallback takes its old job lock and the Studio GPU lock.
-- If whole-step GPU holds delay variants materially, split the GPU-heavy test group into its own declared step (ADR 0005).
+## Client locks and whole-need holds
+- The charge is the only arbitration hostres offers. A client with its own GPU lock (for work that bypasses the broker, for example during an outage) takes it after the grant and holds it until release; that design lives in the client's repository.
+- A GPU lease is held for the whole declared step. If that delays other work materially, the client splits the GPU-heavy part into its own declared step (ADR 0005).
 
 ## Where to look
 - `policy/` (fit, reservations, reasons), `daemon/` GPU scan and DevFS reads, `status.schema.json` `capacity.gpu`.

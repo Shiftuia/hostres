@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/contractv1/enum"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -93,11 +95,11 @@ func checkContractVersion(r *http.Request) *apiError {
 	}
 	maj, err1 := strconv.Atoi(majStr)
 	minV, err2 := strconv.Atoi(minStr)
-	if err1 != nil || err2 != nil || maj != contractMajor || minV < 0 {
+	if err1 != nil || err2 != nil || maj != wireMajor || minV < 0 {
 		return &apiError{
 			status:  http.StatusUpgradeRequired,
 			code:    contractv1.ErrorCodeUnsupportedVersion,
-			message: fmt.Sprintf("unsupported contract version %q (server supports major %d)", hdr, contractMajor),
+			message: fmt.Sprintf("unsupported contract version %q (server supports major %d)", hdr, wireMajor),
 		}
 	}
 	return nil
@@ -253,8 +255,7 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	// Step-4 pinned rule 12: run a due GPU scan outside the writer before answering read views on a deaf clock.
-	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasGPU &&
-		snap.nextGPUScanBootMs > 0 && nowBootMs >= snap.nextGPUScanBootMs {
+	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasDueGPUScan(nowBootMs) {
 		gen := d.gpuScanGenSeq.Add(1)
 		samples, gerr := scanGPUHolders(d.opts.ProcFS)
 		res := d.sendWriter(ctx, writerReq{
@@ -354,7 +355,7 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 			writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "client endpoint requires client socket"})
 			return
 		}
-		writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
+		writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
 		return
 	}
 
@@ -381,7 +382,7 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 		return
 	}
 
-	writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
+	writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
 }
 
 func (d *Daemon) routeAdmin(w http.ResponseWriter, r *http.Request, path string) {
@@ -395,7 +396,7 @@ func (d *Daemon) routeAdmin(w http.ResponseWriter, r *http.Request, path string)
 			return
 		}
 	}
-	writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown admin route"})
+	writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown admin route"})
 }
 
 func (d *Daemon) routeSession(w http.ResponseWriter, r *http.Request, rest string) {
@@ -412,7 +413,7 @@ func (d *Daemon) routeSession(w http.ResponseWriter, r *http.Request, rest strin
 	case r.Method == http.MethodGet && sub == "lease":
 		d.httpLookupByRequest(w, r, sid)
 	default:
-		writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown session route"})
+		writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown session route"})
 	}
 }
 
@@ -427,7 +428,7 @@ func (d *Daemon) routeLease(w http.ResponseWriter, r *http.Request, rest string)
 			d.httpGetLease(w, r, id)
 			return
 		}
-		writeAPIError(w, &apiError{status: http.StatusMethodNotAllowed, code: contractv1.ErrorCodeInvalidRequest, message: "method not allowed"})
+		writeAPIError(w, &apiError{status: contractv1.StatusMethodNotAllowed, code: contractv1.ErrorCodeInvalidRequest, message: "method not allowed"})
 		return
 	}
 	switch {
@@ -436,7 +437,7 @@ func (d *Daemon) routeLease(w http.ResponseWriter, r *http.Request, rest string)
 	case r.Method == http.MethodPost && sub == "confirm":
 		d.httpConfirmLease(w, r, id)
 	default:
-		writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown lease route"})
+		writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown lease route"})
 	}
 }
 
@@ -564,7 +565,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		writeAPIError(w, apiErr)
 		return
 	}
-	// R4-18: percent-decode query strictly and enforce schema code-point bounds (1..128 UTF-8 runes, <= 512 bytes).
+	// R4-18: percent-decode query strictly and enforce schema code-point bounds.
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		writeAPIError(w, &apiError{
@@ -587,11 +588,11 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 	}
 	requestID := vals[0]
 	rc := utf8.RuneCountInString(requestID)
-	if !utf8.ValidString(requestID) || rc < 1 || rc > 128 || len(requestID) > 512 {
+	if !utf8.ValidString(requestID) || rc < enum.MinRequestIDLength || rc > enum.MaxRequestIDLength {
 		writeAPIError(w, &apiError{
 			status:      http.StatusBadRequest,
 			code:        contractv1.ErrorCodeInvalidRequest,
-			message:     "request_id must be 1..128 valid UTF-8 characters",
+			message:     fmt.Sprintf("request_id must be %d..%d valid UTF-8 characters", enum.MinRequestIDLength, enum.MaxRequestIDLength),
 			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/request_id", Keyword: "maxLength"}},
 		})
 		return
@@ -676,11 +677,11 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 	var hasSinceRev bool
 	if ws := q.Get("wait_s"); ws != "" {
 		v, err := strconv.Atoi(ws)
-		if err != nil || v < 0 || v > 60 {
+		if err != nil || v < 0 || v > enum.MaxLeasePollSeconds {
 			writeAPIError(w, &apiError{
 				status:      http.StatusBadRequest,
 				code:        contractv1.ErrorCodeInvalidRequest,
-				message:     "wait_s must be between 0 and 60",
+				message:     fmt.Sprintf("wait_s must be between 0 and %d", enum.MaxLeasePollSeconds),
 				fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/wait_s", Keyword: "range"}},
 			})
 			return
@@ -764,23 +765,36 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		defer timer.Stop()
 	}
 
+	// wokenBy is the meminfo check of the commit that woke this poll, nil before the first wake.
+	var wokenBy func() *apiError
 	for {
-		ch := d.subscribe()
-		view, apiErr := readOnce()
-		if apiErr != nil {
-			writeAPIError(w, apiErr)
-			return
-		}
-		if waitS == 0 || !hasSinceRev || view.Rev > sinceRev {
-			writeJSON(w, http.StatusOK, view)
-			return
-		}
-		if d.opts.Clock.Boot() >= deadline {
-			writeJSON(w, http.StatusOK, view)
-			return
+		ch, memCheck := d.subscribePoll()
+		// Every commit wakes every long poll, and a view costs a read of the
+		// whole queue: rebuild it only when the commit can change the answer.
+		if wokenBy != nil && d.longPollStillIdle(id, sinceRev, deadline) {
+			// Skipping the view must not hide the host read failure it would have reported.
+			if apiErr := wokenBy(); apiErr != nil {
+				writeAPIError(w, apiErr)
+				return
+			}
+		} else {
+			view, apiErr := readOnce()
+			if apiErr != nil {
+				writeAPIError(w, apiErr)
+				return
+			}
+			if waitS == 0 || !hasSinceRev || view.Rev > sinceRev {
+				writeJSON(w, http.StatusOK, view)
+				return
+			}
+			if d.opts.Clock.Boot() >= deadline {
+				writeJSON(w, http.StatusOK, view)
+				return
+			}
 		}
 		select {
 		case <-ch:
+			wokenBy = memCheck
 		case <-timer.C():
 			finalView, finalErr := readOnce()
 			if finalErr != nil {
@@ -809,6 +823,24 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 			return
 		}
 	}
+}
+
+// longPollStillIdle reports, from the published snapshot alone, that a woken
+// long poll has nothing to answer and nothing to drive: the lease is still
+// active at a revision the caller has seen, its deadline is ahead, no deadline
+// work is waiting for a read to run it, and views are still computable. An
+// ended lease leaves the snapshot, so its poll reads it again.
+func (d *Daemon) longPollStillIdle(id string, sinceRev int, deadline time.Duration) bool {
+	now := d.opts.Clock.Boot()
+	if now >= deadline || d.hasPanicFailure() {
+		return false
+	}
+	snap := d.snap.Load()
+	if snap == nil || snap.hasDueWork(now.Milliseconds()) || snap.hasDueGPUScan(now.Milliseconds()) {
+		return false
+	}
+	i := slices.IndexFunc(snap.activeLeases, func(l store.Lease) bool { return l.ID == id })
+	return i >= 0 && int(snap.activeLeases[i].Rev) <= sinceRev
 }
 
 func (d *Daemon) httpReleaseLease(w http.ResponseWriter, r *http.Request, id string) {

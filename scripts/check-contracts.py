@@ -7,7 +7,7 @@ contracts/examples/<schema>/ validates, that every invalid-*.json example is rej
 metrics.alerts has exactly the warning and alert event kinds (NFR-18).
 With -v it prints the first error of each invalid example, so the intended rule can be read off.
 
-No regular expressions: the formats used by the contracts (date-time, uuid, uuidv7, hostname, uri)
+No regular expressions: the formats used by the contracts (actor-name, date-time, uuid, uuidv7, hostname, uri)
 are checked here by structure, with the standard library only.
 
 Usage: python3 -I scripts/check-contracts.py [-v] [repo_root]
@@ -180,13 +180,21 @@ def is_uri(value):
     return bool(hier) and "[" not in hier and "]" not in hier
 
 
+def is_actor_name(value):
+    """A tenant-like name: at most 255 UTF-8 bytes and no dot, slash, backslash or NUL."""
+    if not isinstance(value, str):
+        return True
+    return len(value.encode("utf-8", "surrogatepass")) <= 255 and not set(value) & set("./\\\0")
+
+
 FORMATS = FormatChecker(formats=())
+FORMATS.checks("actor-name")(is_actor_name)
 FORMATS.checks("date-time")(is_date_time)
 FORMATS.checks("uuid")(is_uuid)
 FORMATS.checks("uuidv7")(is_uuidv7)
 FORMATS.checks("hostname")(is_hostname)
 FORMATS.checks("uri")(is_uri)
-KNOWN_FORMATS = {"date-time", "uuid", "uuidv7", "hostname", "uri"}
+KNOWN_FORMATS = {"actor-name", "date-time", "uuid", "uuidv7", "hostname", "uri"}
 
 args = [a for a in sys.argv[1:] if a != "-v"]
 verbose = "-v" in sys.argv[1:]

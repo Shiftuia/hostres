@@ -332,7 +332,7 @@ func TestR6_24_PreExecFailureExits2(t *testing.T) {
 				"seq":1,
 				"host_id":"testhost",
 				"session_id":"0193a5c0-0000-7000-8000-000000000002",
-				"tenant":"faro",
+				"tenant":"client-a",
 				"session_holder":"h",
 				"class":"work",
 				"state":"granted",

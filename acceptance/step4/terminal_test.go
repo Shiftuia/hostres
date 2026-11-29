@@ -18,7 +18,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	drainingLease := func(t *testing.T, h *harness, s sess) (string, string) {
 		l := h.acquire(s, leaseReq("L", "work", 2, 1024, "none"))
 		L := str(t, l, "lease_id")
-		slice := h.placeIn(l, "faro-run.service")
+		slice := h.placeIn(l, "client-a-run.service")
 		if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 			t.Fatalf("confirm: exit %d", code)
 		}
@@ -33,7 +33,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	t.Run("granted → released (client release, empty slice)", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 		L := str(t, l, "lease_id")
 		h.host.setUsage(str(t, l, "grant", "slice"), u)
@@ -57,12 +57,12 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	t.Run("draining → released (the slice empties)", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L, slice := drainingLease(t, h, f)
 		snap := h.snapshotTables()
 		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
-		h.host.unitExits(slice, "faro-run.service")
+		h.host.unitExits(slice, "client-a-run.service")
 		h.awaitFatal()
 		h.assertNotServing()
 		h.assertNoActivityAfter(failMark, beforeFail)
@@ -79,24 +79,24 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 
 	t.Run("draining → expired (session expiry, as S-2b)", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 300)
+		f := h.open("client-a", 300)
 		l := h.acquire(f, leaseReq("L", "work", 2, 0, "none"))
 		L := str(t, l, "lease_id")
-		slice := h.placeIn(l, "faro-run.service")
+		slice := h.placeIn(l, "client-a-run.service")
 		if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 			t.Fatalf("confirm: exit %d", code)
 		}
 		h.clk.Advance(301 * time.Second)
 		wantState(t, h.getLease(f, L), "draining", "session_expired")
 		h.host.setUsage(slice, u)
-		h.host.unitExits(slice, "faro-run.service")
+		h.host.unitExits(slice, "client-a-run.service")
 		h.awaitState(f, L, "expired")
 		measuredUsage(t, checkTerminalEvent(t, h, f, L, "lease_expired", "draining")["usage"], u)
 	})
 
 	t.Run("granted → expired(host_reboot)", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.acquire(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.reboot(time.Minute)
 		lv := checkTerminalEvent(t, h, f, L, "lease_expired", "granted")
@@ -107,7 +107,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	t.Run("draining → revoked (operator revoke)", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L, _ := drainingLease(t, h, f)
 		snap := h.snapshotTables()
 		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
@@ -129,8 +129,8 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 
 	t.Run("step 2: no other transition carries usage", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
-		g := h.open("video-studio", 600)
+		f := h.open("client-a", 600)
+		g := h.open("client-b", 600)
 		W := str(t, h.acquire(g, leaseReq("W", "work", 12, 0, "none")), "lease_id")
 		Q1 := str(t, h.submitOK(f, leaseReq("Q1", "work", 1, 0, "none")), "lease_id")
 		ok2xx(t, h.release(f, Q1, "abandoned"), "cancel Q1")                     // queued → cancelled

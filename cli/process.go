@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+
+	"github.com/Shiftuia/hostres/contractv1/enum"
 )
 
 func runCommand(cmd *exec.Cmd, label string, stderr io.Writer, signals <-chan os.Signal, serviceUnit string) int {
@@ -28,7 +30,7 @@ func runCommand(cmd *exec.Cmd, label string, stderr io.Writer, signals <-chan os
 		select {
 		case <-done:
 			if interrupted {
-				return 128 + int(syscall.SIGINT)
+				return enum.ExitInterrupted
 			}
 			if waitErr == nil {
 				return 0

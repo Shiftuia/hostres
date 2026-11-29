@@ -45,7 +45,7 @@ func TestD104_CloseFinishesAfterClientDisconnects(t *testing.T) {
 		}
 	})
 	h.mustStartCgroup()
-	sid, sec := h.openFaro(600)
+	sid, sec := h.openClient(600)
 	for _, requestID := range []string{"a", "b", "c"} {
 		code, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": requestID, "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",

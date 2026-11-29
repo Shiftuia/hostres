@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/status.schema.json",
   "title": "GET /v1/status reply",
-  "description": "Live state for HQ, faro and the CLI. leases holds every non-terminal lease: charged ones first by seq, then queued ones in queue order. switches holds every switch key exactly once (source row or default).",
+  "description": "Live state for clients and operators. leases holds every non-terminal lease: charged ones first by seq, then queued ones in queue order. switches holds every switch key exactly once (source row or default).",
   "type": "object",
   "additionalProperties": false,
   "required": ["host_id", "mode", "instance_id", "boot_id", "contract_version", "now", "recovering", "capacity", "switches", "leases", "unleased_slices", "psi"],

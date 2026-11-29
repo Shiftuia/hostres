@@ -26,6 +26,31 @@ const (
 	EndReasonWaitTimeout     EndReason = "wait_timeout"
 )
 
+type ErrorCode string
+
+const (
+	ErrorCodeCursorUnknown       ErrorCode = "cursor_unknown"
+	ErrorCodeDaemonRecovering    ErrorCode = "daemon_recovering"
+	ErrorCodeForbidden           ErrorCode = "forbidden"
+	ErrorCodeIdempotencyConflict ErrorCode = "idempotency_conflict"
+	ErrorCodeInternal            ErrorCode = "internal"
+	ErrorCodeInvalidRequest      ErrorCode = "invalid_request"
+	ErrorCodeInvalidTransition   ErrorCode = "invalid_transition"
+	ErrorCodeLeaseCancelled      ErrorCode = "lease_cancelled"
+	ErrorCodeLeaseExpired        ErrorCode = "lease_expired"
+	ErrorCodeLeaseRejected       ErrorCode = "lease_rejected"
+	ErrorCodeLeaseReleased       ErrorCode = "lease_released"
+	ErrorCodeLeaseRevoked        ErrorCode = "lease_revoked"
+	ErrorCodeLeaseTimedOut       ErrorCode = "lease_timed_out"
+	ErrorCodeNotOwner            ErrorCode = "not_owner"
+	ErrorCodeNotPlaced           ErrorCode = "not_placed"
+	ErrorCodeSessionEnded        ErrorCode = "session_ended"
+	ErrorCodeUnauthorized        ErrorCode = "unauthorized"
+	ErrorCodeUnknownLease        ErrorCode = "unknown_lease"
+	ErrorCodeUnknownSession      ErrorCode = "unknown_session"
+	ErrorCodeUnsupportedVersion  ErrorCode = "unsupported_version"
+)
+
 type Mode string
 
 const (

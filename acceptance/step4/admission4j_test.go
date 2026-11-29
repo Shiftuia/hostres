@@ -9,7 +9,7 @@ import (
 
 func TestAdmissionReadsMeminfoInWriter(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	h.host.mu.Lock()
 	before := h.host.writerMemReads
 	h.host.mu.Unlock()
@@ -25,7 +25,7 @@ func TestAdmissionReadsMeminfoInWriter(t *testing.T) {
 
 func TestSameBootCrashKeepsRecentGrantMemoryCharge(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	// 8192 MiB available, live floor 2048. The kernel has yet to reflect L.
 	h.host.mu.Lock()
 	h.host.proc["meminfo"] = []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n")
@@ -54,7 +54,7 @@ func TestSameBootCrashKeepsRecentGrantMemoryCharge(t *testing.T) {
 // durable result even though the restart has no pending end to recover.
 func TestFailedPendingExpiryCommitCannotReturnGone(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 10)
+	f := h.open("client-a", 10)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	h.restartDown(time.Second)
 	ctx := ctxT(t)

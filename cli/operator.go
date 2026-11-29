@@ -11,6 +11,7 @@ import (
 
 	"github.com/Shiftuia/hostres/client"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/contractv1/enum"
 )
 
 // Operator handles observability reads and audited admin operations.
@@ -26,9 +27,9 @@ func Operator(ctx context.Context, name string, args []string, stdout, stderr io
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "hostres %s: %v\n", name, err)
-		return 1
+		return enum.ExitFailure
 	}
-	return 0
+	return enum.ExitSuccess
 }
 
 func readCommand(ctx context.Context, name string, flags *flag.FlagSet, args []string, stdout io.Writer) error {
@@ -105,7 +106,7 @@ func adminCommand(ctx context.Context, name string, flags *flag.FlagSet, args []
 		}
 		args = args[1:]
 	}
-	actor := flags.String("actor", "cli", "audit actor")
+	actor := flags.String("actor", enum.ActorCLI, "audit actor")
 	reason := flags.String("reason", "operator_request", "audit reason code")
 	note := flags.String("note", "", "audit note")
 	if err := flags.Parse(args); err != nil {

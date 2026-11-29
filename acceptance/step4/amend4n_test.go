@@ -13,7 +13,7 @@ import (
 // Review 0022 #1. Only the read after a successful set exceeds the D-Bus deadline.
 func TestRecoveryFinishesAfterPostCorrectionReadTimesOut(t *testing.T) {
 	h := newHarness(t)
-	f, g := h.open("faro", 600), h.open("video-studio", 600)
+	f, g := h.open("client-a", 600), h.open("client-b", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "exclusive"))
 	id := str(t, l, "lease_id")
 	slice := h.placeIn(l, "payload.scope")
@@ -71,7 +71,7 @@ func TestRecoveryFinishesAfterPostCorrectionReadTimesOut(t *testing.T) {
 // close and the first lease release are durable.
 func TestSessionCloseOutcomeSurvivesCrashBetweenLeaseCommits(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	var ids []string
 	for _, requestID := range []string{"A", "B", "C"} {
 		l := h.acquire(f, leaseReq(requestID, "work", 1, 0, "none"))

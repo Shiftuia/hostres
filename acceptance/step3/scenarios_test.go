@@ -53,8 +53,8 @@ func confirmDenied(t testing.TB, evs []map[string]any, leaseID, state string) {
 func TestS2eSlotsModeFence(t *testing.T) {
 	setup := func(t *testing.T) (*harness, sess, sess, string, string) {
 		h := newHarness(t)
-		f := h.open("faro", 300)
-		g := h.open("video-studio", 600)
+		f := h.open("client-a", 300)
+		g := h.open("client-b", 600)
 		l := h.submitOK(f, leaseReq("run-L", "work", 2, 0, "none"))
 		wantState(t, l, "granted", "")
 		m := h.submitOK(g, leaseReq("render-M", "work", 11, 0, "none"))
@@ -130,7 +130,7 @@ func TestS2eSlotsModeFence(t *testing.T) {
 		}
 		checkTerminalEvent(t, h, f, L, "lease_expired", "granted")
 
-		rel := h.release(f, L, "success") // step 4: faro resumes with F's old secret
+		rel := h.release(f, L, "success") // step 4: client-a resumes with F's old secret
 		wantErr(t, rel, "lease_expired")
 		if str(t, rel.obj, "lease_id") != L {
 			t.Fatalf("tombstone without lease_id: %v", rel)
@@ -142,8 +142,8 @@ func TestS2eSlotsModeFence(t *testing.T) {
 
 	t.Run("FR-51: an expired GPU lease holds the GPU for gpu_lock_delay_s", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 60)
-		g := h.open("video-studio", 600)
+		f := h.open("client-a", 60)
+		g := h.open("client-b", 600)
 		L := str(t, h.submitOK(f, leaseReq("gpu-L", "work", 1, 0, "exclusive")), "lease_id")
 		n := h.submitOK(g, leaseReq("gpu-N", "work", 1, 0, "exclusive"))
 		N := str(t, n, "lease_id")
@@ -174,8 +174,8 @@ func TestS2eSlotsModeFence(t *testing.T) {
 
 	t.Run("FR-51: a clean GPU release has no lock delay", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
-		g := h.open("video-studio", 600)
+		f := h.open("client-a", 600)
+		g := h.open("client-b", 600)
 		L := str(t, h.submitOK(f, leaseReq("gpu-L", "work", 1, 0, "exclusive")), "lease_id")
 		N := str(t, h.submitOK(g, leaseReq("gpu-N", "work", 1, 0, "exclusive")), "lease_id")
 		ok2xx(t, h.release(f, L, "success"), "release")
@@ -190,9 +190,9 @@ func TestS2eSlotsModeFence(t *testing.T) {
 func TestS5CancelBySessionAndRequestID(t *testing.T) {
 	t.Run("5a: queued, the submit reply was lost", func(t *testing.T) {
 		h := newHarness(t)
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
-		f := h.open("faro", 300)
+		f := h.open("client-a", 300)
 		R := leaseReq("01JDGH8A-start", "work", 4, 0, "none")
 		_ = h.submit(f, R) // the reply is lost
 		rows := h.dbInt("SELECT count(*) FROM leases")
@@ -239,7 +239,7 @@ func TestS5CancelBySessionAndRequestID(t *testing.T) {
 
 	t.Run("5b: the submit never landed", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 300)
+		f := h.open("client-a", 300)
 		R := leaseReq("01JDGH8B-start", "work", 4, 0, "none")
 		lv := h.submitOK(f, R) // the "replay" creates L, granted at once (slots)
 		wantState(t, lv, "granted", "")
@@ -251,14 +251,14 @@ func TestS5CancelBySessionAndRequestID(t *testing.T) {
 			t.Fatalf("release of a granted lease with an empty slice: %v", rel)
 		}
 		slotsUsage(t, rel.obj["usage"])
-		c := h.confirm(L) // faro's racing Prepare started its unit
+		c := h.confirm(L) // client-a's racing Prepare started its unit
 		wantErr(t, c, "lease_released")
 		confirmDenied(t, h.eventsSince(before), L, "released")
 	})
 
 	t.Run("5c: granted and confirmed (slots: released, no draining)", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 300)
+		f := h.open("client-a", 300)
 		L := str(t, h.submitOK(f, leaseReq("01JDGH8C-start", "work", 4, 0, "none")), "lease_id")
 		h.clk.Advance(3 * time.Second)
 		if r := h.confirm(L); r.status != 200 {
@@ -283,16 +283,16 @@ func TestS5CancelBySessionAndRequestID(t *testing.T) {
 	})
 }
 
-// TestS6VariantsReplayAfterLostReply: S-6.
-func TestS6VariantsReplayAfterLostReply(t *testing.T) {
+// TestS6ReplayAfterLostReply: S-6.
+func TestS6ReplayAfterLostReply(t *testing.T) {
 	h := newHarness(t)
-	holder := h.open("faro", 600)
+	holder := h.open("client-a", 600)
 	H := str(t, h.submitOK(holder, leaseReq("gpu-holder", "work", 1, 0, "exclusive")), "lease_id")
-	v := h.open("variants", 600)
+	v := h.open("client-c", 600)
 
 	// Step 1: the request is built once (wait_timeout_s = max(0, deadline − now − 120) = 900) and stored.
-	stored := []byte(`{"request_id":"variants:job-8812","class":"interactive","cpu_tokens":6,"mem_mib":6144,` +
-		`"gpu":"exclusive","max_hold_s":1800,"wait_timeout_s":900,"holder_label":"variants job 8812"}`)
+	stored := []byte(`{"request_id":"client-c:job-8812","class":"interactive","cpu_tokens":6,"mem_mib":6144,` +
+		`"gpu":"exclusive","max_hold_s":1800,"wait_timeout_s":900,"holder_label":"client-c job 8812"}`)
 	if _, err := contractv1.Decode("lease-request.schema.json", stored); err != nil {
 		t.Fatalf("test bug: %v", err)
 	}
@@ -318,13 +318,13 @@ func TestS6VariantsReplayAfterLostReply(t *testing.T) {
 	if num(t, r.obj, "wait", "eligible_wait_ms") != 10_000 {
 		t.Fatalf("eligible_wait_ms = %v, want 10000", get(r.obj, "wait", "eligible_wait_ms"))
 	}
-	reordered := []byte(` { "holder_label" : "variants job 8812", "wait_timeout_s":900, "max_hold_s":1800, "gpu":"exclusive",` +
-		`"mem_mib":6144, "cpu_tokens":6, "class":"interactive", "request_id":"variants:job-8812" } `)
+	reordered := []byte(` { "holder_label" : "client-c job 8812", "wait_timeout_s":900, "max_hold_s":1800, "gpu":"exclusive",` +
+		`"mem_mib":6144, "cpu_tokens":6, "class":"interactive", "request_id":"client-c:job-8812" } `)
 	if r := h.submit(v, reordered); r.status != 200 || str(t, r.obj, "lease_id") != L {
 		t.Fatalf("replay with another key order (FR-10): %v", r)
 	}
-	conflict := []byte(`{"request_id":"variants:job-8812","class":"interactive","cpu_tokens":6,"mem_mib":6144,` +
-		`"gpu":"exclusive","max_hold_s":1800,"wait_timeout_s":890,"holder_label":"variants job 8812"}`)
+	conflict := []byte(`{"request_id":"client-c:job-8812","class":"interactive","cpu_tokens":6,"mem_mib":6144,` +
+		`"gpu":"exclusive","max_hold_s":1800,"wait_timeout_s":890,"holder_label":"client-c job 8812"}`)
 	wantErr(t, h.submit(v, conflict), "idempotency_conflict") // a recomputed wait_timeout_s is another request
 
 	// Step 4: at deadline_at − 120 the engine cancels by request, whatever the broker timeout says.
@@ -353,7 +353,7 @@ func TestS6VariantsReplayAfterLostReply(t *testing.T) {
 // TestS7RequestIDReusedInNewSession: S-7 (slots: L1 ends expired at session expiry instead of draining).
 func TestS7RequestIDReusedInNewSession(t *testing.T) {
 	h := newHarness(t)
-	f1 := h.open("faro", 300)
+	f1 := h.open("client-a", 300)
 	const K = "01JDGH9K-start"
 	l1 := h.submitOK(f1, leaseReq(K, "work", 2, 0, "none"))
 	L1 := str(t, l1, "lease_id")
@@ -361,13 +361,13 @@ func TestS7RequestIDReusedInNewSession(t *testing.T) {
 		t.Fatalf("confirm: %v", r)
 	}
 
-	h.clk.Advance(301 * time.Second) // step 2: faro is down for more than 300 s
+	h.clk.Advance(301 * time.Second) // step 2: client-a is down for more than 300 s
 	hb := h.heartbeat(f1)            // step 3
 	wantErr(t, hb, "session_ended")
 	if hb.obj["session_end_reason"] != "ttl_elapsed" {
 		t.Fatalf("session_ended without ttl_elapsed: %v", hb)
 	}
-	f2 := h.open("faro", 300)
+	f2 := h.open("client-a", 300)
 	v1 := h.getLease(f1, L1)
 	wantState(t, v1, "expired", "session_expired") // slots result (cgroup mode: draining)
 
@@ -399,7 +399,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 	t.Run("between start and the first call", func(t *testing.T) {
 		h := newHarness(t)
 		h.clk.StepWall(step)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		ok2xx(t, h.release(f, L, "success"), "release")
 	})
@@ -407,7 +407,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 	t.Run("between enqueue and resume of a paused class", func(t *testing.T) {
 		h := newHarness(t)
 		ok2xx(t, h.setSwitch("pause_work", 1), "pause")
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		l := h.submitOK(f, leaseReq("L", "work", 2, 0, "none", "wait_timeout_s", 600))
 		wantReason(t, primary(t, l), "class_paused", "", 0)
 		h.clk.StepWall(step)
@@ -422,7 +422,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 
 	t.Run("between grant and confirm", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.clk.StepWall(step)
 		if r := h.confirm(L); r.status != 200 || !has(r.obj, "confirmed_at") {
@@ -432,9 +432,9 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 
 	t.Run("after lease_wait_long and before the grant", func(t *testing.T) {
 		h := newHarness(t, func(c *daemon.Config) { c.WaitAlertS = 60 })
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		W := str(t, h.submitOK(g, leaseReq("W", "work", 12, 0, "none")), "lease_id")
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.clk.Advance(61 * time.Second)
 		ev := one(t, eventsOf(h.allEvents(), "lease_wait_long", L), "lease_wait_long")
@@ -453,7 +453,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 
 	t.Run("between grant and end", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.clk.Advance(10 * time.Second)
 		h.clk.StepWall(step)
@@ -467,7 +467,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 
 	t.Run("TTL unchanged by the step", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 60)
+		f := h.open("client-a", 60)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.clk.StepWall(step)
 		h.clk.Advance(59 * time.Second)
@@ -478,9 +478,9 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 
 	t.Run("wait timeout unchanged by the step", func(t *testing.T) {
 		h := newHarness(t)
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none", "wait_timeout_s", 30)), "lease_id")
 		h.clk.StepWall(step)
 		h.clk.Advance(29 * time.Second)
@@ -499,7 +499,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	t.Run("granted → released(client_release); an injected commit failure leaves nothing", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.clk.Advance(5 * time.Second)
 		snap := h.snapshotTables()
@@ -535,7 +535,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 
 	t.Run("granted → released(session_closed); an injected commit failure leaves nothing", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		snap := h.snapshotTables()
 		beforeFail := h.maxEventSeq()
@@ -567,7 +567,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 
 	t.Run("granted → expired(session_expired)", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 60)
+		f := h.open("client-a", 60)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.clk.Advance(61 * time.Second)
 		checkTerminalEvent(t, h, f, L, "lease_expired", "granted")
@@ -578,7 +578,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 
 	t.Run("granted → expired(host_reboot)", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.reboot(30 * time.Second)
 		view := checkTerminalEvent(t, h, f, L, "lease_expired", "granted")
@@ -587,9 +587,9 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 
 	t.Run("queued and enqueue endings carry no usage", func(t *testing.T) {
 		h := newHarness(t)
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		C := str(t, h.submitOK(f, leaseReq("C", "work", 1, 0, "none")), "lease_id")
 		ok2xx(t, h.release(f, C, "abandoned"), "cancel")
 		to := h.submitOK(f, leaseReq("T", "work", 1, 0, "none", "wait_timeout_s", 0))
@@ -630,11 +630,11 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	// Step 4 (a projection reads the view on a trigger) is TestClientProjectionReadsTheViewOnATrigger.
 }
 
-// TestS12LookupByRequestAfterLostSubmit: S-12, steps 1–4 and variants 12b–12e.
+// TestS12LookupByRequestAfterLostSubmit: S-12, steps 1–4 and cases 12b–12e.
 // INV-18
 func TestS12LookupByRequestAfterLostSubmit(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 300)
+	f := h.open("client-a", 300)
 	const K = "01JDGHAK-start"
 	_ = h.submit(f, leaseReq(K, "work", 2, 0, "none")) // step 1: committed granted, the reply is lost
 	h.clk.Advance(400 * time.Second)                   // step 2: F expires at 300 s; L ends expired
@@ -673,13 +673,13 @@ func TestS12LookupByRequestAfterLostSubmit(t *testing.T) {
 	t.Run("12c: a wrong secret, or another session's secret", func(t *testing.T) {
 		wrong := sess{id: f.id, secret: strings32('0')}
 		wantErr(t, h.lookup(wrong, K), "unauthorized")
-		other := h.open("faro", 600)
+		other := h.open("client-a", 600)
 		wantErr(t, h.lookup(sess{id: f.id, secret: other.secret}, K), "unauthorized")
 	})
 	t.Run("12d: a queued lease in an active session", func(t *testing.T) {
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		h.submitOK(g, leaseReq("fill", "work", 12, 0, "none"))
-		a := h.open("faro", 600)
+		a := h.open("client-a", 600)
 		q := h.submitOK(a, leaseReq("Q", "work", 2, 0, "none"))
 		r1 := h.lookup(a, "Q")
 		r2 := h.lookup(a, "Q")
@@ -724,9 +724,9 @@ func strings32(c byte) string {
 func TestS13ResetReceipt(t *testing.T) {
 	// Step 1: F holds L (granted, confirmed, 4 s waited under cpu_capacity); the host reboots.
 	h := newHarness(t)
-	g := h.open("video-studio", 600)
+	g := h.open("client-b", 600)
 	W := str(t, h.submitOK(g, leaseReq("W", "work", 12, 0, "none")), "lease_id")
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	L := str(t, h.submitOK(f, leaseReq("L", "work", 4, 0, "none")), "lease_id")
 	h.clk.Advance(4 * time.Second)
 	ok2xx(t, h.release(g, W, "success"), "release W")
@@ -798,14 +798,14 @@ func TestS13ResetReceipt(t *testing.T) {
 	}
 }
 
-// TestS14RestartCloseToTheTimeout: S-14 steps 1–3 and variants 14b–14d, with real in-process daemon restarts on
+// TestS14RestartCloseToTheTimeout: S-14 steps 1–3 and cases 14b–14d, with real in-process daemon restarts on
 // the same database.
 func TestS14RestartCloseToTheTimeout(t *testing.T) {
 	setup := func(t *testing.T) (*harness, sess, string) {
 		h := newHarness(t)
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		h.submitOK(g, leaseReq("W", "work", 4, 0, "none"))
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		l := h.submitOK(f, leaseReq("L", "work", 12, 0, "none", "wait_timeout_s", 60))
 		wantReason(t, primary(t, l), "cpu_capacity", "cpu", 4)
 		return h, f, str(t, l, "lease_id")

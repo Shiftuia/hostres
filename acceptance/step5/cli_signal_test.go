@@ -92,7 +92,7 @@ func TestRunUnitStoppedFromOutside(t *testing.T) {
 	}
 }
 
-// Item 2, hostres exec on its own (faro starts it as its units' command): it supervises the command, passes its
+// Item 2, hostres exec on its own (client-a starts it as its units' command): it supervises the command, passes its
 // exit status on, exits 128+N when a signal killed it, and forwards SIGTERM.
 func TestExecSupervisesItsCommand(t *testing.T) {
 	setup := func(t *testing.T) (*cliEnv, []string) {
@@ -264,7 +264,7 @@ func TestRunCancelledWhileQueued(t *testing.T) {
 			t.Run(m.name+"/"+how, func(t *testing.T) {
 				t.Parallel()
 				c := newCLI(t, m.o)
-				holder := c.h.open("faro", 600, false)
+				holder := c.h.open("client-a", 600, false)
 				held := c.h.submit(holder, leaseReq("held", "work", 12, 0, "none"))
 				c.h.awaitLeaseState(held, "granted")
 				pl := c.newPayload(payloadSpec{})

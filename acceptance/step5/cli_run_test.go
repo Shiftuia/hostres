@@ -186,7 +186,7 @@ func TestRunScope(t *testing.T) {
 
 func TestRunWaitsForItsGrant(t *testing.T) {
 	c := newCLI(t, cgroupMode())
-	holder := c.h.open("faro", 600, false)
+	holder := c.h.open("client-a", 600, false)
 	held := c.h.submit(holder, leaseReq("held", "work", 12, 0, "none"))
 	c.h.awaitLeaseState(held, "granted")
 	pl := c.newPayload(payloadSpec{})
@@ -207,7 +207,7 @@ func TestRunWaitTimeout(t *testing.T) {
 	for _, timeout := range []int{0, 30} {
 		t.Run(strconv.Itoa(timeout), func(t *testing.T) {
 			c := newCLI(t, cgroupMode())
-			holder := c.h.open("faro", 600, false)
+			holder := c.h.open("client-a", 600, false)
 			held := c.h.submit(holder, leaseReq("held", "work", 12, 0, "none"))
 			c.h.awaitLeaseState(held, "granted")
 			pl := c.newPayload(payloadSpec{})
@@ -262,7 +262,7 @@ func TestRunUnreachable(t *testing.T) {
 func TestRunLeaseLost(t *testing.T) {
 	queued := func(t *testing.T) (*cliEnv, testPayload, *proc, string) {
 		c := newCLI(t, cgroupMode())
-		holder := c.h.open("faro", 600, false)
+		holder := c.h.open("client-a", 600, false)
 		held := c.h.submit(holder, leaseReq("held", "work", 12, 0, "none"))
 		c.h.awaitLeaseState(held, "granted")
 		pl := c.newPayload(payloadSpec{})
@@ -490,10 +490,10 @@ func TestRunInherited(t *testing.T) {
 func TestS1NestedRunExits65(t *testing.T) {
 	c := newCLI(t, cgroupMode())
 	h := c.h
-	f := h.open("faro", 600, false)
+	f := h.open("client-a", 600, false)
 	w := h.submit(f, leaseReq("W", "work", 8, 0, "none"))
 	h.awaitLeaseState(w, "granted")
-	v := h.open("variants", 600, false)
+	v := h.open("client-c", 600, false)
 	i := h.submit(v, leaseReq("I", "interactive", 6, 6144, "exclusive"))
 	h.wantLease(i, "queued")
 	pl := c.newPayload(payloadSpec{})

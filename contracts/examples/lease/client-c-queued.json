@@ -3,20 +3,20 @@
   "seq": 52,
   "host_id": "homeserver",
   "session_id": "0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d",
-  "tenant": "variants",
-  "session_holder": "video-variant-engine",
+  "tenant": "client-c",
+  "session_holder": "client-c-engine",
   "class": "interactive",
   "state": "queued",
   "rev": 1,
   "request": {
-    "request_id": "variants:job-8812:0193a6f0",
+    "request_id": "client-c:job-8812:0193a6f0",
     "class": "interactive",
     "cpu_tokens": 6,
     "mem_mib": 6144,
     "gpu": "exclusive",
     "max_hold_s": 1800,
     "wait_timeout_s": 1680,
-    "holder_label": "variants job 8812"
+    "holder_label": "job 8812"
   },
   "enqueued_at": "2026-11-26T10:00:00.000Z",
   "wait": {

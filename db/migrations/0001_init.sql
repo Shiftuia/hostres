@@ -191,7 +191,7 @@ CREATE TABLE usage_receipts (
                             AND mem_max_events IS NOT NULL AND mem_oom_kills IS NOT NULL))
 ) STRICT;
 
--- Append-only event log; the SSE stream and HQ read it. seq is the SSE id; (instance_id of epoch, seq) is the cursor.
+-- Append-only event log; the SSE stream reads it. seq is the SSE id; (instance_id of epoch, seq) is the cursor.
 CREATE TABLE events (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
@@ -241,7 +241,12 @@ CREATE TABLE switches (
     key                 TEXT    NOT NULL CHECK (key IN (
         'cpu_capacity_tokens', 'pause_interactive', 'pause_prod', 'pause_work', 'pause_bg')),
     value               INTEGER NOT NULL CHECK (value BETWEEN 0 AND 256),
-    actor               TEXT    NOT NULL CHECK (actor IN ('dima', 'randy', 'faro', 'hq', 'cli', 'system')),
+    -- A free audit name with the rules of the contract's actor: 1..64 characters, 1..255 bytes, and no dot, slash,
+    -- backslash or NUL. The NUL test runs on the bytes because length() of a TEXT stops at the first NUL.
+    actor               TEXT    NOT NULL CHECK (length(CAST(actor AS BLOB)) BETWEEN 1 AND 255 AND length(actor) <= 64
+                                                AND instr(CAST(actor AS BLOB), x'00') = 0
+                                                AND instr(actor, '.') = 0 AND instr(actor, '/') = 0
+                                                AND instr(actor, '\') = 0),
     reason_code         TEXT    NOT NULL CHECK (reason_code IN ('maintenance', 'incident', 'deploy', 'capacity_change',
                                                                 'test', 'operator_request')),
     note                TEXT    CHECK (note IS NULL OR length(CAST(note AS BLOB)) <= 2000),   -- display only

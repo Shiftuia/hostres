@@ -6,6 +6,7 @@ package acceptance_test
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -30,7 +31,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 	cases := map[string]func(t *testing.T){
 		"invalid_request": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			r := h.submit(f, []byte(`{"request_id":"x","class":"work","cpu_tokens":1,"mem_mib":0,"gpu":"none","profile_key":"p"}`))
 			wantErr(t, r, "invalid_request")
 			if !has(r.obj, "field_errors") {
@@ -42,12 +43,12 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"unauthorized": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			wantErr(t, h.getLease2(sess{secret: ""}, L), "unauthorized")                    // no bearer
 			wantErr(t, h.getLease2(sess{secret: strings32('e')}, L), "unauthorized")        // matches no session
 			wantErr(t, h.heartbeat(sess{id: f.id, secret: strings32('e')}), "unauthorized") // wrong secret
-			body := map[string]any{"tenant": "faro", "holder": "x", "tenant_token": strings32('b')}
+			body := map[string]any{"tenant": "client-a", "holder": "x", "tenant_token": strings32('b')}
 			wantErr(t, h.do(clientSocket, "POST", "/v1/sessions", "", "session-open.schema.json", body, "session.schema.json"),
 				"unauthorized") // wrong tenant token
 		},
@@ -67,7 +68,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"session_ended": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			ok2xx(t, h.closeSession(f, "success"), "close")
 			r := h.heartbeat(f)
 			wantErr(t, r, "session_ended")
@@ -77,14 +78,14 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"unknown_lease": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			wantErr(t, h.getLease2(f, newUUIDv7(2)), "unknown_lease")
 			wantErr(t, h.lookup(f, "never"), "unknown_lease")
 		},
 		"not_owner": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
-			g := h.open("faro", 600)
+			f := h.open("client-a", 600)
+			g := h.open("client-a", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			wantErr(t, h.getLease2(g, L), "not_owner")
 			wantErr(t, h.release(g, L, "success"), "not_owner")
@@ -92,7 +93,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"lease_released": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			ok2xx(t, h.release(f, L, "success"), "release")
 			r := h.confirm(L)
@@ -101,7 +102,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"lease_expired": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 60)
+			f := h.open("client-a", 60)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			h.clk.Advance(61 * time.Second)
 			r := h.release(f, L, "success")
@@ -110,9 +111,9 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"lease_cancelled": func(t *testing.T) {
 			h := newHarness(t)
-			g := h.open("video-studio", 600)
+			g := h.open("client-b", 600)
 			h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			ok2xx(t, h.closeSession(f, "abandoned"), "close")
 			r := h.release(f, L, "abandoned") // ended by the session close, not by this release
@@ -121,9 +122,9 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"lease_timed_out": func(t *testing.T) {
 			h := newHarness(t)
-			g := h.open("video-studio", 600)
+			g := h.open("client-b", 600)
 			h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none", "wait_timeout_s", 0)), "lease_id")
 			r := h.release(f, L, "abandoned")
 			wantErr(t, r, "lease_timed_out")
@@ -131,16 +132,16 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"lease_rejected": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			r := h.submit(f, leaseReq("big", "work", 13, 0, "none"))
 			wantErr(t, r, "lease_rejected")
 			tombstone(t, r, str(t, r.obj, "lease_id"), "rejected", "infeasible")
 		},
 		"lease_revoked": func(t *testing.T) {
 			h := newHarness(t)
-			g := h.open("video-studio", 600)
+			g := h.open("client-b", 600)
 			h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			ok2xx(t, h.revoke(L), "revoke")
 			r := h.release(f, L, "abandoned")
@@ -149,9 +150,9 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"invalid_transition": func(t *testing.T) {
 			h := newHarness(t)
-			g := h.open("video-studio", 600)
+			g := h.open("client-b", 600)
 			W := str(t, h.submitOK(g, leaseReq("W", "work", 12, 0, "none")), "lease_id")
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			before := h.maxEventSeq()
 			r := h.confirm(L) // confirm on a queued lease (the spec's wire contract)
@@ -165,7 +166,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"idempotency_conflict": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			h.submitOK(f, leaseReq("K", "work", 1, 0, "none"))
 			wantErr(t, h.submit(f, leaseReq("K", "work", 2, 0, "none")), "idempotency_conflict")
 		},
@@ -186,7 +187,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"internal": func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			h.st.FailNextCommit(errInjected)
 			wantErr(t, h.submit(f, leaseReq("L", "work", 1, 0, "none")), "internal")
 			h.awaitFatal()
@@ -206,6 +207,43 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 	for _, code := range codes {
 		if fn, ok := cases[code]; ok {
 			t.Run(code, fn)
+		}
+	}
+}
+
+func TestHealthAcceptsWireVersionOneWithContentVersionTwo(t *testing.T) {
+	h := newHarness(t)
+	r := h.doHeader(clientSocket, http.MethodGet, "/v1/health", "", "", nil, "health.schema.json", "1.0")
+	if r.status != http.StatusOK || r.hdr.Get(contractHeader) != "1.0" {
+		t.Fatalf("health with wire 1.0 returned %v with %s %q", r, contractHeader, r.hdr.Get(contractHeader))
+	}
+	version := obj(t, r.obj, "contract_version")
+	major, minor, patch := num(t, version, "major"), num(t, version, "minor"), num(t, version, "patch")
+	if major != 2 || minor != 0 || patch != 0 {
+		t.Errorf("health content version = %d.%d.%d, want 2.0.0", major, minor, patch)
+	}
+}
+
+func TestRoutingErrorsMatchExportedStatuses(t *testing.T) {
+	h := newHarness(t)
+	s := h.open("adhoc", 60)
+	id := str(t, h.submitOK(s, leaseReq("routing", "work", 1, 0, "none")), "lease_id")
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodPut, "/v1/leases/" + id, http.StatusMethodNotAllowed},
+		{http.MethodGet, "/v1/no-such-route", http.StatusNotFound},
+	} {
+		want := map[string]int{"invalid_request": tc.status}
+		r := h.doWithErrorStatuses(clientSocket, tc.method, tc.path, s.secret, "", nil, "", contractValue, want)
+		if r.status < 300 {
+			t.Errorf("%s %s returned %v, want %d invalid_request", tc.method, tc.path, r, tc.status)
+			continue
+		}
+		statuses := contractv1.HTTPStatuses(contractv1.ErrorCode(r.code()))
+		if !slices.Contains(statuses, r.status) {
+			t.Errorf("%s %s returned %d %s, exported statuses are %v", tc.method, tc.path, r.status, r.code(), statuses)
 		}
 	}
 }
@@ -293,7 +331,7 @@ func TestCallsBeforePhaseACommitAnswerRecovering(t *testing.T) {
 // committed.
 func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 	h := newHarness(t)
-	g := h.open("video-studio", 600)
+	g := h.open("client-b", 600)
 	var f sess
 	var L, Q string
 	steps := []struct {
@@ -302,7 +340,7 @@ func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 	}{
 		{"open session", func() reply {
 			return h.do(clientSocket, "POST", "/v1/sessions", "", "session-open.schema.json",
-				map[string]any{"tenant": "faro", "holder": "faro", "ttl_s": 300, "tenant_token": tenantTokens["faro"]}, "session.schema.json")
+				map[string]any{"tenant": "client-a", "holder": "client-a", "ttl_s": 300, "tenant_token": tenantTokens["client-a"]}, "session.schema.json")
 		}},
 		{"heartbeat", func() reply { return h.heartbeat(g) }},
 		{"submit (granted)", func() reply { return h.submit(f, leaseReq("L", "work", 8, 0, "none")) }},
@@ -348,7 +386,7 @@ func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 		}
 		switch s.name {
 		case "open session":
-			f = sess{id: str(t, r.obj, "session_id"), secret: str(t, r.obj, "secret"), tenant: "faro"}
+			f = sess{id: str(t, r.obj, "session_id"), secret: str(t, r.obj, "secret"), tenant: "client-a"}
 		case "submit (granted)":
 			L = str(t, r.obj, "lease_id")
 			wantState(t, r.obj, "granted", "")
@@ -362,7 +400,7 @@ func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 // TestStatusMetricsHealthInSlotsMode: GET /v1/status, /v1/metrics and /v1/health on both sockets.
 func TestStatusMetricsHealthInSlotsMode(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("video-studio", 600)
+	f := h.open("client-b", 600)
 	A := str(t, h.submitOK(f, leaseReq("A", "prod", 4, 1024, "exclusive")), "lease_id")
 	b := h.submitOK(f, leaseReq("B", "work", 10, 0, "none"))
 	c := h.submitOK(f, leaseReq("C", "bg", 1, 0, "none"))
@@ -475,7 +513,7 @@ func wantNums(t testing.TB, v any, path []string, want map[string]int64) {
 // releases continue; resume grants in the same tick.
 func TestPauseSwitch(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	H := str(t, h.submitOK(f, leaseReq("H", "work", 2, 0, "none")), "lease_id")
 	rec := h.setSwitch("pause_work", 1)
 	ok2xx(t, rec, "pause")
@@ -502,7 +540,7 @@ func TestPauseSwitch(t *testing.T) {
 // TestRevoke: revoke works only on queued (and draining) leases and never kills.
 func TestRevoke(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	W := str(t, h.submitOK(f, leaseReq("W", "work", 12, 0, "none")), "lease_id")
 	Q := str(t, h.submitOK(f, leaseReq("Q", "work", 2, 0, "none")), "lease_id")
 	wantErr(t, h.do(clientSocket, "POST", "/v1/admin/leases/"+Q+"/revoke", "", "revoke-request.schema.json",
@@ -532,13 +570,13 @@ func TestSessionLifecycle(t *testing.T) {
 	if !ts(t, ad.obj, "expires_at").Equal(ts(t, ad.obj, "opened_at").Add(60 * time.Second)) {
 		t.Fatalf("expires_at ≠ opened_at + ttl: %s", ad.raw)
 	}
-	noTok := h.do(clientSocket, "POST", "/v1/sessions", "", "", []byte(`{"tenant":"faro","holder":"faro"}`), "session.schema.json")
+	noTok := h.do(clientSocket, "POST", "/v1/sessions", "", "", []byte(`{"tenant":"client-a","holder":"client-a"}`), "session.schema.json")
 	if noTok.code() != "unauthorized" && noTok.code() != "invalid_request" {
-		t.Fatalf("faro without a token: %v (FR-2 says unauthorized; the schema rejects it as invalid)", noTok)
+		t.Fatalf("client-a without a token: %v (FR-2 says unauthorized; the schema rejects it as invalid)", noTok)
 	}
 
-	f := h.open("faro", 60)
-	g := h.open("video-studio", 600)
+	f := h.open("client-a", 60)
+	g := h.open("client-b", 600)
 	h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
 	L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 	h.clk.Advance(40 * time.Second)
@@ -577,9 +615,9 @@ func TestSessionLifecycle(t *testing.T) {
 // wait_s on the daemon's clock.
 func TestLongPollOnRev(t *testing.T) {
 	h := newHarness(t)
-	g := h.open("video-studio", 600)
+	g := h.open("client-b", 600)
 	W := str(t, h.submitOK(g, leaseReq("W", "work", 12, 0, "none")), "lease_id")
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	q := h.submitOK(f, leaseReq("Q", "work", 2, 0, "none"))
 	Q, rev := str(t, q, "lease_id"), num(t, q, "rev")
 	path := "/v1/leases/" + Q + "?wait_s=60&since_rev=" + strconv.FormatInt(rev, 10)
@@ -624,8 +662,8 @@ func TestLongPollOnRev(t *testing.T) {
 // no lease; a client that heartbeats with its stored id and secret keeps everything.
 func TestRestartKeepsSessionsAndLeases(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 60)
-	g := h.open("faro", 60)
+	f := h.open("client-a", 60)
+	g := h.open("client-a", 60)
 	L := h.submitOK(f, leaseReq("L", "work", 2, 0, "none"))
 	M := h.submitOK(g, leaseReq("M", "work", 2, 0, "none"))
 	inst1 := h.instance()
@@ -704,9 +742,9 @@ func TestDueWorkRunsBeforeEveryCall(t *testing.T) {
 	h := newStoppedHarness(t)
 	h.clk.setDeaf()
 	h.start()
-	g := h.open("video-studio", 600)
+	g := h.open("client-b", 600)
 	h.submitOK(g, leaseReq("W", "work", 12, 0, "none"))
-	f := h.open("faro", 30)
+	f := h.open("client-a", 30)
 	L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none", "wait_timeout_s", 10)), "lease_id")
 	h.clk.Advance(11 * time.Second)
 	lv := h.getLease(f, L)
@@ -726,7 +764,7 @@ func TestDueWorkRunsBeforeEveryCall(t *testing.T) {
 // no call arriving: the open event stream receives session_expired after the clock passes the TTL.
 func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 30)
+	f := h.open("client-a", 30)
 	L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 	seq := h.maxEventSeq()
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
@@ -761,7 +799,7 @@ func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 // INV-21
 func TestEventStreamAndCursor(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 	evs := h.allEvents()
 	inst1 := h.instance()
@@ -800,7 +838,7 @@ func TestEventStreamAndCursor(t *testing.T) {
 // TestSlotsGrant: the grant record of a slots-mode lease.
 func TestSlotsGrant(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	for _, c := range []struct {
 		cpu, mem int
 		gpu      string
@@ -829,7 +867,7 @@ func TestSlotsGrant(t *testing.T) {
 			}
 		}
 		if num(t, lv, "waited_ms") != 0 || len(waitMs(t, lv, "wait_ms_by_reason")) != 0 || lv["host_id"] != testHostID ||
-			lv["session_holder"] != "acc-faro" || lv["tenant"] != "faro" {
+			lv["session_holder"] != "acc-client-a" || lv["tenant"] != "client-a" {
 			t.Fatalf("view: %s", dump(lv))
 		}
 	}
@@ -840,7 +878,7 @@ func TestSlotsGrant(t *testing.T) {
 // INV-18
 func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	first := h.submit(f, []byte(`{"request_id":"K","class":"work","cpu_tokens":2,"mem_mib":0,"gpu":"none"}`))
 	if first.status != 201 {
 		t.Fatalf("first: %v", first)
@@ -851,7 +889,7 @@ func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 	}
 	wantErr(t, h.submit(f, []byte(`{"request_id":"K","class":"work","cpu_tokens":2,"mem_mib":0,"gpu":"none","holder_label":"x"}`)),
 		"idempotency_conflict")
-	g := h.open("faro", 600)
+	g := h.open("client-a", 600)
 	other := h.submit(g, []byte(`{"request_id":"K","class":"work","cpu_tokens":2,"mem_mib":0,"gpu":"none"}`))
 	if other.status != 201 || other.obj["lease_id"] == first.obj["lease_id"] {
 		t.Fatalf("same key in another session: %v", other)
@@ -863,8 +901,8 @@ func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 // a token may.
 func TestEnqueueRules(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
-	v := h.open("variants", 600)
+	f := h.open("client-a", 600)
+	v := h.open("client-c", 600)
 	ad := h.open("adhoc", 600)
 	for _, c := range []struct {
 		s      sess
@@ -888,15 +926,15 @@ func TestEnqueueRules(t *testing.T) {
 	}
 	ok := h.submitOK(v, leaseReq("vi", "interactive", 6, 6144, "exclusive"))
 	wantState(t, ok, "granted", "")
-	fi := h.submitOK(f, leaseReq("fi", "interactive", 1, 0, "none")) // faro may ask for interactive now
+	fi := h.submitOK(f, leaseReq("fi", "interactive", 1, 0, "none")) // client-a may ask for interactive now
 	if fi["state"] == "rejected" {
-		t.Fatalf("interactive from faro was rejected: %s", dump(fi))
+		t.Fatalf("interactive from client-a was rejected: %s", dump(fi))
 	}
 
 	nog := newStoppedHarness(t)
 	nog.gpu = false
 	nog.start()
-	s := nog.open("faro", 600)
+	s := nog.open("client-a", 600)
 	r := nog.submit(s, leaseReq("gpu", "work", 1, 0, "exclusive"))
 	wantErr(t, r, "lease_rejected")
 	tombstone(t, r, str(t, r.obj, "lease_id"), "rejected", "infeasible")
