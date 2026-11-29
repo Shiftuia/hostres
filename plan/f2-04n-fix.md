@@ -19,3 +19,9 @@ Input: `docs/reviews/0022-f2-step4m-verify.md`. Use the simplest fix it gives fo
 ## Addendum (00:40): second intermittent failure, found in 1 of 5 full runs at 70d6f32
 `TestTerminalReleaseRecordsThrottleAfterPhaseBSample` (`amend4i_test.go:69`) failed with: release returned HTTP 500 `{"code":"internal","message":"daemon stopping"}`, where 200 was expected after phase B.
 - **Implementer:** find out why a release request during or after phase B sees `daemon stopping`. If it is a daemon bug, for example a stop flag or context left over from the previous incarnation, or a request accepted before the restart finished, fix it. If it is the test's timing, say so with evidence; do not edit the test.
+
+## 4n-2 (01:00): close out before verification
+
+**Part 1, test author (Codex).** The implementer showed that `TestTerminalReleaseRecordsThrottleAfterPhaseBSample` fails from a test timing problem: 3 of 60 isolated `-race` runs failed. Apply its proposed amendment from `plan/f2-04n-fix-log.md`, or an equivalent one: hold the first steady-state D-Bus read until the release is answered. Keep every assertion. Change only `acceptance/`. Then run that test `-count=100`.
+
+**Part 2, implementer (Claude Sonnet).** One client disconnecting must never restart the daemon. Run write-transaction commits under a context that ignores request cancellation, `context.WithoutCancel` or the daemon context. Add a test in `daemon/`. Releasing a not-yet-resumed lease of a closed session stays a known limit. Run `make check` three times, then commit and push.
