@@ -126,7 +126,7 @@ func wantS9ReleaseReceipt(t *testing.T, r reply, lease map[string]any, state, re
 }
 
 // TestS13ResetReceipt: S-13 steps 1–3 in cgroup mode with a draining lease, and 13b, 13c. Spec: docs/ARCHITECTURE.md §7,
-// §13 (V-8); FR-61, FR-62, FR-87.
+// terminal accounting (V-8); FR-61, FR-62, FR-87.
 func TestS13ResetReceipt(t *testing.T) {
 	t.Run("S-13 host reboot", func(t *testing.T) {
 		h := newHarness(t) // step 1

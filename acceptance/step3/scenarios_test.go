@@ -536,7 +536,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 }
 
 // TestS11TerminalEventsCarryUsage: S-11 on the paths without draining. Spec: docs/SPEC.md FR-26, docs/ARCHITECTURE.md §7,
-// §14; FR-26, FR-65, FR-87, FR-91; event.schema.json (usage exactly on holding → terminal).
+// §8; FR-26, FR-65, FR-87, FR-91; event.schema.json (usage exactly on holding → terminal).
 func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	t.Run("granted → released(client_release); an injected commit failure leaves nothing", func(t *testing.T) {
 		h := newHarness(t)
@@ -762,7 +762,7 @@ func strings32(c byte) string {
 }
 
 // TestS13ResetReceipt: S-13 steps 1–3 in slots mode (no draining lease, no slice). Spec: docs/ARCHITECTURE.md §7,
-// §13 (reset receipt); FR-61, FR-62, FR-87; examples lease/expired-host-reboot, event/lease-expired-host-reboot.
+// reset receipt; FR-61, FR-62, FR-87; examples lease/expired-host-reboot, event/lease-expired-host-reboot.
 func TestS13ResetReceipt(t *testing.T) {
 	// Step 1: F holds L (granted, confirmed, 4 s waited under cpu_capacity); the host reboots.
 	h := newHarness(t)

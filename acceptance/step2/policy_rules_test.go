@@ -54,7 +54,7 @@ func TestWaitReasonPrecedenceMatchesContract(t *testing.T) {
 		want = append(want, string(r))
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("wait_reason enum order %v, want the ADR §5.4 precedence %v", got, want)
+		t.Errorf("wait_reason enum order %v, want the docs/ARCHITECTURE.md §5 precedence %v", got, want)
 	}
 }
 

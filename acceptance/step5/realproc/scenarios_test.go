@@ -6,6 +6,7 @@ package realproc_test
 // hostres run, peer binding and the NFR-7 latency bound. "hostres.service installed, health ok" is step 5b.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -244,6 +245,75 @@ func TestRealPeerExit(t *testing.T) {
 	h.eventually(3*time.Second, "lease ended once the slice emptied", func() bool {
 		return h.state(l.id) == "expired/session_expired"
 	})
+}
+
+// TestRealRunSignalDeath: real systemd calls a service killed by SIGHUP, SIGINT or SIGTERM successful. hostres
+// run must still exit 128+N and release `failure` (review 0024 item 2).
+func TestRealRunSignalDeath(t *testing.T) {
+	for name, sig := range map[string]syscall.Signal{"HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "TERM": syscall.SIGTERM} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			out, err := h.hostresRun("--class", "work", "--cpu", "1", "--",
+				"/bin/sh", "-c", `kill -s "$1" $$; exit 0`, "sh", name).CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 128+int(sig) {
+				t.Fatalf("hostres run: %v, want exit %d\n%s", err, 128+int(sig), out)
+			}
+			l := h.lastLease()
+			h.eventually(wait, "released", func() bool { return h.state(l.id) == "released/client_release" })
+			if got := h.dbString("SELECT outcome FROM leases WHERE id = ?", l.id); got != "failure" {
+				t.Errorf("outcome %q", got)
+			}
+		})
+	}
+}
+
+// TestRealRunSignals: Ctrl-C stops the real unit and exits 130; SIGTERM reaches the command, whose status
+// hostres run returns (review 0024 item 3).
+func TestRealRunSignals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+		want int
+	}{{"Ctrl-C", syscall.SIGINT, 130}, {"SIGTERM", syscall.SIGTERM, 7}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			ready := filepath.Join(h.dir, "ready")
+			cmd := h.hostresRun("--class", "work", "--cpu", "1", "--", "/bin/sh", "-c",
+				"trap 'exit 7' TERM; touch '"+ready+"'; "+waitFor(filepath.Join(h.dir, "never")))
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			must(t, cmd.Start())
+			done := make(chan struct{})
+			go func() { defer close(done); _ = cmd.Wait() }()
+			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); <-done })
+			h.eventually(wait, "the command runs", func() bool { return exists(ready) })
+			l := h.lastLease()
+			target := cmd.Process.Pid
+			if tc.sig == syscall.SIGINT {
+				target = -target // the terminal signals the foreground process group
+			}
+			must(t, syscall.Kill(target, tc.sig))
+			select {
+			case <-done:
+			case <-time.After(wait):
+				t.Fatal("hostres run did not exit")
+			}
+			if got := cmd.ProcessState.ExitCode(); got != tc.want {
+				t.Fatalf("exit %d, want %d\n%s", got, tc.want, stderr.String())
+			}
+			unitName := "hostres-L" + strings.ReplaceAll(l.id, "-", "") + ".service"
+			h.eventually(wait, "the unit is gone", func() bool {
+				out, _ := systemctl("show", "--property=LoadState", unitName)
+				return strings.TrimSpace(out) == "LoadState=not-found"
+			})
+			h.eventually(wait, "released", func() bool { return h.state(l.id) == "released/client_release" })
+			if got := h.dbString("SELECT outcome FROM leases WHERE id = ?", l.id); got != "failure" {
+				t.Errorf("outcome %q", got)
+			}
+		})
+	}
 }
 
 // TestRealGrantLatency: NFR-7, fitting enqueue to granted reply under 1 s with real systemd.

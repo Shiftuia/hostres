@@ -1,9 +1,13 @@
 package acceptance_test
 
-// The CLI tests run the real binary. This test binary also plays two parts for them, chosen in TestMain:
-//   - systemd-run: a fake on the CLI's PATH. It reports its argv to the test, runs the command in the "unit"
-//     (a launcher that places its pid in the slice, then execs the command), waits, and reports the exit.
-//   - the payload: it records its argv, env and pid, echoes stdin and exits with a chosen code.
+// The CLI tests run the real binary. This test binary also plays three parts for them, chosen in TestMain:
+//   - systemd-run: a fake on the CLI's PATH. It reports its argv to the test and runs the command in the "unit"
+//     (a launcher that places its pid in the slice, then execs the command). A service has its own process group,
+//     outlives its systemd-run and, as in systemd, reports success when its main process dies of SIGHUP, SIGINT,
+//     SIGTERM or SIGPIPE. A scope is the systemd-run process itself.
+//   - systemctl: a fake on the same PATH, for stopping or signalling a unit (units_test.go).
+//   - the payload: it records its argv, env and pids, echoes stdin and exits with a chosen code; it can trap
+//     SIGINT and SIGTERM.
 
 import (
 	"encoding/json"
@@ -12,6 +16,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,21 +30,35 @@ const (
 	controlEnv = "HR5_CONTROL"
 	unitEnv    = "HR5_UNIT"
 	sliceEnv   = "HR5_SLICE"
-	payloadArg = "hr5-payload"
-	launchArg  = "hr5-launch"
+	scopeEnv   = "HR5_SCOPE"
+	// unitMarkerEnv marks every process of one unit, as its cgroup would. The payload inherits it.
+	unitMarkerEnv = "HRTEST_CGROUP"
+	payloadArg    = "hr5-payload"
+	launchArg     = "hr5-launch"
 )
 
 var buildDir string // holds the built hostres binary; removed after the run
 
 func TestMain(m *testing.M) {
-	if os.Getenv(helperEnv) == "systemd-run" {
+	switch os.Getenv(helperEnv) {
+	case "systemd-run":
 		os.Exit(fakeSystemdRun(os.Args[1:]))
+	case "systemctl":
+		os.Exit(fakeSystemctl(os.Args[1:]))
 	}
 	if len(os.Args) > 2 && os.Args[1] == launchArg {
 		os.Exit(launch(os.Args[2:]))
 	}
 	if len(os.Args) > 2 && os.Args[1] == payloadArg {
 		os.Exit(payload(os.Args[2]))
+	}
+	// A test run started with SIGHUP or SIGINT ignored (nohup, a background shell) would pass that on to every
+	// child, and the signal tests need the default disposition.
+	ignored := make(chan os.Signal, 1)
+	for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGINT} {
+		if signal.Ignored(sig) {
+			signal.Notify(ignored, sig)
+		}
 	}
 	code := m.Run()
 	if buildDir != "" {
@@ -51,25 +70,43 @@ func TestMain(m *testing.M) {
 // ---- control protocol ----
 
 type ctlMsg struct {
-	Op    string   `json:"op"` // run, place, exit, bad
-	Args  []string `json:"args,omitempty"`
-	Pid   int      `json:"pid,omitempty"`
-	Unit  string   `json:"unit,omitempty"`
-	Slice string   `json:"slice,omitempty"`
-	Err   string   `json:"err,omitempty"`
+	Op     string   `json:"op"` // run, place, wait, systemctl, bad
+	Args   []string `json:"args,omitempty"`
+	Pid    int      `json:"pid,omitempty"`
+	Unit   string   `json:"unit,omitempty"`
+	Slice  string   `json:"slice,omitempty"`
+	Scope  bool     `json:"scope,omitempty"`
+	Marker string   `json:"marker,omitempty"`
+	Err    string   `json:"err,omitempty"`
 }
 
-func control(msg ctlMsg) error {
+type ctlAck struct {
+	Code int `json:"code"` // systemctl's exit code
+}
+
+func control(msg ctlMsg) (ctlAck, error) {
+	var ack ctlAck
 	conn, err := net.Dial("unix", os.Getenv(controlEnv))
 	if err != nil {
-		return err
+		return ack, err
 	}
 	defer func() { _ = conn.Close() }()
 	if err := json.NewEncoder(conn).Encode(msg); err != nil {
-		return err
+		return ack, err
 	}
-	var ack struct{}
-	return json.NewDecoder(conn).Decode(&ack)
+	err = json.NewDecoder(conn).Decode(&ack)
+	return ack, err
+}
+
+// ---- fake systemctl ----
+
+func fakeSystemctl(args []string) int {
+	ack, err := control(ctlMsg{Op: "systemctl", Args: args})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fake systemctl:", err)
+		return 1
+	}
+	return ack.Code
 }
 
 // ---- fake systemd-run ----
@@ -181,7 +218,7 @@ func withoutHelperEnv(env []string) []string {
 func fakeSystemdRun(args []string) int {
 	inv, err := parseSystemdRun(args)
 	if err != nil {
-		_ = control(ctlMsg{Op: "bad", Args: args, Err: err.Error()})
+		_, _ = control(ctlMsg{Op: "bad", Args: args, Err: err.Error()})
 		fmt.Fprintln(os.Stderr, "fake systemd-run:", err)
 		return 125
 	}
@@ -189,7 +226,7 @@ func fakeSystemdRun(args []string) int {
 	if unit == "" {
 		unit = "run-r" + strconv.Itoa(os.Getpid()) + ".scope"
 	}
-	if err := control(ctlMsg{Op: "run", Args: args, Unit: unit, Slice: inv.slice}); err != nil {
+	if _, err := control(ctlMsg{Op: "run", Args: args, Unit: unit, Slice: inv.slice}); err != nil {
 		fmt.Fprintln(os.Stderr, "fake systemd-run:", err)
 		return 125
 	}
@@ -203,33 +240,66 @@ func fakeSystemdRun(args []string) int {
 		env = withoutHelperEnv(os.Environ())
 	}
 	env = append(env, inv.setenv...)
-	env = append(env, controlEnv+"="+os.Getenv(controlEnv), unitEnv+"="+unit, sliceEnv+"="+inv.slice)
-	cmd := exec.Command(self, append([]string{launchArg}, inv.cmd...)...)
+	env = append(env, controlEnv+"="+os.Getenv(controlEnv), unitEnv+"="+unit, sliceEnv+"="+inv.slice,
+		unitMarkerEnv+"="+unit+"@"+os.Getenv(controlEnv))
+	argv := append([]string{launchArg}, inv.cmd...)
+	if inv.scope {
+		// The real systemd-run --scope execs the command: its pid, signals and exit status are the command's.
+		if inv.workDir != "" {
+			if err := os.Chdir(inv.workDir); err != nil {
+				return 125
+			}
+		}
+		err := syscall.Exec(self, append([]string{self}, argv...), append(env, scopeEnv+"=1"))
+		fmt.Fprintln(os.Stderr, "fake systemd-run:", err)
+		return 125
+	}
+	cmd := exec.Command(self, argv...)
 	cmd.Env = env
-	if inv.pipe || inv.scope {
+	// The user manager starts a service: a signal to the caller's process group does not reach it, and it keeps
+	// running when systemd-run dies.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if inv.pipe {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	}
 	switch {
 	case inv.workDir != "":
 		cmd.Dir = inv.workDir
-	case !inv.scope && !inv.sameDir:
+	case !inv.sameDir:
 		cmd.Dir = "/"
 	}
 	code := 0
 	if err := cmd.Run(); err != nil {
-		code = 125
-		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() >= 0 {
-			code = cmd.ProcessState.ExitCode()
-		}
+		code = serviceStatus(cmd.ProcessState)
 	}
-	if err := control(ctlMsg{Op: "exit", Unit: unit, Slice: inv.slice}); err != nil {
+	// --wait returns once the unit is inactive, its cgroup empty.
+	if _, err := control(ctlMsg{Op: "wait", Unit: unit}); err != nil {
 		fmt.Fprintln(os.Stderr, "fake systemd-run:", err)
 		return 125
 	}
-	if !inv.wait && !inv.scope {
+	if !inv.wait {
 		return 0 // without --wait the unit's status is not reported
 	}
 	return code
+}
+
+// serviceStatus is what systemd-run --wait reports for a service whose main process failed or died of a signal.
+// systemd counts death by SIGHUP, SIGINT, SIGTERM or SIGPIPE as success (systemd.service(5), SuccessExitStatus=).
+func serviceStatus(ps *os.ProcessState) int {
+	if ps == nil {
+		return 125
+	}
+	if code := ps.ExitCode(); code >= 0 {
+		return code
+	}
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		switch ws.Signal() {
+		case syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE:
+			return 0
+		default:
+		}
+	}
+	return 125
 }
 
 // launch is the unit's first process: it asks the test to place its pid in the slice, then execs the command,
@@ -243,7 +313,8 @@ func launch(argv []string) int {
 		}
 		env = append(env, e)
 	}
-	if err := control(ctlMsg{Op: "place", Pid: os.Getpid(), Unit: os.Getenv(unitEnv), Slice: os.Getenv(sliceEnv)}); err != nil {
+	if _, err := control(ctlMsg{Op: "place", Pid: os.Getpid(), Unit: os.Getenv(unitEnv), Slice: os.Getenv(sliceEnv),
+		Scope: os.Getenv(scopeEnv) == "1", Marker: os.Getenv(unitMarkerEnv)}); err != nil {
 		fmt.Fprintln(os.Stderr, "fake unit:", err)
 		return 125
 	}
@@ -268,10 +339,16 @@ type payloadSpec struct {
 	Exit  int    `json:"exit,omitempty"`  // exit code
 	Wait  string `json:"wait,omitempty"`  // stay alive until this file exists
 	Stdin bool   `json:"stdin,omitempty"` // copy stdin to stdout
+	// Trap catches SIGINT and SIGTERM while waiting, records the first one and exits TrapExit: at once, or with
+	// Linger only once the Wait file exists.
+	Trap     bool `json:"trap,omitempty"`
+	TrapExit int  `json:"trap_exit,omitempty"`
+	Linger   bool `json:"linger,omitempty"`
 }
 
 type payloadReport struct {
 	Pid  int      `json:"pid"`
+	PPid int      `json:"ppid"`
 	Argv []string `json:"argv"` // after the spec
 	Env  []string `json:"env"`
 }
@@ -282,7 +359,11 @@ func payload(rawSpec string) int {
 		fmt.Fprintln(os.Stderr, "payload:", err)
 		return 125
 	}
-	b, err := json.Marshal(payloadReport{Pid: os.Getpid(), Argv: os.Args[3:], Env: os.Environ()})
+	sigs := make(chan os.Signal, 8)
+	if spec.Trap { // before the report: the test signals as soon as it sees it
+		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	}
+	b, err := json.Marshal(payloadReport{Pid: os.Getpid(), PPid: os.Getppid(), Argv: os.Args[3:], Env: os.Environ()})
 	if err != nil {
 		return 125
 	}
@@ -297,6 +378,7 @@ func payload(rawSpec string) int {
 			return 125
 		}
 	}
+	trapped := false
 	if spec.Wait != "" {
 		deadline := time.Now().Add(90 * time.Second) // never outlive a broken test
 		for {
@@ -306,8 +388,23 @@ func payload(rawSpec string) int {
 			if time.Now().After(deadline) {
 				return 124
 			}
-			time.Sleep(10 * time.Millisecond)
+			select {
+			case sig := <-sigs:
+				if !trapped {
+					if err := os.WriteFile(spec.Out+".sig", []byte(sig.String()), 0o600); err != nil {
+						return 125
+					}
+				}
+				trapped = true
+				if !spec.Linger {
+					return spec.TrapExit
+				}
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
+	}
+	if trapped {
+		return spec.TrapExit
 	}
 	return spec.Exit
 }

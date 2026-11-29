@@ -94,12 +94,13 @@ func TestRunCgroup(t *testing.T) {
 	if inv.slice != slice {
 		t.Errorf("slice %q, want the lease slice %q", inv.slice, slice)
 	}
-	// The unit's first process is hostres exec: it confirmed from inside the slice, then became the payload.
+	// The unit's first process is hostres exec: it confirmed from inside the slice, then runs the payload as its
+	// child and supervises it, so that a death by signal is not systemd's "success" (review 0024 item 2).
 	if got := c.h.dbInt("SELECT confirmed_at_ms IS NOT NULL FROM leases WHERE id = ?", id); got != 1 {
 		t.Error("the payload started without a confirm (FR-21: hostres exec inside the slice)")
 	}
-	if pls := c.ctl.placements(); len(pls) != 1 || pls[0].Pid != r.Pid {
-		t.Errorf("payload pid %d, unit's first process %v: want hostres exec to exec the payload in place", r.Pid, pls)
+	if pls := c.ctl.placements(); len(pls) != 1 || pls[0].Pid != r.PPid {
+		t.Errorf("payload pid %d parent %d, unit's first process %v: want hostres exec to supervise its child", r.Pid, r.PPid, pls)
 	}
 	if !slices.Equal(r.Argv, extra) {
 		t.Errorf("payload argv %q, want %q unchanged", r.Argv, extra)

@@ -105,7 +105,7 @@ func TestS8dStalledWriterNeverPreparesTryOnceTwice(t *testing.T) {
 // HasGPU = false, no GPU holder and no lock delay (a same-boot restart that no longer finds the device). In
 // neither mode is G granted or picked. Its wait is pinned to gpu_held on resource gpu with blocked_by = [],
 // short_by = 1 and no eta: the contract has no separate reason for a missing device and the wait_reason enum has no gpu_unavailable, so the GPU's
-// own capacity reason stands for "GPU capacity 0" (§5.1), as cpu_capacity does for a lowered C. A later CPU-only
+// own capacity reason stands for "GPU capacity 0" (docs/ARCHITECTURE.md §5), as cpu_capacity does for a lowered C. A later CPU-only
 // request B is not held back. Spec: docs/ARCHITECTURE.md §5, docs/SPEC.md FR-35/FR-50; FR-35, FR-50.
 func TestGPUAbsentWaiterIsNeverGranted(t *testing.T) {
 	for _, mode := range []contractv1.Mode{slots, cgroup} {

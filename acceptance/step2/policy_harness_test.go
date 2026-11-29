@@ -259,7 +259,7 @@ func (w *world) checkIdempotent() {
 	}
 	if len(again.TimedOut) > 0 || len(again.Granted) > 0 || again.Prepare != "" || len(changed) > 0 {
 		w.t.Errorf("t=%d: a second pass at the same instant still decided something (timed out %v, granted %v, "+
-			"picked %q, changed %v): wait statuses must be computed on the state after the pass (FR-39, §5.4)",
+			"picked %q, changed %v): wait statuses must be computed on the state after the pass (FR-35, FR-39)",
 			w.now, exitIDs(again.TimedOut), exitIDs(again.Granted), again.Prepare, changed)
 	}
 }
@@ -289,13 +289,13 @@ func (w *world) checkFoldRule(where, id string, q policy.Queued, f policy.Fold) 
 	w.t.Helper()
 	w.checkFoldShape(where, id, f)
 	if want := w.now - q.MarkMs; f.Ms != want {
-		w.t.Errorf("t=%d: %s fold of %s = %d ms, want now − mark = %d (ADR §5.4)", w.now, where, id, f.Ms, want)
+		w.t.Errorf("t=%d: %s fold of %s = %d ms, want now − mark = %d (FR-39)", w.now, where, id, f.Ms, want)
 	}
 	if f.Ms > 0 {
 		if len(q.Published) == 0 {
 			w.t.Errorf("t=%d: %s folds %d ms for %s, which never had a published wait", w.now, where, f.Ms, id)
 		} else if f.Reason != q.Published[0].Reason {
-			w.t.Errorf("t=%d: %s folds %s under %s, want the previous primary reason %s (ADR §5.4)",
+			w.t.Errorf("t=%d: %s folds %s under %s, want the previous primary reason %s (FR-39)",
 				w.now, where, id, f.Reason, q.Published[0].Reason)
 		}
 	}
@@ -315,7 +315,7 @@ func (w *world) leave(id, how string, f policy.Fold, wait []policy.Reason) polic
 	folded := maps.Clone(q.Folded)
 	addFold(folded, f)
 	e := ended{how: how, at: w.now, folded: folded, wait: wait}
-	if how != "cancelled-reset" { // a reset cancels with the folded totals only (§8); every other exit conserves
+	if how != "cancelled-reset" { // a reset cancels with the folded totals only (FR-61); every other exit conserves
 		if got, want := e.waited(), w.now-w.enq[id]; got != want {
 			w.t.Errorf("t=%d: %s leaves the queue with Σ wait_ms_by_reason = %d, want its whole queued time %d "+
 				"(waited_ms = Σ wait_ms_by_reason, FR-39)", w.now, id, got, want)
@@ -360,7 +360,7 @@ func (w *world) apply(d policy.Decisions) {
 }
 
 // prepDone ends the preparation in flight (cgroup mode). ok = the slice was made and verified: the writer rechecks
-// class not paused and fit (§7.1 step 4) and commits the grant with its exit fold; otherwise the request waits
+// class not paused and fit (FR-49) and commits the grant with its exit fold; otherwise the request waits
 // enforcement_unavailable and its next attempt is after 5 s. A pass runs in the same tick (FR-34).
 func (w *world) prepDone(ok bool) policy.Decisions {
 	w.t.Helper()
@@ -385,7 +385,7 @@ func (w *world) prepEnd(ok bool) {
 		moved := w.leave(id, "granted", f, nil)
 		w.charge(w.chargedFrom(moved))
 	case ok:
-		// The recheck failed: no grant, the lease stays queued (§7.1 step 4).
+		// The recheck failed: no grant, the lease stays queued (FR-49).
 	default:
 		q.RetryAtMs = w.now + retryAfterMs
 	}
@@ -431,7 +431,7 @@ func (w *world) cancel(id string) policy.Decisions {
 	w.t.Helper()
 	q := w.queued(id)
 	if w.s.Preparing != nil && w.s.Preparing.LeaseID == id {
-		w.s.Preparing = nil // the recheck at the end of its preparation will fail (§7.1 step 4, S-3d)
+		w.s.Preparing = nil // the recheck at the end of its preparation will fail (FR-49, S-3d)
 	}
 	f := policy.ExitFold(cloneQueued(*q), w.now)
 	w.checkFoldRule("cancel", id, *q, f)
@@ -459,13 +459,13 @@ func (w *world) restart(reset bool) policy.Decisions {
 		switch {
 		case reset:
 			if !r.Cancel || r.Fold.Ms != 0 {
-				w.t.Errorf("t=%d: Recover after a reset gave %s %+v, want cancel with nothing folded (ADR §5.4 crash interval, §8)",
+				w.t.Errorf("t=%d: Recover after a reset gave %s %+v, want cancel with nothing folded (FR-39 crash interval, FR-61)",
 					w.now, r.LeaseID, r)
 			}
 		default:
 			want := policy.Fold{Reason: contractv1.WaitReasonDaemonRecovering, Ms: w.now - q.MarkMs}
 			if r.Cancel || r.Fold != want {
-				w.t.Errorf("t=%d: Recover in the same boot gave %s %+v, want fold %+v and no cancel (ADR §5.4, V-12)",
+				w.t.Errorf("t=%d: Recover in the same boot gave %s %+v, want fold %+v and no cancel (FR-39, V-12)",
 					w.now, r.LeaseID, r, want)
 			}
 		}
@@ -619,7 +619,7 @@ func normalize(d policy.Decisions) policy.Decisions {
 	return d
 }
 
-// digest is (reason, resource, blocked_by) of every reason, in order: what decides a published change (§5.4, FR-36).
+// digest is (reason, resource, blocked_by) of every reason, in order: what decides a published change (FR-36).
 func digest(rs []policy.Reason) string {
 	var b strings.Builder
 	for _, r := range rs {

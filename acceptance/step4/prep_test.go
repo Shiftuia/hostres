@@ -108,7 +108,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		}
 		set := calls[2].props
 		if set["CPUWeight"] != uint64(400) || set["MemoryHigh"] != 4096*mib || set["MemoryMax"] != 6144*mib {
-			t.Fatalf("SetUnitProperties %v, want CPUWeight 400, MemoryHigh 4096 MiB, MemoryMax 6144 MiB (ADR-0001 §4)", set)
+			t.Fatalf("SetUnitProperties %v, want CPUWeight 400, MemoryHigh 4096 MiB, MemoryMax 6144 MiB (FR-40, FR-42)", set)
 		}
 	})
 
@@ -241,7 +241,7 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatalf("charged tokens %d during the cleanup hold, want 10 (W 6 + L 4)", c)
 		}
 		// Both probes precede L (work) in the pass. Submit the fitting probe first so neither
-		// sees an earlier CPU reservation (§5.4). N and L each need 4 tokens and only 2 are free.
+		// sees an earlier CPU reservation (FR-32). N and L each need 4 tokens and only 2 are free.
 		n2 := h.submitOK(g, leaseReq("N2", "prod", 1, 0, "none"))
 		N2 := str(t, n2, "lease_id")
 		wantState(t, n2, "queued", "")

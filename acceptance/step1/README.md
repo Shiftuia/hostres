@@ -86,7 +86,7 @@ faro's pure core (NFR-6) imports the hostres models without the validator. So th
 | `TestSchemasUseNoExtensionKeyword` | schema_rules_test.go | review 0005 R-3 (amendment 1d); docs/ARCHITECTURE.md §9 |
 | `TestBrokerIdentitiesMustBeUUIDv7` | strict_test.go | review 0005 R-3 (amendment 1d); NFR-11; NFR-17 |
 | `TestSchemaIDsAndRefs` | schema_rules_test.go | contracts/README.md layout; docs/ARCHITECTURE.md §9 |
-| `TestEventSeveritiesMatchADR` | schema_rules_test.go | docs/ARCHITECTURE.md §8; FR-86 |
+| `TestEventSeveritiesMatchArchitecture` | schema_rules_test.go | docs/ARCHITECTURE.md §8; FR-86 |
 | `TestMetricsAlertsAreWarningAndAlertKinds` | schema_rules_test.go | NFR-18; docs/ARCHITECTURE.md §9; FR-90 |
 | `TestSchemaEnumsEqualDDLChecks` | schema_rules_test.go | NFR-18; docs/ARCHITECTURE.md §9 |
 | `TestDDLSeverityMatchesEventSchema` | schema_rules_test.go | NFR-18; docs/ARCHITECTURE.md §8 |
@@ -115,7 +115,7 @@ Every message schema goes through the registry (`TestRegistryCoversEveryMessageS
 |---|---|---|---|---|---|
 | `common.schema.json` | (through every message) | | (all its enums, through messages) | uuid, uuidv7, date-time, hostname, uri, secret, label, note, request_id, seq | `TestSchemaEnumsEqualDDLChecks`, `TestSchemaEnumsAreTypedConstants`, `TestSchemasUseNoRegexKeyword`, `TestSchemaFormatsAreKnown`, `TestSchemaIDsAndRefs`, `TestBrokerIdentitiesAreUUIDv7`, `TestSchemasUseNoExtensionKeyword` |
 | `error.schema.json` | 5 | 2 | 4 | 1 | |
-| `event.schema.json` | 7 | 9 | 15 | 4 | `TestEventSeveritiesMatchADR`, `TestMetricsAlertsAreWarningAndAlertKinds`, `TestSchemaEnumsEqualDDLChecks` (kind), `TestDDLSeverityMatchesEventSchema`, `TestBrokerIdentitiesMustBeUUIDv7` (2) |
+| `event.schema.json` | 7 | 9 | 15 | 4 | `TestEventSeveritiesMatchArchitecture`, `TestMetricsAlertsAreWarningAndAlertKinds`, `TestSchemaEnumsEqualDDLChecks` (kind), `TestDDLSeverityMatchesEventSchema`, `TestBrokerIdentitiesMustBeUUIDv7` (2) |
 | `grant.schema.json` | 2 | 2 | 2 | 2 | also inside `lease` and `status` |
 | `health.schema.json` | 2 | 2 | 4 | 4 | |
 | `heartbeat-request.schema.json` | 1 | 0 | – | – | unknown members, case, framing |

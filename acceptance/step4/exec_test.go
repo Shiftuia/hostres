@@ -1,7 +1,7 @@
 package acceptance_test
 
 // hostres exec's own rules (argv, env, the binary), the cgroup grant and slice shape of docs/ARCHITECTURE.md §1, and the
-// §15 seam rule: its hook works, and a whole lease life uses every port, with cgroupfs and the designated procfs reads allowed inside a write transaction.
+// docs/ARCHITECTURE.md §9 seam rule: its hook works, and a whole lease life uses every port, with cgroupfs and the designated procfs reads allowed inside a write transaction.
 
 import (
 	"context"

@@ -11,7 +11,7 @@ package acceptance_test
 //     a request in its 5 s retry follows the same rule: it is not eligible, and it reserves only what that rule
 //     says (amendment 2c, R3-1);
 //   - the GPU fits only on a host that has one (amendment 2c, R3-4);
-//   - the lease in preparation counts as charged in every pass (§7.1 step 1).
+//   - the lease in preparation counts as charged in every pass (FR-49).
 
 import (
 	"slices"
@@ -187,7 +187,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 	inOrder("Granted", grantedIDs)
 	inOrder("Waits", waitIDs)
 
-	// 2. Mode, preparation and recovery rules (§5.4, §7.1, §8, §9).
+	// 2. Mode, preparation and recovery rules (FR-35, FR-49, FR-63, FR-77).
 	switch s.Mode {
 	case contractv1.ModeSlots:
 		if d.Prepare != "" {
@@ -195,21 +195,21 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	case contractv1.ModeCgroup:
 		if len(d.Granted) > 0 {
-			fail("cgroup mode granted %v in the pass; cgroup mode picks one preparation (§7.1)", grantedIDs)
+			fail("cgroup mode granted %v in the pass; cgroup mode picks one preparation (FR-49)", grantedIDs)
 		}
 	}
 	if prePrep != "" && d.Prepare != "" {
 		fail("picked %s while %s is still being prepared (one preparation at a time, FR-49)", d.Prepare, prePrep)
 	}
 	if (s.Recovering || (s.Mode == contractv1.ModeCgroup && s.EnforcementDown)) && (d.Prepare != "" || len(d.Granted) > 0) {
-		fail("granted or picked while recovering or with enforcement down (§8, §9)")
+		fail("granted or picked while recovering or with enforcement down (FR-63, FR-77)")
 	}
 	if d.Prepare != "" {
 		if seen[d.Prepare] != "Waits" {
 			fail("the picked lease %s must stay queued with a wait", d.Prepare)
 		}
 		if now < byID[d.Prepare].RetryAtMs {
-			fail("picked %s before its retry time %d (§7.1 step 4: next attempt after 5 s)", d.Prepare, byID[d.Prepare].RetryAtMs)
+			fail("picked %s before its retry time %d (FR-48: next attempt after 5 s)", d.Prepare, byID[d.Prepare].RetryAtMs)
 		}
 		if pq := byID[d.Prepare]; pq.WaitTimeoutS != nil && *pq.WaitTimeoutS == 0 && pq.RetryAtMs != 0 {
 			fail("picked try-once %s again after its own preparation failed (S-8d, R3-2: a try-once lease is never "+
@@ -289,7 +289,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		fail("GPU granted while held: holders after the pass %v (FR-50: at most one GPU holder)", p.gpuHolders)
 	}
 	if freshGPU > 0 && !s.HasGPU {
-		fail("GPU granted or picked on a host without a GPU (§5.2 fit; R3-4)")
+		fail("GPU granted or picked on a host without a GPU (FR-35 fit; R3-4)")
 	}
 	for _, q := range p.fresh {
 		if s.Paused[q.Need.Class] {
@@ -304,7 +304,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	}
 
-	// 5. Timeouts before picks (§5.4, FR-14): a due lease is timed out; a lease in its own preparation never is.
+	// 5. Timeouts before picks (FR-14): a due lease is timed out; a lease in its own preparation never is.
 	for _, q := range order {
 		if q.ID == prePrep || q.ID == d.Prepare || q.WaitTimeoutS == nil {
 			continue
@@ -365,7 +365,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		case t0 == 0 && waited < tryOnceBoundMs:
 			other := slices.ContainsFunc(x.Wait, func(r policy.Reason) bool { return r.Reason != contractv1.WaitReasonGrantPreparing })
 			if !other {
-				fail("try-once %s timed out at %d ms with only grant_preparing (§5.4: it waits behind a preparation up to 10 s)", q.ID, waited)
+				fail("try-once %s timed out at %d ms with only grant_preparing (FR-14: it waits behind a preparation up to 10 s)", q.ID, waited)
 			}
 		}
 	}
@@ -387,7 +387,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		has := func(r contractv1.WaitReason) bool { _, ok := hasReason(wt.Reasons, r); return ok }
 		if ownPrep {
 			if r, ok := hasReason(wt.Reasons, contractv1.WaitReasonGrantPreparing); !ok || len(r.BlockedBy) != 0 {
-				fail("%s is being prepared and must wait grant_preparing with blocked_by=[] (§5.4): %s", q.ID, showAll(wt.Reasons))
+				fail("%s is being prepared and must wait grant_preparing with blocked_by=[] (docs/ARCHITECTURE.md §5): %s", q.ID, showAll(wt.Reasons))
 			}
 			continue
 		}
@@ -407,7 +407,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		if q.WaitTimeoutS != nil && *q.WaitTimeoutS == 0 {
 			for _, r := range wt.Reasons {
 				if r.Reason != contractv1.WaitReasonGrantPreparing {
-					fail("try-once %s stays queued with reason %s; it must end timed_out in that pass (§5.4, FR-14)", q.ID, r.Reason)
+					fail("try-once %s stays queued with reason %s; it must end timed_out in that pass (FR-14)", q.ID, r.Reason)
 				}
 			}
 		}
@@ -419,7 +419,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 				}
 			case contractv1.WaitReasonReservedForEarlier:
 				if r.Resource == nil || !needsKind(q.Need, *r.Resource) || len(p.reservedBefore(order, q)[*r.Resource]) == 0 {
-					fail("%s: reserved_for_earlier on %s, but no earlier request reserves that kind (§5.4)", q.ID, resName(r.Resource))
+					fail("%s: reserved_for_earlier on %s, but no earlier request reserves that kind (FR-32)", q.ID, resName(r.Resource))
 				}
 			case contractv1.WaitReasonGPUHeld:
 				absent := !s.HasGPU && len(p.gpuHolders) == 0 && len(r.BlockedBy) == 0 // R3-4: no device, no holder
@@ -473,7 +473,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	}
 
-	// 7b. Reservations are respected (FR-32, §5.4): a grant or pick never needs a kind that an earlier request,
+	// 7b. Reservations are respected (FR-32): a grant or pick never needs a kind that an earlier request,
 	// still queued and not paused, reserves for sure: every kind an interactive request needs, and every kind a
 	// request does not fit on before any grant of this pass. (Requests timed out in this pass are left out.)
 	pre := &postState{s: s, now: now, availLow: s.MemAvailableMiB, gpuHolders: nil}

@@ -52,7 +52,8 @@ type ExecOptions struct {
 	Args   []string                       // argv after "exec": "--", cmd, args…
 	Env    []string                       // KEY=VALUE; HOSTRES_LEASE and HOSTRES_ENDPOINT are read from here, not os.Environ
 	Clock  clock.Clock                    // the Go client's retry waits; nil = clock.Real()
-	Exec   func(argv, env []string) error // the Exec seam (docs/ARCHITECTURE.md §9); nil = syscall.Exec after a PATH lookup in Env
+	Exec   func(argv, env []string) error // the Exec seam (docs/ARCHITECTURE.md §9); nil = run cmd after a PATH lookup in Env
+	                                      // (step 5a round 2: as a supervised child, see ../step5/README.md)
 	Stderr io.Writer
 }
 func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code

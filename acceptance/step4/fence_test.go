@@ -170,7 +170,7 @@ func s2Setup(t *testing.T) (h *harness, f, g sess, l map[string]any, L, M, slice
 	L = str(t, l, "lease_id")
 	slice = str(t, l, "grant", "slice")
 	if slice != leaseSlice("work", L) {
-		t.Fatalf("grant.slice %q, want %q (ADR-0001 §4)", slice, leaseSlice("work", L))
+		t.Fatalf("grant.slice %q, want %q (FR-40)", slice, leaseSlice("work", L))
 	}
 	if _, ok := h.host.unitProps(slice); !ok {
 		t.Fatalf("L's slice %s is not active on the fake user manager", slice)
@@ -182,7 +182,7 @@ func s2Setup(t *testing.T) (h *harness, f, g sess, l map[string]any, L, M, slice
 }
 
 // TestS2PostPlacementFencing: S-2a–d with hostres exec on the fake Exec seam. Spec: docs/SPEC.md (Leases), S-2,
-// §13; docs/ARCHITECTURE.md §3 (exit 77); FR-17, FR-20, FR-21, FR-25.
+// docs/ARCHITECTURE.md §3 (exit 77), §7; FR-17, FR-20, FR-21, FR-25.
 func TestS2PostPlacementFencing(t *testing.T) {
 	t.Run("S-2a expiry before confirm", func(t *testing.T) {
 		h, f, g, l, L, M, slice := s2Setup(t)
@@ -261,7 +261,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 		}
 		checkTerminalEvent(t, h, f, L, "lease_expired", "draining")
 		if n := len(h.host.cgReadsSince(mark, slicePath(slice)+"/cpu.stat")); n != 1 {
-			t.Fatalf("cpu.stat of L's slice read %d times at the end, want once (ADR-0001 §13)", n)
+			t.Fatalf("cpu.stat of L's slice read %d times at the end, want once (FR-87)", n)
 		}
 		h.host.awaitStopped(t, mark, slice)
 		h.awaitState(g, M, "granted")

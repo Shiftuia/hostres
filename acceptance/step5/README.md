@@ -1,6 +1,6 @@
 # Acceptance tests: Ф2 step 5a (peer binding, `writer_stall`, the CLI, `realproc`)
 
-Brief: `plan/f2-05a.md`, items 1–4. **The implementing run must not edit `acceptance/`.** If a test contradicts `docs/SPEC.md` or `docs/INVARIANTS.md`, stop and report it with evidence.
+Briefs: `plan/f2-05a.md`, items 1–4, and round 2, `plan/f2-05a2-fix.md` (review 0024). **The implementing run must not edit `acceptance/`.** If a test contradicts `docs/SPEC.md` or `docs/INVARIANTS.md`, stop and report it with evidence.
 
 ## Run
 ```
@@ -33,6 +33,32 @@ hostres run [--class C] [--cpu N] [--mem MIB] [--gpu none|exclusive] [--max-hold
 
 The fake `systemd-run` accepts: `--user --wait --pipe/-P --collect/-G --scope --same-dir/-d --quiet/-q --pty/-t --no-ask-password --send-sighup --slice-inherit --unit/-u --slice --property/-p --setenv/-E --working-directory --description --service-type --expand-environment --uid --gid --nice`, then `--` or the first non-option. Any other option fails the test.
 
+## Round 2 (review 0024)
+
+### `hostres daemon` (item 1; FR-64, FR-72, FR-76, NFR-13)
+- `hostres daemon` takes no argument. It reads `$XDG_CONFIG_HOME/hostres/hostres.toml` (`contracts/README.md`), serves on `$XDG_RUNTIME_DIR/hostres/` and keeps its state on persistent disk. The state directory's path is not pinned: the tests set `HOME` and `XDG_STATE_HOME=$HOME/.local/state` and require a stored file under `HOME`.
+- A missing file, a missing `mode`, an unknown key or table, a duplicate key, a syntax error, a wrong value type or an out-of-range value: exit non-zero with a message on stderr, no `READY=1`, no served socket.
+- `NOTIFY_SOCKET`: `READY=1` only once requests are served (a health call right after it succeeds). With `WATCHDOG_USEC` set (`WATCHDOG_PID` unset in the tests), `WATCHDOG=1` every half interval. Without `NOTIFY_SOCKET` the daemon runs all the same.
+- SIGTERM: exit 0, also with a long poll and an event stream open. State survives that restart and a SIGKILL. A second daemon on the same state directory exits non-zero and sends no `READY=1`.
+- The tests run the daemon in **slots mode only**, with `DBUS_SESSION_BUS_ADDRESS` pointing nowhere: the cgroup-mode wiring of the real adapters is covered by no test here.
+
+### `hostres exec` supervises (item 2)
+- cmd is a **child** of `hostres exec`, which in service mode stays the unit's first process. `hostres exec` exits with cmd's code, or 128+N when signal N killed it, and forwards SIGTERM. It outlives cmd when SIGINT, SIGTERM or SIGHUP reach the whole unit. The `ExecOptions.Exec` seam of step 4 is unchanged.
+- In all three run modes a command killed by a signal gives exit 128+N and release `failure`.
+
+### Signals to `hostres run` (item 3)
+| when | signal | outcome |
+|---|---|---|
+| service mode, command running | SIGINT (to the process group, or to `hostres run` alone) | the unit is stopped, its name is on stderr, exit 130, `failure`, whatever the command's own status |
+| any mode, command running | SIGTERM to `hostres run` | the command receives it; `hostres run` returns the command's status (FR-45), 143 if it died of it |
+| `--scope` or slots, command running | Ctrl-C, the command handles it | `hostres run` keeps waiting and keeps the lease |
+| lease queued | Ctrl-C, SIGINT or SIGTERM | exit **77** (FR-46: lost before cmd starts), lease cancelled, session ended, nothing run |
+
+**`systemctl` is looked up on `PATH`**, like `systemd-run`. The fake accepts `--user`, `--quiet/-q`, `--no-block`, `--no-ask-password`, `--no-pager` with `stop <unit>…`, `kill [--signal/-s S] [--kill-whom/--kill-who main|all] <unit>…` or `reset-failed`. Anything else, or a call without `--user`, fails the test.
+
+### Slots confirm (item 4)
+A proxy answers confirm with an error: every 4xx gives exit 77, 500 gives 69; cmd does not run and the lease is given back.
+
 ### Operator and read commands (item 1)
 ```
 hostres status [--json]
@@ -61,8 +87,9 @@ hostres revoke     [--actor A] [--reason R] [--note TEXT] <lease-id>
 
 ## Fakes
 - `host_test.go`: the cgroup tree is a real temp directory watched by the real `adapters/inotify`; a fake user manager edits it. ProcFS is a map; CLI tests add the real `/proc/<pid>/stat` and use the real `adapters/pidfd`, so `hostres run` peers are real processes.
-- `main_test.go`: the test binary is also the fake `systemd-run` and the payload. The fake starts a launcher that has its pid placed in the lease slice, then execs the unit's command, so `hostres exec` confirms from inside the slice and execs the payload in place.
-- The daemon runs on a fake clock; the CLI subprocess runs on real time. `TestRunHeartbeats` therefore waits a few real seconds, and `TestRunUnreachable` waits out the client's connect backoff.
+- `main_test.go`: the test binary is also the fake `systemd-run`, the fake `systemctl` and the payload. The fake starts a launcher that has its pid placed in the lease slice, then execs the unit's command, so `hostres exec` confirms from inside the slice and runs the payload.
+- `units_test.go` is the fake user manager. As in systemd: a service has its own process group and outlives its `systemd-run`; when its first process ends, the rest of the unit is killed; death of that process by SIGHUP, SIGINT, SIGTERM or SIGPIPE is reported by `--wait` as **success**; a scope is the `systemd-run` process itself. A unit's processes are found by an environment marker, the stand-in for its cgroup.
+- The daemon runs on a fake clock; the CLI subprocess runs on real time. `TestRunHeartbeats` therefore waits a few real seconds, and `TestRunUnreachable` waits out the client's connect backoff. The round-2 signal tests run in parallel; a missing behaviour shows as a 60 s hang.
 
 ## Tests → spec
 | test | spec |
@@ -80,6 +107,11 @@ hostres revoke     [--actor A] [--reason R] [--note TEXT] <lease-id>
 | `TestRunHeartbeats`, `TestRunKilled` | FR-45, FR-5 |
 | `TestRunInherited`, `TestS1NestedRunExits65` | FR-19, FR-47; S-1, S-1b |
 | `TestCLIStatusAndMetrics`, `TestCLIPauseResumeAndSwitch`, `TestCLIRevoke`, `TestCLIOperatorErrors` | FR-70–FR-75 |
+| `TestDaemonServesAndRestarts`, `TestDaemonMinimalConfigWithoutNotify`, `TestDaemonRejectsInvalidConfig` | 0024 item 1; FR-6, FR-60, FR-64, FR-72, FR-76 |
+| `TestDaemonWatchdog` | 0024 item 1; NFR-13 |
+| `TestRunSignalKilledCommand`, `TestRunUnitStoppedFromOutside`, `TestExecSupervisesItsCommand` | 0024 item 2; FR-21, FR-45 |
+| `TestRunInterruptStopsUnit`, `TestRunPropagatesSIGTERM`, `TestRunInteractiveCtrlC`, `TestRunCancelledWhileQueued` | 0024 item 3; FR-45, FR-46 |
+| `TestRunSlotsConfirmDenied` | 0024 item 4; FR-46 |
 
 ## `realproc` (item 4)
 `realproc/` has the build tag `realproc && linux`, so `make check` does not run it. Add:
@@ -95,11 +127,12 @@ realproc:
 | `TestRealRun`, `TestRealRunScope` | FR-45 with the real `systemd-run`; the scope case skips outside `user@.service` |
 | `TestRealPeerExit` | FR-5 with a real pidfd, 1 s |
 | `TestRealGrantLatency` | NFR-7, < 1 s |
+| `TestRealRunSignalDeath`, `TestRealRunSignals` | 0024 items 2–3 with real systemd |
 
 It creates transient units only (`res*.slice`, lease slices, `hr5-*` and `hostres-L*` services) and stops them. It never installs, enables or starts `hostres.service`. It **fails** if a hostres daemon answers on `$XDG_RUNTIME_DIR/hostres/` or a `res*.slice` is already active, so run it before the 5b install or with the service stopped. It **skips** when user systemd is unreachable; a skip is not a pass of the gate. The test author compiled and linted it but never ran it (host access is read-only in part 1).
 
 ## Not covered
 - `hostres.service` installed with health `ok` (S-16 row 5) is step 5b.
-- No daemon entry point is in the 5a scope, so nothing here tests `hostres daemon`, config file loading or `sd_notify`.
-- The working directory of a `hostres run` command, and signal forwarding to it, are not specified and not pinned.
+- `hostres daemon` in cgroup mode (real D-Bus, cgroupfs and inotify wiring): no fake can stand behind the binary, and no `realproc` case starts it. Whether `WATCHDOG=1` stops when the writer hangs (NFR-13) is not pinned either.
+- The working directory of a `hostres run` command, and signals other than those in the round-2 table, are not specified and not pinned.
 - Items 5–7 (check-time warnings, docs leftovers) have no acceptance test. Item 7: the `TestS9RestartWhileDBusIsDown` hang was the step-4 proxy marking a reply after writing it; fixed in `acceptance/step4/{proxy,clock}_test.go`.

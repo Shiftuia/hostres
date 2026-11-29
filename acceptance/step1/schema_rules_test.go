@@ -257,7 +257,7 @@ func eventSeverities(t *testing.T, schemas map[string]any) map[string]string {
 	}
 	for _, k := range kinds {
 		if out[k] == "" {
-			t.Errorf("event kind %s has no fixed severity (ADR-0001 §14)", k)
+			t.Errorf("event kind %s has no fixed severity (docs/ARCHITECTURE.md §8)", k)
 		}
 	}
 	return out
@@ -274,21 +274,21 @@ func kindsWith(severities map[string]string, want ...string) []string {
 	return out
 }
 
-// adrAlertKinds and adrWarningKinds are the lists of docs/ARCHITECTURE.md §8.
+// archAlertKinds and archWarningKinds are the lists of docs/ARCHITECTURE.md §8.
 var (
-	adrAlertKinds   = []string{"enforcement_error", "gpu_unleased_detected"}
-	adrWarningKinds = []string{"clock_rebased", "hold_overdue", "lease_confirm_denied", "lease_mem_throttled", "lease_wait_long", "lease_zombie", "orphan_slice", "writer_stall"}
+	archAlertKinds   = []string{"enforcement_error", "gpu_unleased_detected"}
+	archWarningKinds = []string{"clock_rebased", "hold_overdue", "lease_confirm_denied", "lease_mem_throttled", "lease_wait_long", "lease_zombie", "orphan_slice", "writer_stall"}
 )
 
-// TestEventSeveritiesMatchADR: the severity fixed per kind in event.schema.json is the one docs/ARCHITECTURE.md §8 lists.
+// TestEventSeveritiesMatchArchitecture: the severity fixed per kind in event.schema.json is the one docs/ARCHITECTURE.md §8 lists.
 // Spec: docs/ARCHITECTURE.md §8 (severity fixed per kind); FR-86.
-func TestEventSeveritiesMatchADR(t *testing.T) {
+func TestEventSeveritiesMatchArchitecture(t *testing.T) {
 	sev := eventSeverities(t, loadSchemas(t))
-	if got := kindsWith(sev, "alert"); !slices.Equal(got, adrAlertKinds) {
-		t.Errorf("alert kinds = %v, ADR-0001 §14 says %v", got, adrAlertKinds)
+	if got := kindsWith(sev, "alert"); !slices.Equal(got, archAlertKinds) {
+		t.Errorf("alert kinds = %v, docs/ARCHITECTURE.md §8 says %v", got, archAlertKinds)
 	}
-	if got := kindsWith(sev, "warning"); !slices.Equal(got, adrWarningKinds) {
-		t.Errorf("warning kinds = %v, ADR-0001 §14 says %v", got, adrWarningKinds)
+	if got := kindsWith(sev, "warning"); !slices.Equal(got, archWarningKinds) {
+		t.Errorf("warning kinds = %v, docs/ARCHITECTURE.md §8 says %v", got, archWarningKinds)
 	}
 }
 

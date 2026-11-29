@@ -120,7 +120,7 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 
 // TestS8bTryOnceThatDoesNotFit: S-8 variant 8b. B needs 12 tokens beside A's 1 (A in preparation counts as charged):
 // it ends timed_out in its first pass, last reason cpu_capacity. Spec: S-8 8b; FR-14; docs/SPEC.md FR-14,
-// §7.1 step 1.
+// FR-49.
 func TestS8bTryOnceThatDoesNotFit(t *testing.T) {
 	w := s8Start(t)
 	w.at(200)
@@ -169,7 +169,7 @@ func TestS8cEveryPreparationHangs(t *testing.T) {
 // TestS8dOwnPreparationFindsNoSlice: S-8 variant 8d. As step 3, but B's own preparation fails at 16 s: B waits
 // enforcement_unavailable and ends timed_out in the pass after the failure, its whole wait (behind A, and its own
 // preparation) under grant_preparing. Spec: S-8 8d; FR-14, FR-48; docs/ARCHITECTURE.md §5 (try once: "once picked, its own
-// preparation decides"), §7.1 step 4.
+// preparation decides"), §6; FR-49.
 func TestS8dOwnPreparationFindsNoSlice(t *testing.T) {
 	w := s8Start(t)
 	w.at(200)

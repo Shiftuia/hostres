@@ -331,7 +331,7 @@ func (f *fakeHost) finish() {
 	close(f.dead)
 }
 
-// guard is the §15 seam rule. D-097 exempts cgroupfs reads.
+// guard is the seam rule of docs/ARCHITECTURE.md §9. D-097 exempts cgroupfs reads.
 func (f *fakeHost) guard(op string) {
 	if !onStack(storeWriteFn) {
 		return
@@ -341,7 +341,7 @@ func (f *fakeHost) guard(op string) {
 	self := f.selfTest
 	f.mu.Unlock()
 	if !self && !f.finished.Load() {
-		f.t.Errorf("ADR-0001 §15 seam rule: %s was called inside a store write transaction", op)
+		f.t.Errorf("docs/ARCHITECTURE.md §9 seam rule: %s was called inside a store write transaction", op)
 	}
 }
 
@@ -1058,7 +1058,7 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- 
 	if dir != "" && f.populatedLocked(dir) {
 		f.mu.Unlock()
 		if !f.finished.Load() {
-			f.t.Errorf("StopUnit(%s) on a populated slice: hostres never kills a payload (ADR-0001 §3, §9)", name)
+			f.t.Errorf("StopUnit(%s) on a populated slice: hostres never kills a payload (NFR-10)", name)
 		}
 		err := errors.New("refused by the test: populated slice")
 		s.end(c, err)

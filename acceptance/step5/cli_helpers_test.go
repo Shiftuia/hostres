@@ -47,14 +47,20 @@ func hostresBin(t *testing.T) string {
 	return buildPath
 }
 
-// control is the test's side of the fake systemd-run: it records invocations and keeps the fake cgroup tree.
+// controlServer is the test's side of the fake systemd-run and systemctl, the fake user manager: it records
+// invocations, tracks the units' processes and keeps the fake cgroup tree.
 type controlServer struct {
 	sock   string
-	binDir string // holds the fake systemd-run; first on the CLI's PATH
+	binDir string // holds the fake systemd-run and systemctl; first on the CLI's PATH
+
+	closing chan struct{}
+	wg      sync.WaitGroup
 
 	mu       sync.Mutex
 	runs     []runInvocation
-	units    []ctlMsg // placements
+	units    []ctlMsg    // placements
+	live     []*liveUnit // every unit placed, ended ones included
+	calls    [][]string  // systemctl invocations
 	problems []string
 	onRun    func(ctlMsg) // runs before the unit is started
 }
@@ -64,52 +70,55 @@ func newControlServer(t *testing.T, h *harness) *controlServer {
 	dir, err := os.MkdirTemp("", "hr5ctl")
 	must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	c := &controlServer{sock: filepath.Join(dir, "c.sock"), binDir: dir}
+	c := &controlServer{sock: filepath.Join(dir, "c.sock"), binDir: dir, closing: make(chan struct{})}
 	self, err := os.Executable()
 	must(t, err)
-	script := "#!/bin/sh\n" + helperEnv + "=systemd-run " + controlEnv + "='" + c.sock + "' exec '" + self + "' \"$@\"\n"
-	must(t, os.WriteFile(filepath.Join(dir, "systemd-run"), []byte(script), 0o700))
+	for _, name := range []string{"systemd-run", "systemctl"} {
+		script := "#!/bin/sh\n" + helperEnv + "=" + name + " " + controlEnv + "='" + c.sock + "' exec '" + self + "' \"$@\"\n"
+		must(t, os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700))
+	}
 	ln, err := net.Listen("unix", c.sock)
 	must(t, err)
-	var wg sync.WaitGroup
 	var closed atomic.Bool
 	t.Cleanup(func() {
 		closed.Store(true)
+		close(c.closing) // each unit's watcher kills what is left of it
 		_ = ln.Close()
-		wg.Wait()
+		c.wg.Wait()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if len(c.problems) > 0 {
 			t.Errorf("fake systemd-run: %v", c.problems)
 		}
 	})
-	wg.Add(1)
+	c.wg.Add(1)
 	go func() {
-		defer wg.Done()
+		defer c.wg.Done()
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			wg.Add(1)
+			c.wg.Add(1)
 			go func() {
-				defer wg.Done()
+				defer c.wg.Done()
 				defer func() { _ = conn.Close() }()
 				var msg ctlMsg
 				if json.NewDecoder(conn).Decode(&msg) != nil {
 					return
 				}
+				var ack ctlAck
 				if !closed.Load() {
-					c.handle(h, msg)
+					ack = c.handle(h, msg)
 				}
-				_ = json.NewEncoder(conn).Encode(struct{}{})
+				_ = json.NewEncoder(conn).Encode(ack)
 			}()
 		}
 	}()
 	return c
 }
 
-func (c *controlServer) handle(h *harness, msg ctlMsg) {
+func (c *controlServer) handle(h *harness, msg ctlMsg) ctlAck {
 	switch msg.Op {
 	case "run":
 		inv, err := parseSystemdRun(msg.Args)
@@ -123,21 +132,26 @@ func (c *controlServer) handle(h *harness, msg ctlMsg) {
 			hook(msg)
 		}
 	case "place":
-		c.mu.Lock()
-		c.units = append(c.units, msg)
-		c.mu.Unlock()
-		if msg.Slice != "" {
-			h.host.placeUnit(msg.Slice, msg.Unit, msg.Pid)
+		c.place(h, msg)
+	case "wait":
+		if u := c.unit(msg.Unit); u != nil {
+			select {
+			case <-u.done:
+			case <-c.closing:
+			}
 		}
-	case "exit":
-		if msg.Slice != "" {
-			h.host.unitExits(msg.Slice, msg.Unit)
-		}
+	case "systemctl":
+		return ctlAck{Code: c.systemctl(msg.Args)}
 	default:
-		c.mu.Lock()
-		c.problems = append(c.problems, msg.Err+": "+strings.Join(msg.Args, " "))
-		c.mu.Unlock()
+		c.problem(msg.Err + ": " + strings.Join(msg.Args, " "))
 	}
+	return ctlAck{}
+}
+
+func (c *controlServer) problem(s string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.problems = append(c.problems, s)
 }
 
 func (c *controlServer) invocations() []runInvocation {
@@ -294,6 +308,24 @@ func (p testPayload) argv(extra ...string) []string {
 	b, err := json.Marshal(p.spec)
 	must(p.t, err)
 	return append([]string{self, payloadArg, string(b)}, extra...)
+}
+
+// signaled is the signal a trapping payload recorded.
+func (p testPayload) signaled() (string, bool) {
+	b, err := os.ReadFile(p.spec.Out + ".sig")
+	return string(b), err == nil
+}
+
+// signal sends sig to the hostres process alone.
+func (p *proc) signal(sig syscall.Signal) {
+	p.t.Helper()
+	must(p.t, syscall.Kill(p.cmd.Process.Pid, sig))
+}
+
+// ctrlC is the terminal's Ctrl-C: SIGINT to the foreground process group.
+func (p *proc) ctrlC() {
+	p.t.Helper()
+	must(p.t, syscall.Kill(-p.cmd.Process.Pid, syscall.SIGINT))
 }
 
 func (p testPayload) ran() bool {

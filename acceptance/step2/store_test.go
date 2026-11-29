@@ -186,7 +186,7 @@ func newFixture(t testing.TB) fixture {
 	return f
 }
 
-// grantTx is queued → granted (slots mode): the lease row, its wait fold (§5.4) and lease_granted (FR-13).
+// grantTx is queued → granted (slots mode): the lease row, its wait fold (FR-39) and lease_granted (FR-13).
 func (f fixture) grantTx(ctx context.Context, tx store.Tx) error {
 	if err := execOne(ctx, tx, `UPDATE leases SET state = 'granted', granted_at_ms = 5000, mode = 'slots',
 		wait_mark_boot_ms = NULL, rev = rev + 1 WHERE id = ? AND state = 'queued'`, f.lease); err != nil {
@@ -251,7 +251,7 @@ func (f fixture) leaseState(t testing.TB) string {
 // TestInjectedCommitFailureLeavesNothingVisible: for the grant, release and expire transactions, FailNextCommit
 // makes Write return the injected error after the statements ran, and no row of any state table changed; the
 // store stays usable and the same transaction then commits in full. Spec: docs/ARCHITECTURE.md §9 (Store with fault
-// injection), §7.1 step 5, §9 (DB write fails); FR-13, FR-65, FR-67, FR-87; S-4 steps 1–3; S-11 step 1; S-13 step 3.
+// injection), §4 (DB write fails); FR-13, FR-65, FR-67, FR-87; S-4 steps 1–3; S-11 step 1; S-13 step 3.
 func TestInjectedCommitFailureLeavesNothingVisible(t *testing.T) {
 	type path struct {
 		name      string
