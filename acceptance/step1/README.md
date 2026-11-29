@@ -21,12 +21,11 @@ Generated type names are not predictable, so the tests go through one map and ne
 ```go
 package contractv1
 
-// Decoders maps each message schema file name of contracts/v1 to its strict decoder.
-var Decoders = map[string]func([]byte) (any, error){
-	"lease.schema.json": /* ... */,
-	// ...
-}
+// DecoderFor returns the strict decoder registered for a message schema file name of contracts/v1.
+// ok is false for any other name, including "common.schema.json". The registry map behind it is unexported.
+func DecoderFor(name string) (func([]byte) (any, error), bool)
 ```
+The registry used to be an exported `Decoders` map, which any importer could mutate (K-11). Tests reach it through `DecoderFor` only; `accessor_test.go` is the single file that names it.
 - **Keys:** exactly the file names of `contracts/v1/*.schema.json` except `common.schema.json`, which holds `$defs` only and is not a message. That is 20 keys today; adding a schema means adding a key.
 - **Value returned on success:** a non-nil value, or pointer to a value, of a **named type declared in package `contractv1` or its leaf `contractv1/types`**. Through an alias the value reports `PkgPath` `.../contractv1/types`; decoding stays in `contractv1`. Each schema has its own type, so two schemas never decode into the same type.
 - **Strict decoding.** The decoder returns an error for any input the schema rejects. That includes:
@@ -72,6 +71,7 @@ faro's pure core (NFR-6) imports the hostres models without the validator. So th
 | test | file | spec |
 |---|---|---|
 | `TestRegistryCoversEveryMessageSchema` | contract_test.go | brief item 3; docs/ARCHITECTURE.md §9; NFR-3 |
+| `TestDecodersMapIsNotExported` | source_test.go | docs/status.md K-11; NFR-11 |
 | `TestEverySchemaHasExamples` | contract_test.go | contracts/README.md layout; docs/ARCHITECTURE.md §9; NFR-3 |
 | `TestValidExamplesDecodeAndRoundTrip` | contract_test.go | brief item 3; docs/ARCHITECTURE.md §9; NFR-3; NFR-11 |
 | `TestInvalidExamplesRejected` | contract_test.go | brief item 3; docs/ARCHITECTURE.md §9 (no exemptions); NFR-11 |
@@ -166,4 +166,7 @@ Every mutation row was checked against the schemas, using draft 2020-12 with the
 
 ## Not covered here (later steps)
 - The cross-field invariants of `grant` (for example env `HOSTRES_SLICE` = `slice`, and the thread variables = `threads`). The schema leaves them to Go tests of the daemon's grant code (step 3 and step 4).
-- A lenient client-side decode. `wait-status` and `event` let a *client* keep unknown reasons or kinds from a later minor version. The `contractv1.Decoders` here are strict, and the Go client package (step 3) decides its own tolerance.
+- A lenient client-side decode. `wait-status` and `event` let a *client* keep unknown reasons or kinds from a later minor version. The decoders behind `contractv1.DecoderFor` are strict, and the Go client package (step 3) decides its own tolerance.
+
+## Amendment K-11
+- **AC-3.** No package-level `Decoders` (var, const, type or func) is declared in `contractv1`. The decoders are reached through `contractv1.DecoderFor(name) (func([]byte) (any, error), bool)`, which returns `(nil, false)` for `common.schema.json` and any unknown name. `TestDecodersMapIsNotExported` pins the first part; `TestRegistryCoversEveryMessageSchema` pins the second. Both fail until the implementation lands (the package does not compile before `DecoderFor` exists; `accessor_test.go` is the only file that breaks).

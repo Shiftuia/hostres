@@ -5,25 +5,23 @@ package acceptance_test
 // semantically equal JSON. The registered decoder must reject every invalid example.
 
 import (
-	"maps"
 	"reflect"
-	"slices"
 	"testing"
-
-	"github.com/Shiftuia/hostres/contractv1"
 )
 
 // TestRegistryCoversEveryMessageSchema pins the registry: one strict decoder per message schema of contracts/v1.
 // Spec: brief f2-01a item 3; docs/ARCHITECTURE.md §9 (contract test); NFR-3 (every message validates against contracts/v1).
 func TestRegistryCoversEveryMessageSchema(t *testing.T) {
 	want := messageSchemas(t)
-	got := slices.Sorted(maps.Keys(contractv1.Decoders))
-	if !slices.Equal(want, got) {
-		t.Errorf("contractv1.Decoders keys differ from the message schemas of contracts/v1\nwant %v\ngot  %v", want, got)
+	for _, name := range want {
+		if dec, ok := lookupDecoder(name); !ok || dec == nil {
+			t.Errorf("contractv1.DecoderFor(%q) = (%v, %v), want a non-nil decoder", name, dec != nil, ok)
+		}
 	}
-	for name, dec := range contractv1.Decoders {
-		if dec == nil {
-			t.Errorf("contractv1.Decoders[%q] is nil", name)
+	// The accessor must not know a name outside the message schemas, so the keys equal the schema list.
+	for _, name := range []string{"common.schema.json", "nope.schema.json", ""} {
+		if dec, ok := lookupDecoder(name); ok || dec != nil {
+			t.Errorf("contractv1.DecoderFor(%q) = (%v, %v), want (nil, false)", name, dec != nil, ok)
 		}
 	}
 }

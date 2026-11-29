@@ -362,3 +362,45 @@ func allIn(values []string, set map[string]bool) bool {
 	}
 	return true
 }
+
+// TestDecodersMapIsNotExported parses the non-test files of contractv1 and fails if any package-level
+// declaration exports the identifier Decoders. The map was mutable, so any importer could replace a decoder for
+// every other user of it; the registry is reached through DecoderFor and Decode* only (K-11).
+// Spec: docs/status.md K-11; NFR-11 (a decoder cannot be swapped by an importer).
+func TestDecodersMapIsNotExported(t *testing.T) {
+	dir := filepath.Join(repoRoot, "contractv1")
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, dir, func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", dir, err)
+	}
+	pkg := pkgs["contractv1"]
+	if pkg == nil {
+		t.Fatalf("no package contractv1 in %s", dir)
+	}
+	for name, f := range pkg.Files {
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.ValueSpec:
+						for _, id := range s.Names {
+							if id.Name == "Decoders" {
+								t.Errorf("%s declares exported %s Decoders; unexport it and use DecoderFor", name, d.Tok)
+							}
+						}
+					case *ast.TypeSpec:
+						if s.Name.Name == "Decoders" {
+							t.Errorf("%s declares exported type Decoders", name)
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				if d.Recv == nil && d.Name.Name == "Decoders" {
+					t.Errorf("%s declares exported func Decoders", name)
+				}
+			}
+		}
+	}
+}

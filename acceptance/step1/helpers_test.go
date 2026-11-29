@@ -17,8 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/Shiftuia/hostres/contractv1"
 )
 
 // repoRoot is the module root, relative to this package directory (go test runs in acceptance/step1).
@@ -145,12 +143,12 @@ func readExample(t *testing.T, dir, name string) []byte {
 	return data
 }
 
-// decoderFor returns the strict decoder that contractv1.Decoders registers for a schema file name.
+// decoderFor returns the strict decoder that contractv1.DecoderFor returns for a schema file name.
 func decoderFor(t *testing.T, schema string) func([]byte) (any, error) {
 	t.Helper()
-	dec, ok := contractv1.Decoders[schema]
+	dec, ok := lookupDecoder(schema)
 	if !ok || dec == nil {
-		t.Fatalf("contractv1.Decoders has no decoder for %q (registered: %v)", schema, slices.Sorted(maps.Keys(contractv1.Decoders)))
+		t.Fatalf("contractv1.DecoderFor has no decoder for %q (message schemas: %v)", schema, messageSchemas(t))
 	}
 	return dec
 }
