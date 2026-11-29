@@ -42,6 +42,9 @@ The fake `systemd-run` accepts: `--user --wait --pipe/-P --collect/-G --scope --
 - SIGTERM: exit 0, also with a long poll and an event stream open. State survives that restart and a SIGKILL. A second daemon on the same state directory exits non-zero and sends no `READY=1`.
 - The tests run the daemon in **slots mode only**, with `DBUS_SESSION_BUS_ADDRESS` pointing nowhere: the cgroup-mode wiring of the real adapters is covered by no test here.
 
+### K-2: the D-Bus connection outlives SIGTERM
+- **AC-K2.** `cmd/hostres/daemon.go` dials the user manager with `systemd.DialUser(context.WithoutCancel(ctx))`, so SIGTERM does not close the D-Bus connection under a call in flight and a routine stop exits 0 with no manager-loss error or alert. `TestDaemonDialsDBusWithoutSignalContext` checks the call's syntax tree: cgroup mode needs the host's user manager cgroup directory and a user bus, and `package main` has no seam, so a behavioural test is not possible here. No new exported symbol. A later dial seam in a testable package would allow a fake that blocks a call until its dial context is cancelled.
+
 ### `hostres exec` supervises (item 2)
 - cmd is a **child** of `hostres exec`, which in service mode stays the unit's first process. `hostres exec` exits with cmd's code, or 128+N when signal N killed it, and forwards SIGTERM. It outlives cmd when SIGINT, SIGTERM or SIGHUP reach the whole unit. The `ExecOptions.Exec` seam of step 4 is unchanged.
 - In all three run modes a command killed by a signal gives exit 128+N and release `failure`.
