@@ -56,7 +56,7 @@ func (e *Error) Unwrap() error {
 
 // Retryable reports whether the wire contract classifies this error as retryable:
 // daemon_recovering, or an unknown error code from a newer minor version with a 5xx HTTP status
-// (contracts/README.md; error.schema.json).
+// (error.schema.json).
 func (e *Error) Retryable() bool {
 	if e.Code == contractv1.ErrorCodeDaemonRecovering {
 		return true

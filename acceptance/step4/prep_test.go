@@ -37,6 +37,7 @@ func opsOn(calls []sdCall) []string {
 }
 
 // TestS3LostDBusReply: S-3 and 3b–3e.
+// INV-9
 func TestS3LostDBusReply(t *testing.T) {
 	t.Run("S-3 inspection decides", func(t *testing.T) {
 		h := newHarness(t)
@@ -63,7 +64,7 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatalf("grant_preparing eta_at %v after now, want within the 10 s bound", d)
 		}
 
-		// Step 4 (review 0010 R6-11, README pinned rule 9): ONE 10 s preparation deadline. The start and job
+		// Step 4 (review 0010 R6-11, pinned rule 9): ONE 10 s preparation deadline. The start and job
 		// wait get 8 s (10 s minus a 2 s inspection reserve), then the inspection runs in the 2 s left. Before
 		// 8 s nothing is inspected; at 8 s the lost call's ctx ends and the inspection finds the slice right.
 		h.clk.Advance(7 * time.Second)
@@ -201,7 +202,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		}
 	})
 
-	// 3f (review 0010 R6-11, README pinned rule 9): the reply is lost and the inspection cannot finish inside
+	// 3f (review 0010 R6-11, pinned rule 9): the reply is lost and the inspection cannot finish inside
 	// the one 10 s bound. The outcome is fail-closed: no grant, nothing verified, enforcement_unavailable, and a
 	// cleanup StopUnit of the empty slice. The preparation's capacity stays charged, and no other preparation
 	// starts, until that StopUnit succeeds. The submit reply does not wait for the cleanup.
@@ -233,7 +234,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		close(inspectGate)
 		h.host.awaitCall(t, start.seq, "StopUnit", start.unit, false) // the cleanup, held by the fake
 
-		// T-1 (review 0011, README pinned rule 18): the hold is L's preparation still in flight. L's 4 tokens
+		// T-1 (review 0011, pinned rule 18): the hold is L's preparation still in flight. L's 4 tokens
 		// stay charged, and no other preparation starts. It is not a global EnforcementDown: a request that
 		// does not fit waits on cpu, and one that fits waits grant_preparing behind L.
 		mark = h.host.mark()
@@ -262,7 +263,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		h.awaitState(g, N2, "granted")
 	})
 
-	// 3g (review 0010 R6-13, README pinned rule 17): a try-once request whose own preparation fails ends
+	// 3g (review 0010 R6-13, pinned rule 17): a try-once request whose own preparation fails ends
 	// timed_out(wait_timeout), with enforcement_unavailable as its last wait reason. It is never prepared again.
 	t.Run("3g a failed try-once preparation ends timed_out", func(t *testing.T) {
 		h := newHarness(t)
@@ -292,7 +293,7 @@ func TestS3LostDBusReply(t *testing.T) {
 // TestS4FailedGrantCommit: S-4 under crash-only on failed writer commits. When the grant commit fails,
 // Daemon.Run exits fatally without stopping the slice or issuing any further grant or preparation; a fresh daemon
 // on the same database and host state cleans up the leftover slice and grants L.
-// README pinned rule 20.
+// pinned rule 20.
 func TestS4FailedGrantCommit(t *testing.T) {
 	h := newHarness(t)
 	v := h.open("variants", 600)
@@ -404,7 +405,7 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 
 	t.Run("8c every preparation hangs", func(t *testing.T) {
 		// "Hangs" covers the whole preparation: JobRemoved never comes and the inspection never answers, so A
-		// holds the one preparation until its 10 s bound (R6-11) and then fails closed (README pinned rule 9).
+		// holds the one preparation until its 10 s bound (R6-11) and then fails closed (pinned rule 9).
 		hangs := func() jobPlan { return jobPlan{hang: true, inspectGate: make(chan struct{})} }
 		h, f, s, A, subA := setup(t, hangs(), hangs())
 		B := str(t, h.submitOK(s, tryOnce(4)), "lease_id")

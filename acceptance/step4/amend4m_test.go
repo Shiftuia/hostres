@@ -308,6 +308,7 @@ func TestConfirmRefusesLimitsThatDriftDuringRecovery(t *testing.T) {
 	wantUnverifiedConfirm(t, h, f, aID)
 }
 
+// INV-11
 func TestConfirmRereadsEffectiveLimitsForFirstAndReplayedSuccess(t *testing.T) {
 	for _, file := range []string{"cpu.weight", "memory.high", "memory.max"} {
 		for _, mode := range []string{"first", "replay"} {

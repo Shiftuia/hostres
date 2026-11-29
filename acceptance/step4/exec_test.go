@@ -158,6 +158,7 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 }
 
 // The writer owns cgroupfs, meminfo and pinned placement reads, so they may run inside Store.Write. The other guarded ports still fail the seam check.
+// INV-9
 func TestSeamRuleHook(t *testing.T) {
 	h := newHarness(t)
 	h.host.mu.Lock()

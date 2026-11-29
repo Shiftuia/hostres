@@ -1278,7 +1278,7 @@ func (c cgroupFS) open(name string, listable bool) (fs.File, error) {
 type fakeWatcher struct {
 	f      *fakeHost
 	ch     chan daemon.CgroupEvent
-	rescan chan struct{}   // the optional overflow signal (README "Watcher"); buffered 1
+	rescan chan struct{}   // the optional overflow signal (the step-4 fake watcher); buffered 1
 	paths  map[string]bool // guarded by f.mu
 }
 
@@ -1314,7 +1314,7 @@ func (w *fakeWatcher) Remove(path string) error {
 
 func (w *fakeWatcher) Events() <-chan daemon.CgroupEvent { return w.ch }
 
-// Rescan is the optional overflow signal (README "Watcher"): a receive means watch events were lost.
+// Rescan is the optional overflow signal (the step-4 fake watcher): a receive means watch events were lost.
 func (w *fakeWatcher) Rescan() <-chan struct{} { return w.rescan }
 
 func (w *fakeWatcher) sendLocked(ev daemon.CgroupEvent) {

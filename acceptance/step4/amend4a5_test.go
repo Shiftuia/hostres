@@ -25,7 +25,7 @@ func (c *fakeClock) hear() {
 }
 
 // noForeignEnforcementWait: no queued lease other than except waits enforcement_unavailable. The cleanup hold is
-// not a global EnforcementDown (README pinned rule 18).
+// not a global EnforcementDown (pinned rule 18).
 func noForeignEnforcementWait(t testing.TB, h *harness, except string) {
 	t.Helper()
 	for _, lv := range list(t, h.status(), "leases") {
@@ -67,7 +67,7 @@ func (f *fakeHost) awaitNthCall(t testing.TB, mark uint64, op, unit string, n in
 }
 
 // failClosed prepares L (work, 4 tokens) beside W (6 tokens) on a lost reply whose inspection never answers, so
-// the preparation fails closed at its 10 s bound (README pinned rule 9). before runs once the slice exists and
+// the preparation fails closed at its 10 s bound (pinned rule 9). before runs once the slice exists and
 // before the bound. It returns L, its slice and the ledger mark of its start.
 func failClosed(t *testing.T, h *harness, g, v sess, plan jobPlan, before func(slice string)) (string, string, uint64) {
 	t.Helper()
@@ -588,7 +588,7 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 // reinspection sees both the increased counter and the empty drain in the same pass and must keep the growth
 // (emit lease_mem_throttled and increment the alert counter before ending the drain).
 //
-// README pinned rules 14, 21.
+// pinned rules 14, 21.
 func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)

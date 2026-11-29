@@ -57,7 +57,7 @@ const (
 	bootID2 = "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e"
 )
 
-// HTTP status per error code (contracts/README.md).
+// HTTP status per error code (the spec's wire contract).
 var statusOfCode = map[string]int{
 	"invalid_request": 400, "unauthorized": 401, "forbidden": 403, "not_owner": 403, "not_placed": 403,
 	"unknown_session": 404, "unknown_lease": 404, "idempotency_conflict": 409, "invalid_transition": 409,
@@ -100,7 +100,7 @@ func shortDir(t testing.TB) string {
 	return filepath.Join(dir, "hostres")
 }
 
-// newHarness starts a slots-mode daemon with the contracts/README.md defaults and a GPU at renderD128.
+// newHarness starts a slots-mode daemon with the spec's config defaults and a GPU at renderD128.
 // Mutators adjust the config before the start.
 func newHarness(t *testing.T, mut ...func(*daemon.Config)) *harness {
 	t.Helper()
@@ -185,7 +185,7 @@ func (h *harness) setLogger(o *daemon.Options) {
 }
 
 // tryStart opens the store if needed and starts a daemon; it returns Start's error (the daemon is kept only on
-// success). Start returns once reclaim phase A has committed (README "Lifecycle").
+// success). Start returns once reclaim phase A has committed (step-3 lifecycle).
 func (h *harness) tryStart() error {
 	h.t.Helper()
 	if h.st == nil {
@@ -426,7 +426,7 @@ func (r reply) String() string { return fmt.Sprintf("HTTP %d %s", r.status, r.ra
 
 // do sends one request. body is nil, []byte (sent verbatim, not validated) or a value marshalled to JSON and
 // validated with reqSchema first. A 2xx reply must decode with respSchema; any other reply must decode as
-// error.schema.json and carry the HTTP status of its code (contracts/README.md). Every reply carries
+// error.schema.json and carry the HTTP status of its code (the spec's wire contract). Every reply carries
 // Hostres-Contract with major 1.
 func (h *harness) do(sock sockKind, method, path, secret, reqSchema string, body any, respSchema string) reply {
 	h.t.Helper()
@@ -1005,7 +1005,7 @@ func (h *harness) events(since int64, instance string) []map[string]any {
 		raw, _ := io.ReadAll(resp.Body)
 		h.t.Fatalf("GET /v1/events?since=%d: HTTP %d %s", since, resp.StatusCode, raw)
 	}
-	// Read the newest seq only once the reply has started: work due at the call commits before it (README).
+	// Read the newest seq only once the reply has started: work due at the call commits before it (step-3 pinned rule 1).
 	last := h.maxEventSeq()
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		h.t.Errorf("events Content-Type = %q, want text/event-stream", ct)

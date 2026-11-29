@@ -328,7 +328,7 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 
 	path := r.URL.Path
 
-	// Shared observability endpoints (both sockets, contracts/README.md).
+	// Shared observability endpoints (both sockets).
 	switch {
 	case r.Method == http.MethodGet && path == "/v1/status":
 		d.httpStatus(w, r)

@@ -33,6 +33,7 @@ func walkSchema(node any, ptr string, visit func(ptr, key string, value any)) {
 
 // TestSchemasUseNoRegexKeyword: no schema uses `pattern` or `patternProperties` (a property that happens to be
 // named so is fine).
+// INV-20
 func TestSchemasUseNoRegexKeyword(t *testing.T) {
 	for name, schema := range loadSchemas(t) {
 		walkSchema(schema, "#", func(ptr, key string, _ any) {
@@ -120,6 +121,7 @@ func resolvedFormat(schemas map[string]any, file string, node any) (format, at s
 // lease_id, session_id, event_id and instance_id, and every property in any schema named so (or *_lease_id and
 // the like). boot_id resolves to the generic `format: uuid`, and no other node uses `format: uuid`, so no broker
 // identity is left generic.
+// INV-4
 func TestBrokerIdentitiesAreUUIDv7(t *testing.T) {
 	schemas := loadSchemas(t)
 	for _, def := range brokerIdentityDefs {
@@ -473,6 +475,7 @@ func TestDDLSeverityMatchesEventSchema(t *testing.T) {
 }
 
 // TestDDLUsesNoPatternMatching: the migration uses no GLOB, LIKE or REGEXP outside comments.
+// INV-20
 func TestDDLUsesNoPatternMatching(t *testing.T) {
 	up, down := migrationSQL(t)
 	sql := up + down

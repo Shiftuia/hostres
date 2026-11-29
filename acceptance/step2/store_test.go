@@ -251,6 +251,7 @@ func (f fixture) leaseState(t testing.TB) string {
 // TestInjectedCommitFailureLeavesNothingVisible: for the grant, release and expire transactions, FailNextCommit
 // makes Write return the injected error after the statements ran, and no row of any state table changed; the
 // store stays usable and the same transaction then commits in full.
+// INV-2
 func TestInjectedCommitFailureLeavesNothingVisible(t *testing.T) {
 	type path struct {
 		name      string
@@ -374,6 +375,7 @@ func TestReadCannotWrite(t *testing.T) {
 
 // TestWritesAreSerialized: concurrent Write calls never run their bodies at the same time, and all of them
 // commit (no busy error leaks out of the single writer).
+// INV-1
 func TestWritesAreSerialized(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)
@@ -433,6 +435,7 @@ func TestStoreUsesWAL(t *testing.T) {
 // are never reused in one database: not after a failed commit, not after the row holding the highest value was
 // deleted (retention GC), and not across a close and reopen. A value allocated inside a rolled-back transaction
 // can be reused by the next commit.
+// INV-4
 func TestSeqNeverReused(t *testing.T) {
 	type table struct {
 		name   string

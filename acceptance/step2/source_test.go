@@ -514,6 +514,7 @@ var policyImports = []string{"cmp", "slices", modulePath + "/contractv1/enum"}
 
 // TestPolicyIsPure: every non-test file under policy/ imports only cmp, slices and contractv1/enum, so no IO, OS,
 // randomness, database, D-Bus or schema-validator package, and calls no clock function of package time.
+// INV-3
 func TestPolicyIsPure(t *testing.T) {
 	files := 0
 	for _, gf := range moduleGoFiles(t) {

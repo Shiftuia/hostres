@@ -115,6 +115,7 @@ func TestPhaseBFinishesAfterDirtyMarkOnMissingDrain(t *testing.T) {
 
 // 0019 rank 2 and 0021 rank 1. Wait for the later cgroup read and check
 // whether the earlier drain's release has committed at that exact point.
+// INV-14
 func TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
 	for _, phase := range []string{"first pass after recovery", "periodic pass"} {
 		t.Run(phase, func(t *testing.T) {
@@ -197,6 +198,7 @@ func TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
 
 // 0019 rank 3 and 0021 rank 4. The first steady-state pass must visit all
 // recovered drains, including the last one holding the GPU.
+// INV-14
 func TestFirstSteadyStatePassReleasesEveryEmptyDrain(t *testing.T) {
 	const drains = 12 // above any per-turn batch the daemon may keep for steady state
 	h := newHarness(t)

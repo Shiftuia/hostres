@@ -78,6 +78,7 @@ func TestExpiryReportedDuringRecoverySurvivesAnotherRestart(t *testing.T) {
 	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(evs, "lease_expired", id), "lease expiry"))
 }
 
+// INV-16
 func TestTerminalWarningSurvivesUnreadablePSI(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)

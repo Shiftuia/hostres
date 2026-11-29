@@ -4,7 +4,7 @@ package acceptance_test
 // the property oracle: it never re-implements the pass, it checks implications that every correct pass
 // satisfies. "Post" state = charged leases + the lease in preparation (before or picked now) + this pass's grants.
 //
-// Interpretations pinned here (README "Pinned semantics"):
+// Interpretations pinned here (the step-2 pinned rules):
 //   - a lease needs a kind when its amount is > 0 (GPU: exclusive); kinds it does not need are never checked;
 //   - paused classes are skipped by the walk and reserve nothing; every other tenant-eligible queued interactive request
 //     reserves every kind it needs, and a request that does not fit reserves the kinds it does not fit on;

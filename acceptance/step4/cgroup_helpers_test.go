@@ -147,7 +147,7 @@ func (h *harness) verifiedInThisStart(id string) bool {
 
 // awaitVerified waits until the slice of lease id is verified in this start. verified_epoch is monotone while
 // nothing removes the slice, and no clock moves while this waits, so the poll cannot change an outcome; it only
-// waits for the commit after the fake's last inspection (README "Deterministic time").
+// waits for the commit after the fake's last inspection (the acceptance-tests skill, deterministic time).
 func (h *harness) awaitVerified(id string) {
 	h.t.Helper()
 	ep := h.epoch()
@@ -157,7 +157,7 @@ func (h *harness) awaitVerified(id string) {
 }
 
 // submitAsync submits from a goroutine: in cgroup mode a submit that its own pass picks answers after the
-// preparation (README pinned rule 3), and a test may have to move the clock or a gate first.
+// preparation (pinned rule 3), and a test may have to move the clock or a gate first.
 func (h *harness) submitAsync(s sess, req any) <-chan reply {
 	ch := make(chan reply, 1)
 	go func() {
@@ -312,7 +312,7 @@ func (h *harness) runExec(env []string, cmd ...string) (int, *execRecorder) {
 }
 
 // drivenExec runs hostres exec through a proxy under the driver: its 503 retries run on the client view of the
-// fake clock, which the driver moves only at quiescent points (README "Deterministic time").
+// fake clock, which the driver moves only at quiescent points (the acceptance-tests skill, deterministic time).
 func (h *harness) drivenExec(view map[string]any, cmd ...string) (*driver, *faultProxy, *execRecorder, *int) {
 	h.t.Helper()
 	p := newProxy(h.t, h)

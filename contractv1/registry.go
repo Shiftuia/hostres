@@ -121,7 +121,7 @@ func DecodeReaderWithLimit(schema string, r io.Reader, maxBytes int) (any, error
 
 // DecodeLenient validates known fields strictly and ignores additive unknown fields
 // (and accepts newer minor daemon-sent enum values) for client-side decoding of replies
-// and events (contracts/README.md; R4-15). Daemon handlers must use Decode / DecodeReader.
+// and events (R4-15). Daemon handlers must use Decode / DecodeReader.
 func DecodeLenient(schema string, data []byte) (any, error) {
 	return DecodeLenientWithLimit(schema, data, DefaultMaxMessageBytes)
 }

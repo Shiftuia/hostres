@@ -36,7 +36,7 @@ func holderOf(t testing.TB, holders []map[string]any, pid int64) map[string]any 
 
 // TestGPUScanReportsUnleasedHolders: every 30 s same-uid holders of /dev/dri/renderD* outside a charged GPU lease
 // slice are listed and alerted; they never block a grant.
-// status.schema.json capacity.gpu.scan; README pinned rules 12, 13.
+// status.schema.json capacity.gpu.scan; pinned rules 12, 13.
 func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("video-studio", 600)
@@ -124,7 +124,7 @@ func TestMemThrottledOnce(t *testing.T) {
 		t.Fatalf("lease_mem_throttled %s, want a warning with the slice's counters, MemoryHigh 1024 MiB, memory.current", dump(ev))
 	}
 	h.host.bumpMemEvents(slice, 9, 2, 0, int64(1200*mib))
-	h.status() // the second growth is handled before this call (README pinned rule 4)
+	h.status() // the second growth is handled before this call (pinned rule 4)
 	if n := len(eventsOf(h.eventsSince(before), "lease_mem_throttled", L)); n != 1 {
 		t.Fatalf("%d lease_mem_throttled for L, want exactly one", n)
 	}
@@ -156,6 +156,7 @@ func wantAlertSince(t testing.TB, ev map[string]any, start time.Time, threshold 
 
 // TestDrainAndHoldAlerts: lease_zombie after drain_alert_s in draining and hold_overdue after max_hold_s, each
 // exactly once, warning, nothing killed or changed; the drain alert is re-armed across a restart.
+// INV-8
 func TestDrainAndHoldAlerts(t *testing.T) {
 	drain := func(t *testing.T, h *harness, f sess) (string, string, time.Time) {
 		l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))

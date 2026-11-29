@@ -211,6 +211,7 @@ func TestFirstFitPassesABlockedRequest(t *testing.T) {
 
 // TestCPUCapacityNoOvercommit: grants never take Σ charged tokens above C; a lowered capacity switch holds new
 // grants even while the old charges exceed it, and raising it grants in the same pass.
+// INV-6
 func TestCPUCapacityNoOvercommit(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("H", need(work, faro, 8, 0, false), nil)
@@ -267,6 +268,7 @@ func TestMemoryBudgetAndLiveFloor(t *testing.T) {
 
 // TestExclusiveGPU: at most one charged lease holds the GPU; a waiter shows gpu_held blocked by the holder with
 // eta from its max_hold_s; when the holder ends the waiter is granted in the same pass.
+// INV-6
 func TestExclusiveGPU(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.at(1_000)
@@ -436,6 +438,7 @@ func TestWaitDigestIgnoresPositionAndETA(t *testing.T) {
 
 // TestFoldsAreCadenceIndependent: extra passes with no input change publish nothing and fold nothing, so the same
 // events and clock readings give the same attribution whatever the pass cadence.
+// INV-13
 func TestFoldsAreCadenceIndependent(t *testing.T) {
 	run := func(extra []int64) map[contractv1.WaitReason]int64 {
 		w := newWorld(t, contractv1.ModeSlots)
@@ -538,6 +541,7 @@ func TestOwnPreparationNeverTimesOut(t *testing.T) {
 // TestCgroupOnePreparationAtATime: in cgroup mode a pass picks at most one request, the first grantable in queue
 // order; fitting requests behind it wait grant_preparing blocked by it; no pick while recovering or with enforcement
 // down (they wait daemon_recovering or enforcement_unavailable); a failed preparation gates that request for 5 s.
+// INV-7
 func TestCgroupOnePreparationAtATime(t *testing.T) {
 	w := newWorld(t, contractv1.ModeCgroup)
 	w.s.EnforcementDown = true

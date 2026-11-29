@@ -256,6 +256,7 @@ func TestS13ResetReceipt(t *testing.T) {
 }
 
 // TestS15ConfirmWaitsForSliceVerification: S-15 steps 1–4, 15b, 15c and step 7 (the seam rule for phase A).
+// INV-11
 func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 	setup := func(t *testing.T) (*harness, sess, map[string]any, string, string) {
 		h := newHarness(t) // step 1
@@ -370,7 +371,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		before := h.maxEventSeq()
 		h.host.removeSlice(slice)
 		h.placeIn(l, "faro-run.service") // faro's unit re-creates it with defaults meanwhile
-		r := h.confirm(L)                // the removal is handled before this call (README pinned rule 4)
+		r := h.confirm(L)                // the removal is handled before this call (pinned rule 4)
 		wantErr(t, r, "daemon_recovering")
 		close(gate)
 		h.awaitVerified(L)

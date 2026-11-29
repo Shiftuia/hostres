@@ -244,6 +244,7 @@ func TestPolicyProperties(t *testing.T) {
 // TestPolicyCadenceIndependent: the same script run with extra passes at random times (no input change) ends every
 // lease the same way, at the same time, with the same wait_ms_by_reason, and leaves the same folded totals on the
 // leases still queued.
+// INV-3
 func TestPolicyCadenceIndependent(t *testing.T) {
 	for _, mode := range []contractv1.Mode{contractv1.ModeSlots, contractv1.ModeCgroup} {
 		t.Run(string(mode), func(t *testing.T) {

@@ -1649,7 +1649,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			return err
 		}
 
-		// 6. Retention GC (README rule 9).
+		// 6. Retention GC (step-3 pinned rule 9).
 		if nowBootMs-next.lastGCBootMs >= gcIntervalMs {
 			if err := runRetentionGCTx(ctx, tx, nowWallMs-retentionMs, &next); err != nil {
 				return err
@@ -2219,7 +2219,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 	mem := d.readMemInWriter()
 	secretHash := hashSecret(req.secret)
 
-	// Authenticate session and check replay in a single read-only transaction (README rule 2).
+	// Authenticate session and check replay in a single read-only transaction (step-3 pinned rule 2).
 	var sessRow store.Session
 	var sessFound bool
 	var existing *store.Lease
@@ -2495,7 +2495,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 		return writerResp{apiErr: apiErr}
 	}
 
-	// Read current lease state first so replays and errors commit nothing (README rule 2).
+	// Read current lease state first so replays and errors commit nothing (step-3 pinned rule 2).
 	var leaseRow store.Lease
 	var replayReceipt *contractv1.ReleaseReceipt
 	var checkErr *apiError
@@ -3380,7 +3380,7 @@ func (d *Daemon) runPassTxWithData(
 			return nil, nil, false, err
 		}
 
-		// Emit lease_wait_changed when no prior wait event exists or the digest changed (README rule 12).
+		// Emit lease_wait_changed when no prior wait event exists or the digest changed (step-3 pinned rule 12).
 		if len(pq.Published) == 0 || !sameReasonDigest(exit.Wait, pq.Published) {
 			if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
 				return nil, nil, false, err

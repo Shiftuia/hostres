@@ -224,6 +224,7 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 // pointer fields whose schema type allows "null" marshal explicit null instead of omitting
 // the member, still pass the strict decoder, and non-nullable optional pointer fields
 // continue to be omitted when nil.
+// INV-19
 func TestNullablePointerMembersMarshalExplicitNull(t *testing.T) {
 	t.Run("LeaseRequest with nil WaitTimeoutS marshals explicit null and decodes strictly", func(t *testing.T) {
 		req := contractv1.LeaseRequest{

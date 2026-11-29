@@ -245,6 +245,7 @@ func s14Start(t *testing.T, mode contractv1.Mode) *world {
 // TestS14RestartCloseToTheTimeout: S-14 steps 1–3. The daemon dies at 59 s and starts again at 62 s in the same
 // boot. Phase A folds 62 000 ms under daemon_recovering and moves the mark to 62 s; the first pass after phase A,
 // with phase B not committed, ends L timed_out with waited_ms = 62 000, all of it daemon_recovering.
+// INV-13
 func TestS14RestartCloseToTheTimeout(t *testing.T) {
 	w := s14Start(t, contractv1.ModeCgroup)
 	w.advance(59_000) // the daemon is killed here: no pass runs from now on

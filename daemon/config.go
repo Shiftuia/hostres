@@ -16,7 +16,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// Config holds the daemon configuration (contracts/README.md "Config").
+// Config holds the daemon configuration (the spec's config table).
 type Config struct {
 	Mode                    contractv1.Mode `toml:"mode"`
 	HostID                  string          `toml:"host_id"`
@@ -56,7 +56,7 @@ func LoadConfig(path, stateDir, socketDir string) (Config, error) {
 	return cfg, nil
 }
 
-// DefaultConfig returns the documented defaults from contracts/README.md.
+// DefaultConfig returns the documented defaults from the spec's config table.
 // Mode is intentionally empty (the mode must be chosen explicitly).
 func DefaultConfig() Config {
 	host, _ := os.Hostname()

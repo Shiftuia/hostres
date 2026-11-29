@@ -392,6 +392,7 @@ func TestS7RequestIDReusedInNewSession(t *testing.T) {
 
 // TestS10BackwardWallClockStep: S-10, each point of the list in its own subtest (slots mode has no phase B, so
 // the first point is "between daemon start and the first call").
+// INV-12
 func TestS10BackwardWallClockStep(t *testing.T) {
 	const step = -time.Hour
 
@@ -494,6 +495,7 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 }
 
 // TestS11TerminalEventsCarryUsage: S-11 on the paths without draining.
+// INV-16
 func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	t.Run("granted → released(client_release); an injected commit failure leaves nothing", func(t *testing.T) {
 		h := newHarness(t)
@@ -629,6 +631,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 }
 
 // TestS12LookupByRequestAfterLostSubmit: S-12, steps 1–4 and variants 12b–12e.
+// INV-18
 func TestS12LookupByRequestAfterLostSubmit(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 300)

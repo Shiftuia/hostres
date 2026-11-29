@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Operator and read commands (contracts/README.md sockets). HOSTRES_ENDPOINT points
+// Operator and read commands (the spec's sockets). HOSTRES_ENDPOINT points
 // at the client socket in every test, as inside a lease: admin commands must still use admin.sock.
 
 import (

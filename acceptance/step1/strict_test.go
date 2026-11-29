@@ -17,6 +17,7 @@ const unknownMember = "x_unknown_acceptance"
 // TestUnknownMembersRejectedAtEveryDepth adds one unknown member to every object of every valid example
 // (the root, nested records, event payloads, grant env, wait_ms_by_reason, array items). Every object in
 // contracts/v1 is closed, so each mutation must be rejected.
+// INV-19
 func TestUnknownMembersRejectedAtEveryDepth(t *testing.T) {
 	for _, ex := range validExamples(t, "") {
 		t.Run(ex.id(), func(t *testing.T) {

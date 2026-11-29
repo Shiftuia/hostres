@@ -21,6 +21,7 @@ import (
 // TestNoGoFileImportsRegexp parses every .go file of the module, tests included, and fails on any import of
 // regexp or a package below it. It walks the tree as the go command does: it skips directories whose names
 // start with "." or "_", testdata, vendor, and nested modules (directories with their own go.mod).
+// INV-20
 func TestNoGoFileImportsRegexp(t *testing.T) {
 	root := filepath.Clean(repoRoot)
 	fset := token.NewFileSet()

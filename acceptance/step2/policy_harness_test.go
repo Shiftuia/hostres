@@ -149,7 +149,7 @@ func (w *world) hold(id string, n policy.Need, maxHoldS *int) {
 }
 
 // submit enqueues a request that passes admission, then runs the pass of that tick. The enqueue and its
-// first pass use one boot-clock reading (README "What the implementation must provide", R3-7).
+// first pass use one boot-clock reading (R3-7).
 func (w *world) submit(id string, n policy.Need, timeoutS *int) policy.Decisions {
 	w.t.Helper()
 	w.enqueue(id, n, timeoutS, nil)

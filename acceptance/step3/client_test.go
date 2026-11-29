@@ -333,7 +333,7 @@ func TestClientUnavailable(t *testing.T) {
 }
 
 // newDrivenClient gives a client that reaches the daemon through faultProxy on the client view of the fake
-// clock, so a driver can tell when it is quiescent (README "Deterministic time").
+// clock, so a driver can tell when it is quiescent (the acceptance-tests skill, deterministic time).
 func newDrivenClient(t *testing.T, h *harness) (*client.Client, *faultProxy) {
 	t.Helper()
 	p := newProxy(t, h)
@@ -418,6 +418,7 @@ func TestClientCursorResumesAcrossRestart(t *testing.T) {
 // cursor, the daemon has a new instance_id and answers cursor_unknown even where the cursor's seq now exists
 // (written by the new instance); the client surfaces ErrCursorUnknown and resyncs from Cursor{}, deduplicating
 // on (host_id, event_id).
+// INV-21
 func TestClientCursorUnknownAfterRestore(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)

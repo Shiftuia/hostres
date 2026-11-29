@@ -116,6 +116,7 @@ func requireThrottleReceiptInSameCommit(t *testing.T, h *harness) {
 	}
 }
 
+// INV-7
 func TestCancelledPreparationRetainsChargeUntilCleanup(t *testing.T) {
 	h := newHarness(t)
 	v := h.open("variants", 600)

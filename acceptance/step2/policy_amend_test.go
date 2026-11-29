@@ -188,7 +188,7 @@ func TestSlotsGrantGivesAHoldEstimate(t *testing.T) {
 }
 
 // TestFoldNeverHasEmptyReason: R3-7. The writer enqueues a request and runs its first pass on one boot-clock
-// reading (README), so every queue exit and every wait change folds either 0 ms or a positive amount under a
+// reading, so every queue exit and every wait change folds either 0 ms or a positive amount under a
 // named reason; a fold with Ms > 0 and an empty reason, which lease_waits rejects, never comes out. Every fold the
 // harness sees goes through checkFoldShape; this test drives each exit path at the enqueue instant and once
 // later, in both modes.

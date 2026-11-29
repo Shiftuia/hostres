@@ -14,6 +14,7 @@ import (
 
 // a client that goes away between a request transaction's last statement and its commit
 // does not stop the daemon, and the transaction commits.
+// INV-2
 func TestD105_ClientDisconnectBeforeCommitKeepsDaemonRunning(t *testing.T) {
 	var disconnect atomic.Pointer[context.CancelFunc]
 	h := newRegHarness(t, func(h *regHarness) {

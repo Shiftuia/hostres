@@ -154,7 +154,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 			f := h.open("faro", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			before := h.maxEventSeq()
-			r := h.confirm(L) // confirm on a queued lease (contracts/README.md)
+			r := h.confirm(L) // confirm on a queued lease (the spec's wire contract)
 			wantErr(t, r, "invalid_transition")
 			if r.obj["lease_id"] != L || r.obj["lease_state"] != "queued" {
 				t.Fatalf("invalid_transition: %v", r)
@@ -653,6 +653,7 @@ func TestRestartKeepsSessionsAndLeases(t *testing.T) {
 
 // TestSecondDaemonOnTheStateDirIsRefused: a second daemon on the same state directory fails Start without
 // writing, and the first one keeps serving.
+// INV-1
 func TestSecondDaemonOnTheStateDirIsRefused(t *testing.T) {
 	h := newHarness(t)
 	snap := h.snapshotTables()
@@ -675,6 +676,7 @@ func TestSecondDaemonOnTheStateDirIsRefused(t *testing.T) {
 }
 
 // TestConfigRequiresMode: the mode is explicit; a config without it fails.
+// INV-17
 func TestConfigRequiresMode(t *testing.T) {
 	cfg := daemon.DefaultConfig()
 	if cfg.Mode != "" {
@@ -695,7 +697,7 @@ func TestConfigRequiresMode(t *testing.T) {
 	}
 }
 
-// TestDueWorkRunsBeforeEveryCall: README pinned rule 1. With a clock whose timers never fire, the next call
+// TestDueWorkRunsBeforeEveryCall: pinned rule 1. With a clock whose timers never fire, the next call
 // after the clock passed a deadline still sees the result: a wait timeout and a session expiry are committed
 // before the call is answered. This is what makes "Advance, then call" deterministic in every other test.
 func TestDueWorkRunsBeforeEveryCall(t *testing.T) {
@@ -756,6 +758,7 @@ func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 
 // TestEventStreamAndCursor: since=0 streams every event in seq order; each carries the instance that wrote it;
 // a cursor (instance, seq) resumes across a restart; a cursor of an unknown instance answers cursor_unknown.
+// INV-21
 func TestEventStreamAndCursor(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -834,6 +837,7 @@ func TestSlotsGrant(t *testing.T) {
 
 // TestReplayIsCanonicalAfterDefaults: a replay matches on the request after defaults, in any key order; another
 // body is idempotency_conflict; the same key in another session is a new lease.
+// INV-18
 func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
