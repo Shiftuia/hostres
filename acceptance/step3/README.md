@@ -262,3 +262,6 @@ Brief: `f2-04a8`. Only `acceptance/step3/` changed.
   - `TestEveryErrorCodeIsReachable/internal` (`api_test.go`);
   - `TestEveryMutationGoesThroughTheWriter` (`api_test.go`, all 9 mutating calls);
   - `TestS11TerminalEventsCarryUsage/granted → released(client_release)…` and `…/granted → released(session_closed)…` (`scenarios_test.go`).
+
+## Amendment K-8 (event stream read errors)
+16. **Stream interruption.** Any read error on the event stream other than the line-size-limit error ends `Events` with an error for which `errors.Is(err, io.ErrUnexpectedEOF)` is true (`TestEventStreamReadErrorIsAnInterruption`, a malformed chunk standing in for a connection reset). The line-size-limit error stays its own error and is not `io.ErrUnexpectedEOF` (`TestEventStreamLineLimitIsNotAnInterruption`).
