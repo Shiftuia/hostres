@@ -11,9 +11,9 @@ import (
 	"strings"
 )
 
-// specMaxBytes is the size docs/SPEC.md landed at in the layout migration,
-// plus 10 %. Raise it deliberately, in the same commit as the text that needs it.
-const specMaxBytes = 60000
+// specMaxBytes is the spec's size when the layout migration landed (48382
+// bytes) plus 10 %. Raise it deliberately, in the commit whose text needs it.
+const specMaxBytes = 53221
 
 const (
 	adrMaxLines              = 25
@@ -493,7 +493,7 @@ func adrCitations(text string) []string {
 	}
 }
 
-// definitions collects the ids defined in docs/SPEC.md: list items that open
+// definitions collects the ids the spec defines: list items that open
 // with a bold id ("- **INV-4** ...") and scenario headings ("### S-3 ...").
 func (r *repo) definitions() map[string]bool {
 	defs := map[string]bool{}

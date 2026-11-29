@@ -26,28 +26,8 @@ if [[ -n "$qgen_out" ]]; then
 fi
 git diff --exit-code store/
 
-# Docs cleanup gates: no archive references in live docs, and <= 4096 bytes for one-page docs.
-for doc in docs/SPEC.md docs/ARCHITECTURE.md docs/INVARIANTS.md AGENTS.md; do
-  if [[ ! -f "$doc" ]]; then
-    echo "FAIL: missing required doc $doc" >&2
-    exit 1
-  fi
-  if grep -Fq "docs/archive" "$doc"; then
-    echo "FAIL: $doc must not reference docs/archive/" >&2
-    exit 1
-  fi
-  if [[ "$doc" == docs/* ]] && grep -Fq "(archive/" "$doc"; then
-    echo "FAIL: $doc must not link to archive/" >&2
-    exit 1
-  fi
-done
-for onepage in docs/INVARIANTS.md AGENTS.md; do
-  size="$(wc -c < "$onepage")"
-  if (( size > 4096 )); then
-    echo "FAIL: $onepage is ${size} bytes (max 4096)" >&2
-    exit 1
-  fi
-done
+# Documentation layout, budgets, references and comment rules (AGENTS.md).
+go run ./tools/doccheck
 
 go vet ./...
 GOOS=darwin go build ./client/... ./clock/...
