@@ -130,6 +130,7 @@ type Daemon struct {
 	// Optional test hooks (zero values use production defaults).
 	randRead              func([]byte) (int, error)
 	txWrap                func(store.Tx) store.Tx
+	beforeCommit          func()
 	onSSEWriteErr         func(error)
 	onCmdQueued           func()
 	probePeerPidfd        func() error
@@ -607,13 +608,19 @@ func (d *Daemon) isStopping() bool {
 func (d *Daemon) storeWrite(ctx context.Context, fn func(store.Tx) error) error {
 	// Store.Write commits only after its callback returns nil. Validation and
 	// statement errors leave through the callback before reaching that boundary.
+	// A failed commit is fatal, so the commit must not see a request's
+	// cancellation (D-105). Statements in fn keep their own context: a canceled
+	// one fails there and rolls back.
 	var committing bool
-	err := d.opts.Store.Write(ctx, func(tx store.Tx) error {
+	err := d.opts.Store.Write(context.WithoutCancel(ctx), func(tx store.Tx) error {
 		if d.txWrap != nil {
 			tx = d.txWrap(tx)
 		}
 		err := fn(tx)
 		committing = err == nil
+		if committing && d.beforeCommit != nil {
+			d.beforeCommit()
+		}
 		return err
 	})
 	if committing && err != nil {

@@ -8,6 +8,16 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-105 A client disconnect never restarts the daemon
+- Date: 2026-11-29 · Decided by: orchestrator (`plan/f2-04n-fix.md`, 4n-2), applied by Claude Sonnet
+- Decision:
+  - Every writer transaction begins, and so commits, under `context.WithoutCancel` of the caller's context. Statements keep the caller's context: a request canceled before its last statement fails and rolls back; one canceled later commits, and only the reply is lost.
+  - A real commit failure stays fatal (D-093).
+  - Known limit: after a crash mid-close, a client can still release a not-yet-resumed lease of its closed session; it ends `client_release` with the new outcome.
+- Why: a commit under a canceled request context returned the context error, which D-093 treats as a failed commit, so one client could restart the daemon.
+- Source: `plan/f2-04n-fix.md`, `plan/f2-04n-fix-log.md`
+- Status: active
+
 ### D-104 Unread correction is a lease failure; a close persists its outcome
 - Date: 2026-11-29 · Decided by: Claude Sonnet (implementing `plan/f2-04n-fix.md`, fixes taken from review 0022); defaults, Dima can change them
 - Decision:
