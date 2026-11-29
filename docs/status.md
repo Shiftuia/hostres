@@ -6,8 +6,7 @@ Update this file in the commit that changes it; history lives in git.
 1. **Install and pilot (step 5b).** Install `hostres.service` through automation Ansible with Dima's approval, freeze `db/migrations/0001_init.sql` at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
 2. **Faro and later clients.** Ф3: Faro integration against the installed broker and warning and alert forwarding through Faro, plus the installed unit's failure alert. Ф5: Studio and variants migration with legacy-lock handoff and fallback alerts; confirm the Ф5 resource and deadline defaults first.
 3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once Dima schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
-4. **Dima, local (Mac): portable client check.** On a Mac, run `go test ./client/... ./clock/...` and fix anything that fails. Then add a client test that follows a lease to its terminal view with `Lease.Watch`, against the in-process fake used by the client tests; no test calls it yet. Done when both pass on macOS and Linux and the two "Not verified" rows for the client are removed. Do not touch `daemon/` or `contracts/`, which branch `f2-decouple` is changing.
-5. **Dima, local (Mac): architecture tests and an architecture skill.** Goal: dependency direction and client-agnosticism are checked by `make check`, not by reviewers. This is the Go equivalent of an ArchUnit test.
+4. **Dima, local (Mac): architecture tests and an architecture skill.** Goal: dependency direction and client-agnosticism are checked by `make check`, not by reviewers. This is the Go equivalent of an ArchUnit test.
    - Add tools/archcheck (new), a Go test run by `make check` with the standard library only and no regex. It reads `go list -deps -json ./...` and enforces a layer matrix written as data in the test:
      - `policy` (pure decisions) imports no `adapters/*`, `daemon`, `store`, `cli` or `client`;
      - `adapters/*` import no `daemon`, `policy` or `store`;
@@ -48,6 +47,4 @@ Update this file in the commit that changes it; history lives in git.
 | Warning and alert delivery through Faro. | Cause one warning on the host and see it arrive through Faro's notify path. | Ф3 |
 | Faro integration with the installed broker: tenant token, session resume, placement, exit evidence. | Faro's real-host steps pass against the service. | Ф3 |
 | Studio and variants migration, legacy-lock handoff and fallback alert; design only. | Ф5 integration tests, plus a broker outage during real renders. | Ф5 |
-| Portable client at run time; `make check` only cross-builds `client` and `clock` for macOS. | `go test ./client/... ./clock/...` on a Mac. | unassigned |
-| `Lease.Watch` in the Go client; no test calls it. | A client test that follows a lease to its terminal view. | unassigned |
 | Upgrade of a deployed database; no forward migration exists yet. | The first forward migration ships with a startup upgrade test. | first schema change |
