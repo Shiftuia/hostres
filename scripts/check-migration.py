@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Temporary design-time check of a goose migration (replaced by a Go test in Ф2, ADR-0001 §15).
+"""Check the initial goose migration (docs/ARCHITECTURE.md §4).
 
 Applies the Up section to an empty in-memory SQLite DB, runs statements that the CHECK constraints must accept
 or reject, applies Down, lists every TEXT column with whether an enum CHECK constrains it, and compares each

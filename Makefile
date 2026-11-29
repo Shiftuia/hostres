@@ -23,7 +23,7 @@ SCHEMA_ROOT_TYPES := \
 	--schema-root-type $(SCHEMA_BASE)usage-summary.schema.json=UsageSummary \
 	--schema-root-type $(SCHEMA_BASE)wait-status.schema.json=WaitStatus
 
-.PHONY: contracts queries check
+.PHONY: contracts queries check realproc
 
 contracts:
 	@mkdir -p contractv1 contractv1/enum contractv1/types
@@ -49,3 +49,6 @@ queries:
 
 check:
 	./scripts/check.sh
+
+realproc:
+	go test -tags realproc -count=1 -v ./acceptance/step5/realproc/

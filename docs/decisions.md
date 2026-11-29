@@ -9,6 +9,11 @@ Record each accepted decision in the commit that applies it. [Specification](SPE
 ### D-106 Consolidate the authoritative documentation
 Use SPEC, ARCHITECTURE and INVARIANTS as the current documents. Keep decisions compact, preserve historical files with a header and enforce live-doc references and the one-page bounds in `make check` (cleanup plan agreed 2026-11-28).
 
+## Ф2 step 5a
+
+### D-107 Measure writer work before the next TTL decision
+Bracket due work and command execution separately. Reuse the existing store lock and injected clock as the stall seam (D-077). Commit extensions and the event together before processing later work. Session opens verify the live socket pin across the start-tick read and watcher open. Peer exits enter the existing durable pending-end path.
+
 ## Ф2 step 4 and review rules
 
 ### D-105 A client disconnect never restarts the daemon

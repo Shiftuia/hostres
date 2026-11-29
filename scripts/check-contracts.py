@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Temporary design-time checker for contracts/v1 (replaced by a Go test in Ф2, ADR-0001 §15).
+"""Check contracts/v1 schemas, examples and event kinds (docs/SPEC.md NFR-3, NFR-17 and NFR-18).
 
 It checks that every schema is valid draft 2020-12, that no schema uses `pattern` or
 `patternProperties` (NFR-17), that every $ref resolves, that every example under

@@ -159,7 +159,7 @@ func MemLimits(memMiB int64, maxPct int) (highMiB, maxMiB int64) {
 	return memMiB, (memMiB*int64(maxPct) + 99) / 100
 }
 
-// Admit checks static enqueue rules against snapshot capacity and class permissions (docs/ARCHITECTURE.md §5).
+// Admit checks static enqueue rules against snapshot capacity and class permissions (docs/SPEC.md FR-11/FR-12).
 // It returns nil if the request may be enqueued, or the rejection EndReason otherwise.
 func Admit(s Snapshot, n Need) *enum.EndReason {
 	if n.Class == enum.ClassInteractive && n.Tenant != enum.TenantVariants {

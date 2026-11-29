@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+check_start=$SECONDS
+warn_check_time() {
+  local elapsed=$((SECONDS - check_start))
+  if (( elapsed > 180 )); then
+    printf 'WARNING: make check took %ds (target at most 180s)\n' "$elapsed" >&2
+  fi
+}
+trap warn_check_time EXIT
+
 gen_out="$(make -s contracts 2>&1)"
 if [[ -n "$gen_out" ]]; then
   printf '%s\n' "$gen_out" >&2
@@ -43,6 +52,6 @@ done
 go vet ./...
 GOOS=darwin go build ./client/... ./clock/...
 golangci-lint run
-make -C acceptance/step4 check
-go test -race ./...
+make -C acceptance/step4 check | python3 -I scripts/check-test-time.py
+go test -race ./... | python3 -I scripts/check-test-time.py
 python3 -I scripts/check-contracts.py .

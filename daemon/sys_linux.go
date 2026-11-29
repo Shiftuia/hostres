@@ -53,6 +53,15 @@ func (p *peerPin) Close() {
 	p.mu.Unlock()
 }
 
+func (p *peerPin) alive(pid int) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.closed && pidfdAlive(p.pidfd, pid)
+}
+
 // pidfdAlive checks that pidfd still refers to a live (non-exited) process matching expectedPID.
 func pidfdAlive(pidfd int, expectedPID int) bool {
 	if pidfd < 0 || expectedPID <= 0 {

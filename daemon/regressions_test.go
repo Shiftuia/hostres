@@ -723,27 +723,10 @@ func TestR4_6_ReadViewsUseSingleConsistentSnapshot(t *testing.T) {
 	}
 }
 
-// R4-11: bind_peer=true is rejected with 400 invalid_request; missing peer credentials fail closed and never substitute daemon's own uid/pid.
-func TestR4_11_RejectBindPeerAndMissingPeerCreds(t *testing.T) {
+// R4-11: missing peer credentials fail closed.
+func TestR4_11_MissingPeerCreds(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
-
-	// bind_peer=true must fail with 400 invalid_request.
-	body, _ := json.Marshal(map[string]any{
-		"tenant": "adhoc", "holder": "short", "bind_peer": true,
-	})
-	st, raw := h.doRaw(false, http.MethodPost, "/v1/sessions", "", body, "")
-	if st != http.StatusBadRequest {
-		t.Fatalf("bind_peer=true status = %d, want 400; body = %s", st, raw)
-	}
-	ev, err := contractv1.Decode("error.schema.json", raw)
-	if err != nil {
-		t.Fatalf("decode error: %v", err)
-	}
-	er := ev.(*contractv1.ErrorReply)
-	if er.Code != contractv1.ErrorCodeInvalidRequest {
-		t.Fatalf("code = %q, want invalid_request", er.Code)
-	}
 
 	// Missing peer credentials on a request must be rejected with 403 forbidden.
 	rec := httptest.NewRecorder()

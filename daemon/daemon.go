@@ -123,6 +123,8 @@ type Daemon struct {
 	// ws is owned exclusively by the writer goroutine (and Phase A before it starts).
 	ws writerState
 
+	peerWatches map[string]context.CancelFunc // owned by the writer
+
 	// Paged cgroupfs directory discovery cursor owned exclusively by the writer goroutine.
 	orphanDirCursor      cgroupDirCursor
 	orphanDiscoveredDirs map[string]bool
@@ -730,6 +732,7 @@ func readPhaseAHostFacts(mode contractv1.Mode, bootID string, procFS, devFS, cgF
 
 type peerProbeResult struct {
 	deadSessions map[string]bool
+	liveSessions map[string]<-chan struct{}
 }
 
 func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) error {
@@ -799,6 +802,7 @@ func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) err
 func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error) {
 	res := peerProbeResult{
 		deadSessions: make(map[string]bool),
+		liveSessions: make(map[string]<-chan struct{}),
 	}
 	var peerSessions []store.Session
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
@@ -807,7 +811,7 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 			return err
 		}
 		for _, s := range active {
-			if s.BindPeer != 0 {
+			if s.BindPeer != 0 && !s.PendingEndReason.Valid {
 				peerSessions = append(peerSessions, s)
 			}
 		}
@@ -816,17 +820,17 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 	if err != nil {
 		return res, err
 	}
-	if d.opts.PidWatcher == nil {
-		return res, nil
-	}
 	for _, s := range peerSessions {
-		if !s.PeerPid.Valid || !s.PeerStartTicks.Valid {
+		if d.opts.PidWatcher == nil || !s.PeerPid.Valid || !s.PeerStartTicks.Valid {
 			res.deadSessions[s.ID] = true
 			continue
 		}
-		if _, err := d.opts.PidWatcher.Open(int(s.PeerPid.Int64), s.PeerStartTicks.Int64); err != nil {
+		exited, err := d.opts.PidWatcher.Open(int(s.PeerPid.Int64), s.PeerStartTicks.Int64)
+		if err != nil || !peerRunning(exited) {
 			res.deadSessions[s.ID] = true
+			continue
 		}
+		res.liveSessions[s.ID] = exited
 	}
 	return res, nil
 }
@@ -982,6 +986,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
+		d.peerWatches = make(map[string]context.CancelFunc)
+		for sid, exited := range peerProbe.liveSessions {
+			if _, active := d.ws.sessionDeadlines[sid]; active {
+				d.watchPeer(sid, exited)
+			}
+		}
 		d.writerLoop()
 	}()
 	if d.cfg.Mode == contractv1.ModeCgroup {

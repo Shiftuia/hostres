@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -448,35 +449,26 @@ func (d *Daemon) httpOpenSession(w http.ResponseWriter, r *http.Request) {
 	}
 	req := *val.(*contractv1.SessionOpen)
 
-	// R4-11: reject bind_peer=true with contract validation error until step 5.
-	if req.BindPeer {
-		writeAPIError(w, &apiError{
-			status:      http.StatusBadRequest,
-			code:        contractv1.ErrorCodeInvalidRequest,
-			message:     "bind_peer is not supported until step 5",
-			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/bind_peer", Keyword: "unsupported"}},
-		})
-		return
-	}
-
-	var expectedTokHash []byte
 	if req.Tenant != contractv1.TenantAdhoc {
-		// R4-12: open token file safely outside any write transaction and hash it.
 		tokHash, err := readTenantTokenHash(d.cfg.StateDir, string(req.Tenant), d.ownUID)
-		if err != nil {
-			writeAPIError(w, &apiError{status: http.StatusUnauthorized, code: contractv1.ErrorCodeUnauthorized, message: "tenant token not configured or invalid"})
+		if err != nil || req.TenantToken == nil ||
+			subtle.ConstantTimeCompare(hashSecret(string(*req.TenantToken)), tokHash) != 1 {
+			writeAPIError(w, &apiError{status: http.StatusUnauthorized, code: contractv1.ErrorCodeUnauthorized, message: "invalid tenant token"})
 			return
 		}
-		expectedTokHash = tokHash
 	}
 
-	cred, _ := peerCredFromRequest(r)
-	res := d.sendWriter(r.Context(), writerReq{
-		kind:              cmdOpenSession,
-		sessionOpen:       req,
-		expectedTokenHash: expectedTokHash,
-		peerPID:           cred.pid,
-	})
+	wreq := writerReq{kind: cmdOpenSession, sessionOpen: req}
+	if req.BindPeer {
+		cred, _ := peerCredFromRequest(r)
+		ticks, exited, err := d.openPeer(cred)
+		if err != nil {
+			writeAPIError(w, &apiError{status: http.StatusBadRequest, code: contractv1.ErrorCodeInvalidRequest, message: "cannot verify session peer"})
+			return
+		}
+		wreq.peerPID, wreq.peerStartTicks, wreq.peerExit = cred.pid, ticks, exited
+	}
+	res := d.sendWriter(r.Context(), wreq)
 	if res.apiErr != nil {
 		writeAPIError(w, res.apiErr)
 		return

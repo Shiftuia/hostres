@@ -1,5 +1,5 @@
--- hostres schema v1 (ADR-0001). One writer: the daemon. *_at_ms columns are Unix epoch milliseconds (INTEGER), recorded
--- for display only: no CHECK compares two of them and no decision reads them (ADR-0001 §2 Clock). Durations that
+-- hostres schema v1 (docs/ARCHITECTURE.md §4). One writer: the daemon. *_at_ms columns are Unix epoch milliseconds (INTEGER), recorded
+-- for display only: no CHECK compares two of them and no decision reads them (FR-7). Durations that
 -- decisions use come from the boot clock (monotonic, survives a daemon restart within one boot) and are stored as
 -- durations (lease_waits.wait_ms) plus one boot-clock mark per queued lease (leases.wait_mark_boot_ms).
 -- Identity ids are UUIDv7 as canonical lowercase TEXT (36 chars). Ordering, cursors and fencing use INTEGER seq columns
@@ -12,7 +12,7 @@
 -- +goose Up
 
 -- One row per daemon start. instance_id is on every event of that start; an event cursor is (instance_id, seq),
--- so a DB restored from backup, which lacks the newer starts, rejects a newer cursor (ADR-0001 §14).
+-- so a DB restored from backup, which lacks the newer starts, rejects a newer cursor (FR-86).
 CREATE TABLE daemon_starts (
     epoch               INTEGER PRIMARY KEY AUTOINCREMENT,
     instance_id         TEXT    NOT NULL UNIQUE CHECK (length(instance_id) = 36 AND lower(instance_id) = instance_id),
@@ -61,11 +61,11 @@ CREATE TABLE sessions (
 
 CREATE INDEX sessions_secret ON sessions (secret_sha256);
 
--- One row per request; the same row carries the lease after grant. No nested or child leases (ADR-0001 §2).
+-- One row per request; the same row carries the lease after grant. No nested or child leases (FR-19).
 -- seq orders the queue inside a class and is the fencing token; id is the identity used on the wire and in unit names.
--- A grant in preparation (D-Bus job in flight, ADR-0001 §7) is in-memory only; the row stays 'queued' until commit.
+-- A grant in preparation has a durable hold (FR-49); the lease row stays 'queued' until commit.
 -- Wait time, eligible wait and the wait deadline are derived from lease_waits plus the time since wait_mark_boot_ms
--- (ADR-0001 §5.4); nothing else stores them.
+-- (FR-39); nothing else stores them.
 CREATE TABLE leases (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
@@ -91,7 +91,7 @@ CREATE TABLE leases (
     enqueued_at_ms      INTEGER NOT NULL,
     granted_at_ms       INTEGER,
     granted_boot_ms     INTEGER CHECK (granted_boot_ms IS NULL OR granted_boot_ms >= 0),
-    confirmed_at_ms     INTEGER,            -- first hostres exec confirm (ADR-0001 §7); NULL = no payload ever started
+    confirmed_at_ms     INTEGER,            -- first hostres exec confirm (FR-20); NULL = no successful confirm
     ended_at_ms         INTEGER,
     rev                 INTEGER NOT NULL DEFAULT 0 CHECK (rev >= 0),
     wait_mark_boot_ms   INTEGER CHECK (wait_mark_boot_ms IS NULL OR wait_mark_boot_ms >= 0),  -- boot clock at the last fold; queued only
@@ -103,7 +103,7 @@ CREATE TABLE leases (
     cpu_weight          INTEGER CHECK (cpu_weight IS NULL OR cpu_weight BETWEEN 1 AND 10000),
     mem_high_mib        INTEGER CHECK (mem_high_mib IS NULL OR mem_high_mib >= 1),
     mem_max_mib         INTEGER CHECK (mem_max_mib IS NULL OR mem_max_mib >= mem_high_mib),
-    -- persisted cgroup recovery state (ADR-0005): survives restarts
+    -- persisted cgroup recovery state (docs/ARCHITECTURE.md §7): survives restarts
     counters_lost       INTEGER NOT NULL DEFAULT 0 CHECK (counters_lost IN (0, 1)),
     enforcement_failed  INTEGER NOT NULL DEFAULT 0 CHECK (enforcement_failed IN (0, 1)),
     cgroup_dev          INTEGER CHECK (cgroup_dev IS NULL OR cgroup_dev >= 0),
@@ -140,7 +140,7 @@ CREATE TABLE leases (
     CHECK (mode IS NULL OR mode = 'cgroup' OR (cpu_weight IS NULL AND mem_high_mib IS NULL AND mem_max_mib IS NULL)),
     CHECK ((mem_high_mib IS NULL) = (mem_max_mib IS NULL)),
     CHECK (zombie_alerted_at_ms IS NULL OR state IN ('draining', 'released', 'expired', 'revoked')),
-    -- state <=> end_reason pairs (ADR-0001 §3); draining holds the pending reason
+    -- state <=> end_reason pairs (docs/SPEC.md); draining holds the pending reason
     CHECK (state <> 'draining'  OR end_reason IN ('client_release', 'session_closed', 'session_expired')),
     CHECK (state <> 'released'  OR end_reason IN ('client_release', 'session_closed')),
     CHECK (state <> 'expired'   OR end_reason IN ('session_expired', 'host_reboot')),
@@ -154,7 +154,7 @@ CREATE INDEX leases_active ON leases (state) WHERE state IN ('queued', 'granted'
 CREATE INDEX leases_session ON leases (session_id);
 CREATE INDEX leases_ended ON leases (ended_at_ms) WHERE ended_at_ms IS NOT NULL;
 
--- Monotonic wait time per primary wait reason (ADR-0001 §5.4). The writer adds to a row (UPSERT) in the transaction
+-- Monotonic wait time per primary wait reason (FR-39). The writer adds to a row (UPSERT) in the transaction
 -- that publishes a wait change and in the one that ends the queued phase; there is no in-memory accumulator.
 -- waited_ms = sum(wait_ms) of the lease. Phase A of a start in the same boot folds each queued lease's crash interval
 -- (boot clock now - wait_mark_boot_ms) under daemon_recovering; after a reset nothing is folded.
@@ -168,7 +168,7 @@ CREATE TABLE lease_waits (
     PRIMARY KEY (lease_id, reason)
 ) STRICT, WITHOUT ROWID;
 
--- One receipt per lease that was granted, read once from the slice when the lease ends (ADR-0001 §13; B15).
+-- One receipt per lease that was granted, read once from the slice when the lease ends (FR-87).
 -- measured = 0 in slots mode and for a reset receipt (slice gone at the end: reboot, manager restart, draining slice
 -- missing at reclaim): only held_ms is known. The receipt commits with the terminal state and its event.
 CREATE TABLE usage_receipts (
@@ -214,7 +214,7 @@ CREATE TABLE events (
                         'lease_confirm_denied')
            OR (lease_id IS NOT NULL AND session_id IS NOT NULL)),
     CHECK (kind NOT IN ('session_opened', 'session_closed', 'session_expired') OR session_id IS NOT NULL),
-    -- severity is fixed per kind (ADR-0001 §14)
+    -- severity is fixed per kind (FR-86)
     CHECK (severity = CASE
         WHEN kind IN ('gpu_unleased_detected', 'enforcement_error') THEN 'alert'
         WHEN kind IN ('lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'lease_confirm_denied',
@@ -234,7 +234,7 @@ END;
 -- +goose StatementEnd
 
 -- Audited runtime switches; the current value of a key is its row with the highest seq. Defaults: contracts/README.md.
--- Every other knob is config, read at start (ADR-0001 §10).
+-- Every other knob is config, read at start (FR-71/FR-72).
 CREATE TABLE switches (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     key                 TEXT    NOT NULL CHECK (key IN (
@@ -255,7 +255,7 @@ CREATE VIEW switches_current AS
 SELECT s.* FROM switches s
 WHERE s.seq = (SELECT max(seq) FROM switches WHERE key = s.key);
 
--- Persisted cgroup orphan slices (ADR-0005): survive same-boot restarts and block mode changes while charged.
+-- Persisted cgroup orphan slices (docs/ARCHITECTURE.md §7): survive same-boot restarts and block mode changes while charged.
 CREATE TABLE orphan_slices (
     unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),
     lease_id            TEXT    REFERENCES leases (id),
@@ -265,7 +265,7 @@ CREATE TABLE orphan_slices (
     CHECK (charged = 0 OR lease_id IS NOT NULL)
 ) STRICT;
 
--- Persisted in-flight grant preparations and cleanup holds (ADR-0005): inspected by phase B on same-boot restart
+-- Persisted in-flight grant preparations and cleanup holds (docs/ARCHITECTURE.md §7): inspected by phase B on same-boot restart
 -- and block mode changes until cleared.
 CREATE TABLE slice_preparations (
     unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),

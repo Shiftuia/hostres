@@ -509,6 +509,7 @@ const (
 	cmdWatcherRescan
 	cmdCgroupEventsHint
 	cmdMemoryEventsHint
+	cmdPeerExit
 )
 
 type writerReq struct {
@@ -516,32 +517,33 @@ type writerReq struct {
 	kind writerCmdKind
 
 	// Payload fields per command.
-	sessionOpen       contractv1.SessionOpen
-	sessionID         string
-	secret            string
-	sessionClose      contractv1.SessionClose
-	leaseRequest      contractv1.LeaseRequest
-	leaseID           string
-	releaseReq        contractv1.ReleaseRequest
-	peerPID           int
-	peerPin           *peerPin
-	switchSet         contractv1.SwitchSet
-	revokeReq         contractv1.RevokeRequest
-	expectedTokenHash []byte
-	gpuScanRes        gpuScanResultPayload
-	lease             leaseHint
-	discoverOrphans   discoverOrphansStepReq
-	unleased          orphanDBusHint
-	phaseBCommit      phaseBCommitReq
-	prepFinish        prepFinishHint
-	prepCleanupDone   prepCleanupDonePayload
-	prepCleanupAlert  prepCleanupAlertPayload
-	stopCheck         stopCheckReq
-	finalizeRescan    finalizeLiveRescanReq
-	sliceRemovedEv    sliceRemovedHint
-	watcherRescanGen  uint64
-	cgroupEventsEv    cgroupEventsHint
-	memoryEventsEv    memoryEventsHint
+	sessionOpen      contractv1.SessionOpen
+	sessionID        string
+	secret           string
+	sessionClose     contractv1.SessionClose
+	leaseRequest     contractv1.LeaseRequest
+	leaseID          string
+	releaseReq       contractv1.ReleaseRequest
+	peerPID          int
+	peerPin          *peerPin
+	switchSet        contractv1.SwitchSet
+	revokeReq        contractv1.RevokeRequest
+	peerStartTicks   int64
+	peerExit         <-chan struct{}
+	gpuScanRes       gpuScanResultPayload
+	lease            leaseHint
+	discoverOrphans  discoverOrphansStepReq
+	unleased         orphanDBusHint
+	phaseBCommit     phaseBCommitReq
+	prepFinish       prepFinishHint
+	prepCleanupDone  prepCleanupDonePayload
+	prepCleanupAlert prepCleanupAlertPayload
+	stopCheck        stopCheckReq
+	finalizeRescan   finalizeLiveRescanReq
+	sliceRemovedEv   sliceRemovedHint
+	watcherRescanGen uint64
+	cgroupEventsEv   cgroupEventsHint
+	memoryEventsEv   memoryEventsHint
 
 	resp chan writerResp
 }
@@ -1281,7 +1283,8 @@ func (d *Daemon) writerLoop() {
 			reconcileDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering &&
 				nowBootMs-d.ws.lastReconcileBootMs >= liveReconcileIntervalMs
 			if retryAtBootMs > 0 || periodicDue || reconcileDue || d.hasNonGPUDueWork(nowBootMs, nowWallMs) {
-				err := d.runDueWorkIfNeeded(d.lifeCtx)
+				err := d.runMeasuredDueWork(d.lifeCtx)
+				d.prunePeerWatches()
 				if d.isStopping() {
 					drainOnStop()
 					return
@@ -1307,6 +1310,7 @@ func (d *Daemon) writerLoop() {
 				}
 			}
 			res := d.handleWriterCmd(req)
+			d.prunePeerWatches()
 			// Preparation and cleanup are one-shot worker completions. If one
 			// cannot be recorded, restart from durable state before admitting work.
 			if res.apiErr != nil && !d.isStopping() && (req.kind == cmdFinishPrep || req.kind == cmdFinishPrepCleanup) {
@@ -1819,6 +1823,7 @@ func (d *Daemon) persistPendingSessionExpiry(ctx context.Context, sid string, re
 }
 
 func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
+	start := d.opts.Clock.Boot()
 	defer func() {
 		if r := recover(); r != nil {
 			d.setPanicFailure(fmt.Sprint(r))
@@ -1826,6 +1831,14 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 				status:  http.StatusInternalServerError,
 				code:    contractv1.ErrorCodeInternal,
 				message: "internal writer error",
+			}}
+			return
+		}
+		if err := d.recordWriterStall(start); err != nil {
+			resp = writerResp{apiErr: &apiError{
+				status:  http.StatusInternalServerError,
+				code:    contractv1.ErrorCodeInternal,
+				message: "failed to record writer stall",
 			}}
 		}
 	}()
@@ -1873,7 +1886,9 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		}
 	}
 	if !skipDueForBackoff {
-		if err := d.runDueWorkIfNeeded(req.ctx); err != nil {
+		err := d.runMeasuredDueWork(req.ctx)
+		start = d.opts.Clock.Boot()
+		if err != nil {
 			return writerResp{apiErr: &apiError{
 				status:  http.StatusInternalServerError,
 				code:    contractv1.ErrorCodeInternal,
@@ -1891,6 +1906,8 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handleFinishPrep(req)
 	case cmdFinishPrepCleanup:
 		return d.handleFinishPrepCleanup(req)
+	case cmdPeerExit:
+		return d.handlePeerExit(req)
 	case cmdOpenSession:
 		return d.handleOpenSession(req)
 	case cmdHeartbeat:
@@ -1918,24 +1935,11 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	in := req.sessionOpen
-	if in.BindPeer {
-		// R4-11: bind_peer is rejected until step 5.
-		return writerResp{apiErr: &apiError{
-			status:      http.StatusBadRequest,
-			code:        contractv1.ErrorCodeInvalidRequest,
-			message:     "bind_peer is not supported in this version",
-			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/bind_peer", Keyword: "unsupported"}},
-		}}
-	}
 	if in.TTLS == 0 {
 		in.TTLS = 60
 	}
-	if in.Tenant != enum.TenantAdhoc {
-		// R4-12: compare fixed-size 32-byte SHA-256 digests with ConstantTimeCompare.
-		if in.TenantToken == nil || len(req.expectedTokenHash) != sha256.Size ||
-			subtle.ConstantTimeCompare(hashSecret(string(*in.TenantToken)), req.expectedTokenHash) != 1 {
-			return writerResp{apiErr: &apiError{status: http.StatusUnauthorized, code: contractv1.ErrorCodeUnauthorized, message: "invalid tenant token"}}
-		}
+	if in.BindPeer && req.peerExit == nil {
+		return writerResp{apiErr: &apiError{status: http.StatusBadRequest, code: contractv1.ErrorCodeInvalidRequest, message: "missing verified session peer"}}
 	}
 
 	idSrc, err := d.newEventIDSource()
@@ -1948,6 +1952,10 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate secret"}}
 	}
 
+	var bindPeer int64
+	if in.BindPeer {
+		bindPeer = 1
+	}
 	expWallMs := nowWallMs + int64(in.TTLS)*1000
 	next := d.ws.clone()
 	epoch := next.epoch
@@ -1962,9 +1970,9 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 			Tenant:            string(in.Tenant),
 			Holder:            string(in.Holder),
 			TtlS:              int64(in.TTLS),
-			BindPeer:          0,
-			PeerPid:           sql.NullInt64{},
-			PeerStartTicks:    sql.NullInt64{},
+			BindPeer:          bindPeer,
+			PeerPid:           sql.NullInt64{Int64: int64(req.peerPID), Valid: in.BindPeer},
+			PeerStartTicks:    sql.NullInt64{Int64: req.peerStartTicks, Valid: in.BindPeer},
 			OpenedEpoch:       epoch,
 			OpenedAtMs:        nowWallMs,
 			LastHeartbeatAtMs: nowWallMs,
@@ -1976,7 +1984,7 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 			Tenant:   in.Tenant,
 			Holder:   in.Holder,
 			TTLS:     in.TTLS,
-			BindPeer: false,
+			BindPeer: in.BindPeer,
 		}); err != nil {
 			return err
 		}
@@ -1997,6 +2005,9 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 
 	d.ws = next
 	d.snap.Store(committedSnap)
+	if in.BindPeer {
+		d.watchPeer(sid, req.peerExit)
+	}
 	d.setDBWritable(true)
 	d.broadcast()
 	return writerResp{status: http.StatusCreated, body: view}
