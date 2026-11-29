@@ -4,10 +4,8 @@ Record each accepted decision in the commit that applies it. [Specification](SPE
 
 ## Decisions by phase
 
-## Spec simplification before first deploy
-
 ### D-109 Free tenant names, no clock-rebase diagnostics
-Nothing is deployed, so v1 is amended in place and `0001_init.sql` is edited before its freeze. `tenant` is a bounded free string with no enum, and hostres no longer knows service names: FR-12 and `class_not_allowed` are removed, so any tenant may request any class. Tenant tokens (FR-2) stay and are the boundary against agents under the same UID. The interactive limit stays keyed by tenant (D-079). A session key would be bypassed by new sessions and would miss draining leases, and `holder` is display-only. The `clock_rebased` event, the `clock_monotonic` health check and the divergence anchors are removed. Boot-clock deadlines and `writer_stall` stay (D-043). NFR-9 moved to `status.md` as an unmeasured target. NFR-7 measurements moved to `status.md`. Faro must repin the amended contract.
+Nothing is deployed, so v1 is amended in place and `0001_init.sql` is edited before its freeze. `tenant` is a bounded free string with no enum, and hostres no longer knows service names: FR-12 shrinks to that adhoc rule, so only `adhoc` (no token) may not request `interactive`. Tenant tokens (FR-2) stay and are the boundary against agents under the same UID. The interactive limit stays keyed by tenant (D-079). A session key would be bypassed by new sessions and would miss draining leases, and `holder` is display-only. The `clock_rebased` event, the `clock_monotonic` health check and the divergence anchors are removed. Boot-clock deadlines and `writer_stall` stay (D-043). NFR-9 moved to `status.md` as an unmeasured target. NFR-7 measurements moved to `status.md`. GC keeps its wall-clock retention cutoff: a forward step only drops old history sooner and never affects admission. Faro must repin the amended contract.
 
 ## Documentation
 

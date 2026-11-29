@@ -10,7 +10,7 @@ A *charged* lease is `granted` or `draining`. The admission charge set also incl
 
 ### Sessions, identity, clock
 - **FR-1** `POST /v1/sessions` returns a UUIDv7 session id and a 128-bit secret. Authenticated session and lease calls require the matching `Authorization: Bearer` secret. Session open uses the tenant rule in FR-2. Confirm uses the pinned peer rule in FR-20.
-- **FR-2** A session open for `faro`, `video-studio` or `variants` without that tenant's token fails `unauthorized`; `adhoc` needs no token.
+- **FR-2** A session open for any tenant other than `adhoc` without the matching token file `$STATE_DIR/tokens/<tenant>` fails `unauthorized`, an unknown tenant included. A tenant name containing `/`, `\` or `.`, or longer than 255 bytes, never matches a token file. `adhoc` needs no token.
 - **FR-3** A heartbeat sets `expires_at = now + ttl_s` for a live session and returns its required `ttl_s` and non-terminal leases. An ended or durably pending end returns `session_ended` with `session_end_reason`.
 - **FR-4** When its TTL elapses on the boot clock, the session ends `expired(ttl_elapsed)` and its queued leases `cancelled(session_expired)`. If recovery gates the transition, persist the pending reason before reporting expiry. The reason is final across peer exit or another same-boot restart.
 - **FR-5** A session opened with `bind_peer = true` is bound to the verified socket caller and becomes `expired(peer_exited)` within 1 s after that process exits in steady state. Startup reopens the pidfd from pid and start ticks and applies the recovery gate in FR-63.
@@ -22,7 +22,7 @@ A *charged* lease is `granted` or `draining`. The admission charge set also incl
 ### Leases
 - **FR-10** A new accepted `POST /v1/leases` returns 201. A repeated submit in the same active session with the same `request_id` and body returns the current view (200), or repeats `lease_rejected` (422). Equality uses SHA-256 of the canonical body after defaults. A different body gives `idempotency_conflict`. The same key in a new session creates a separate lease (S-7). `request_id`, `holder`, `holder_label` and `note` are byte-bounded. SQLite stores schema-valid multibyte text and NUL, and lookup accepts every schema-valid key.
 - **FR-11** A schema-invalid request fails before enqueue and creates no row. A schema-valid request above configured CPU capacity or the declared host memory budget, or requesting GPU on a host assessed as having none at enqueue, is stored as `rejected(infeasible)`. Return `lease_rejected` (422) with the stored lease id and reason.
-- **FR-12** *(removed)* hostres knows no service names. Any tenant may request any class (D-109).
+- **FR-12** An `interactive` request from tenant `adhoc` is `rejected(class_not_allowed)`. Every other tenant may request any class; hostres knows no service names (D-109).
 - **FR-13** A grant charges CPU, memory and GPU in one transaction, or none of them.
 - **FR-14** A queued lease whose waited time reaches `wait_timeout_s × 1000` becomes `timed_out(wait_timeout)` and keeps its last wait status; timeouts are evaluated before picks in a pass, and a lease in its own grant preparation is never timed out. With `wait_timeout_s = 0` it ends `timed_out` at the first pass where it is not picked and a reason other than `grant_preparing` applies, or when its waited time reaches 10 s before it is picked; once picked, its own preparation (≤ 10 s) decides, and its whole queued duration is in `waited_ms` (S-8).
 - **FR-15** Release answers a release receipt only for the client's own ending: queued → `cancelled(client_cancel)`; charged → `released(client_release)` or `draining` with pending `client_release`; a repeat of those returns the receipt of the current state with `replay = true` (after a draining lease ended: `released` with its usage). On a lease that ended any other way it answers that lease's `410` tombstone; on a lease draining for a session reason, `409 invalid_transition`. The outcome is stored.
@@ -112,7 +112,7 @@ A *charged* lease is `granted` or `draining`. The admission charge set also incl
 - **NFR-5** The scheduler is a pure function: the same snapshot and time give the same decisions.
 - **NFR-6** Random-queue properties cover admission within capacity, at most one GPU charge, total order, FR-32 and FR-39. An operator capacity reduction may leave existing holders above the new cap without authorizing further over-cap grants.
 - **NFR-7** Fitting enqueue to granted reply p99 is **< 100 ms with fake systemd** and **< 1 s with real systemd**. The root gate runs the strict non-race fake-systemd check with concurrent close and rescan.
-- **NFR-8** A fake-clock matrix covers GPU free, held, released, crashed holder (cgroup and slots), and draining holder. An eligible fitting variants request precedes non-interactive waiters in the first pass after the GPU frees. Run the acceptance scenarios below at their assigned gates.
+- **NFR-8** A fake-clock matrix covers GPU free, held, released, crashed holder (cgroup and slots), and draining holder. An eligible fitting interactive request precedes non-interactive waiters in the first pass after the GPU frees. Run the acceptance scenarios below at their assigned gates.
 - **NFR-10** hostres never runs sudo or sets `CPUQuota`. The daemon never kills, freezes or signals a client process. The CLI may signal or stop the workload it launched as specified in FR-21 and FR-45.
 - **NFR-11** Requests with unknown fields or enum values are rejected (fail closed).
 - **NFR-12** The socket directory is 0700, token files are 0600, and a peer with another uid is refused (`forbidden`).
@@ -121,7 +121,7 @@ A *charged* lease is `granted` or `draining`. The admission charge set also incl
 - **NFR-15** The pure core (`policy`) imports no IO package, checked by depguard.
 - **NFR-16** The non-test Go line count of daemon, CLI and Go client is reported in every Ф2 step report; the size budget is fixed at the first Ф2 milestone from that measurement.
 - **NFR-17** No package of this module imports `regexp` (golangci-lint `forbidigo`/`depguard`); no contract schema uses `pattern` or `patternProperties` (checker test); the DDL uses no `GLOB`, `LIKE` or `REGEXP`.
-- **NFR-18** A Go test asserts that every enum in `contracts/v1` equals the matching DDL `CHECK` list, and that `metrics.alerts` has exactly the warning and alert event kinds.
+- **NFR-18** A Go test asserts that every enum in `contracts/v1` equals the matching DDL `CHECK` list, that string bounds match (tenant: 64 characters, 256 bytes), and that `metrics.alerts` has exactly the warning and alert event kinds.
 
 ## Acceptance scenarios
 

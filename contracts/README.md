@@ -85,7 +85,7 @@ A grant preparation failure leaves the request `queued` with wait reason `enforc
   - a new response field, a new event kind, a new state that only clients opting in through a new request field can see;
   - a new value in an enum the daemon *sends* (`wait_reason`, `error_code`, event `kind`, `end_reason`).
   Clients decode leniently: they ignore unknown fields and handle an unknown enum value generically ("waiting, reason unknown", "error, do not retry"). The Go client rewrites only an unknown wait `reason` to `unknown`; other enums keep the daemon's string, and the generated types have no `Unknown` constant. Deferred features follow these compatibility rules.
-- **Major (`v2/`):** removing or renaming a field, a new required request field, a new value in an enum the client *sends* (`class`, `tenant`, `gpu`), or a change of meaning. The daemon serves `/v1` and `/v2` side by side for at least one client release. A client whose major version the daemon does not serve gets `unsupported_version`; faro then shows `/health` red and takes no new leases.
+- **Major (`v2/`):** removing or renaming a field, a new required request field, a new value in an enum the client *sends* (`class`, `gpu`), or a change of meaning. The daemon serves `/v1` and `/v2` side by side for at least one client release. A client whose major version the daemon does not serve gets `unsupported_version`; faro then shows `/health` red and takes no new leases.
 - Requests are strict: `additionalProperties: false`, so the daemon rejects fields it does not know (fail closed). Clients send only fields of the minor version they pin.
 - Every client pins the contract version in its tests: faro (Go module version), the Python client (vendored copy of `v1/` plus its tests).
 
@@ -111,4 +111,4 @@ A grant preparation failure leaves the request `queued` with wait reason `enforc
 | `drain_alert_s` | 300 | 0–86400 | `lease_zombie` after this long in `draining` |
 | `wait_alert_s` | 14400 | 60–604800 | `lease_wait_long` after this much eligible wait |
 
-Fixed in code: class rank (FR-30, FR-41), class slice weights and `res.slice` weight, the 10 s preparation bound, the 30 s GPU scan, retention (NFR-14).
+Fixed in code: class rank and the adhoc rule (FR-12, FR-30, FR-41), class slice weights and `res.slice` weight, the 10 s preparation bound, the 30 s GPU scan, retention (NFR-14).

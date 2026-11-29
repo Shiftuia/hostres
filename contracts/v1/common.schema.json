@@ -48,8 +48,8 @@
         "patch": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
       }
     },
-    "tenant": { "description": "Client identity. A name other than adhoc needs the token file $STATE_DIR/tokens/<tenant> (FR-2); hostres knows no service names.", "type": "string", "minLength": 1, "maxLength": 64 },
-    "class": { "description": "Queue order only: interactive > prod > work > bg. Any tenant may request any class.", "type": "string", "enum": ["interactive", "prod", "work", "bg"] },
+    "tenant": { "description": "Client identity. A name other than adhoc needs the token file $STATE_DIR/tokens/<tenant> (FR-2); hostres knows no service names. The name is also the token file name: it may not contain a slash, a backslash or a dot, and at most 255 bytes, otherwise open fails unauthorized.", "type": "string", "minLength": 1, "maxLength": 64 },
+    "class": { "description": "Queue order only: interactive > prod > work > bg. Tenant adhoc (no token) may not use interactive.", "type": "string", "enum": ["interactive", "prod", "work", "bg"] },
     "gpu": { "type": "string", "enum": ["none", "exclusive"] },
     "mode": { "type": "string", "enum": ["cgroup", "slots"] },
     "resource": { "type": "string", "enum": ["cpu", "mem", "gpu"] },
@@ -66,7 +66,7 @@
       "enum": [
         "client_release", "client_cancel", "session_closed", "session_expired",
         "wait_timeout", "host_reboot", "operator_revoke",
-        "infeasible"
+        "infeasible", "class_not_allowed"
       ]
     },
     "pending_end_reason": {

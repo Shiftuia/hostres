@@ -5,7 +5,8 @@
 -- Identity ids are UUIDv7 as canonical lowercase TEXT (36 chars). Ordering, cursors and fencing use INTEGER seq columns
 -- assigned by the single writer (AUTOINCREMENT: never reused inside this database).
 -- Every enum is a CHECK ... IN (...) with the same values as contracts/v1/common.schema.json. No GLOB, LIKE or regex.
--- Free text exists only as opaque keys, display labels/notes and evidence (never read by a decision):
+-- Free text exists only as opaque keys, display labels/notes and evidence (never read by a decision), except
+-- sessions.tenant and leases.tenant: a bounded name that selects the token file (FR-2) and keys FR-37 and FR-12:
 --   sessions.holder, leases.request_id, leases.holder_label, switches.note,
 --   events.payload_json (validated against contracts/v1/event.schema.json by kind before insert).
 
@@ -85,7 +86,8 @@ CREATE TABLE leases (
                                                           'rejected', 'revoked')),
     end_reason          TEXT    CHECK (end_reason IN ('client_release', 'client_cancel', 'session_closed',
                                                       'session_expired', 'wait_timeout',
-                                                      'host_reboot', 'operator_revoke', 'infeasible')),
+                                                      'host_reboot', 'operator_revoke', 'infeasible',
+                                                      'class_not_allowed')),
     outcome             TEXT    CHECK (outcome IN ('success', 'failure', 'abandoned')),   -- as reported by the client
     enqueued_at_ms      INTEGER NOT NULL,
     granted_at_ms       INTEGER,
@@ -117,6 +119,7 @@ CREATE TABLE leases (
     mem_throttle_alerted_at_ms  INTEGER,
     UNIQUE (session_id, request_id),
     CHECK (cpu_tokens > 0 OR mem_mib > 0 OR gpu <> 'none'),
+    CHECK (class <> 'interactive' OR tenant <> 'adhoc' OR state = 'rejected'),
     -- state <=> columns
     CHECK ((state IN ('queued', 'granted')) = (end_reason IS NULL)),
     CHECK ((state IN ('queued', 'granted', 'draining')) = (ended_at_ms IS NULL)),
@@ -144,7 +147,7 @@ CREATE TABLE leases (
     CHECK (state <> 'expired'   OR end_reason IN ('session_expired', 'host_reboot')),
     CHECK (state <> 'cancelled' OR end_reason IN ('client_cancel', 'session_closed', 'session_expired', 'host_reboot')),
     CHECK (state <> 'timed_out' OR end_reason = 'wait_timeout'),
-    CHECK (state <> 'rejected'  OR end_reason = 'infeasible'),
+    CHECK (state <> 'rejected'  OR end_reason IN ('infeasible', 'class_not_allowed')),
     CHECK (state <> 'revoked'   OR end_reason = 'operator_revoke')
 ) STRICT;
 
