@@ -765,11 +765,19 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		defer timer.Stop()
 	}
 
-	for answered := false; ; answered = true {
-		ch := d.subscribe()
+	// wokenBy is the meminfo check of the commit that woke this poll, nil before the first wake.
+	var wokenBy func() *apiError
+	for {
+		ch, memCheck := d.subscribePoll()
 		// Every commit wakes every long poll, and a view costs a read of the
 		// whole queue: rebuild it only when the commit can change the answer.
-		if !answered || !d.longPollStillIdle(id, sinceRev, deadline) {
+		if wokenBy != nil && d.longPollStillIdle(id, sinceRev, deadline) {
+			// Skipping the view must not hide the host read failure it would have reported.
+			if apiErr := wokenBy(); apiErr != nil {
+				writeAPIError(w, apiErr)
+				return
+			}
+		} else {
 			view, apiErr := readOnce()
 			if apiErr != nil {
 				writeAPIError(w, apiErr)
@@ -786,6 +794,7 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		}
 		select {
 		case <-ch:
+			wokenBy = memCheck
 		case <-timer.C():
 			finalView, finalErr := readOnce()
 			if finalErr != nil {

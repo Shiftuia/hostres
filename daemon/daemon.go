@@ -110,9 +110,11 @@ type Daemon struct {
 	// snap is an immutable committed snapshot swapped atomically by the writer after each commit (R4-6).
 	snap atomic.Pointer[readSnapshot]
 
-	// notifyMu protects the broadcast wakeup channel for long-poll and SSE subscribers.
-	notifyMu sync.RWMutex
-	notifyCh chan struct{}
+	// notifyMu protects the broadcast wakeup channel for long-poll and SSE subscribers,
+	// and the meminfo check that belongs to that channel.
+	notifyMu  sync.RWMutex
+	notifyCh  chan struct{}
+	notifyMem func() *apiError
 
 	// healthMu protects out-of-band failure flags (DB write errors, recovered panics, startup failures, D-Bus reachability).
 	healthMu           sync.RWMutex
@@ -206,6 +208,7 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		notifyCh:            make(chan struct{}),
 		dbWritable:          true,
 	}
+	d.notifyMem = d.newMemCheck()
 	return d, nil
 }
 
@@ -1164,10 +1167,29 @@ func (d *Daemon) subscribe() <-chan struct{} {
 	return ch
 }
 
+// subscribePoll is subscribe for a long poll: it also returns the meminfo check
+// to call after the channel has closed.
+func (d *Daemon) subscribePoll() (<-chan struct{}, func() *apiError) {
+	d.notifyMu.RLock()
+	defer d.notifyMu.RUnlock()
+	return d.notifyCh, d.notifyMem
+}
+
+// newMemCheck reads meminfo once, for whichever caller asks first, and gives all
+// of them that result: the long polls woken by one commit learn of a failing
+// read at the cost of a single read.
+func (d *Daemon) newMemCheck() func() *apiError {
+	return sync.OnceValue(func() *apiError {
+		_, apiErr := d.readMemForCmd()
+		return apiErr
+	})
+}
+
 func (d *Daemon) broadcast() {
 	d.notifyMu.Lock()
 	close(d.notifyCh)
 	d.notifyCh = make(chan struct{})
+	d.notifyMem = d.newMemCheck()
 	d.notifyMu.Unlock()
 }
 
