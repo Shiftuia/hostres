@@ -370,15 +370,25 @@ func allIn(values []string, set map[string]bool) bool {
 func TestDecodersMapIsNotExported(t *testing.T) {
 	dir := filepath.Join(repoRoot, "contractv1")
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("parse %s: %v", dir, err)
+		t.Fatalf("read %s: %v", dir, err)
 	}
-	pkg := pkgs["contractv1"]
-	if pkg == nil {
-		t.Fatalf("no package contractv1 in %s", dir)
+	files := map[string]*ast.File{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, parseErr := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", e.Name(), parseErr)
+		}
+		files[e.Name()] = f
 	}
-	for name, f := range pkg.Files {
+	if len(files) == 0 {
+		t.Fatalf("no non-test Go files in %s", dir)
+	}
+	for name, f := range files {
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.GenDecl:
