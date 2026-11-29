@@ -4,7 +4,7 @@ description: Use when writing, amending, running or debugging the acceptance tes
 ---
 # Acceptance tests
 
-`acceptance/step1` to `acceptance/step5` define "done" for each delivery step and stay as regression tests. Their author is separate from the implementer (ADR 0015): an implementing run never edits `acceptance/`; if a test looks wrong it reports the evidence instead. A comment "pinned rule N" in a step's tests refers to the numbered list in that step's reference file:
+`acceptance/step1` to `acceptance/step5` define "done" for each delivery step and stay as regression tests. A step's delivery gate, the scenarios it must pass and the Faro gate it unlocks, is its row in S-16. Their author is separate from the implementer (ADR 0015): an implementing run never edits `acceptance/`; if a test looks wrong it reports the evidence instead. A comment "pinned rule N" in a step's tests refers to the numbered list in that step's reference file:
 
 | Step | Covers | Reference |
 |---|---|---|
@@ -19,6 +19,7 @@ description: Use when writing, amending, running or debugging the acceptance tes
 - `go test ./acceptance/step2/ -run 'TestPolicyProperties/cgroup/seed=17'` replays one property seed; `-short` cuts property runs and skips the regeneration checks.
 - `make realproc` runs `acceptance/step5/realproc/` against real user systemd (see the systemd-enforcement skill).
 - `TMPDIR` must be short enough for UNIX socket paths.
+- There is one check level. `make check` warns when a package's tests take over 60 s (`scripts/check-test-time.py`); the whole run targets at most 3 min, which nothing checks automatically, so record its wall time in the step report at merge. Revisit test tiers only if the whole run stays above 3 min, and keep complete coverage in the merge gate.
 
 ## Harness rules
 - Each test starts an in-process daemon on unix sockets in a short temp directory with state in `t.TempDir()`, a test-owned fake clock, fake ProcFS and DevFS, and (step 4) fake Systemd, CgroupFS, Watcher and PidWatcher. No network beyond the sockets, no regex.

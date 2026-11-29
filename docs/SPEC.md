@@ -57,7 +57,7 @@ Slots mode is the weaker, explicit fence for hosts without cgroups: a confirmed 
 
 The single writer owns policy, serialized mutations and authoritative kernel reads. Each write publishes an immutable read snapshot after commit; status, metrics and health read it, terminal views read one SQLite snapshot, and an unreadable view answers `503 internal`. A policy panic rolls back and marks health failing while unaffected reads continue. Entropy comes from a source seeded outside transactions.
 
-One clock drives TTLs, the queue, alerts and preparation deadlines: `CLOCK_BOOTTIME` with a timerfd and a timer heap on Linux, Go monotonic time elsewhere. Wall times annotate records and rearm hold and drain alerts after restart. Persisted marks: queue and grant boot marks, published reasons, final waits, retry deadlines, the slots GPU lock delay and pending session ends. The writer commits due work before it answers a call and writes nothing for no-op work. Each writer turn is timed on the boot clock, lock waits and synchronous host reads included and idle time excluded.
+One clock drives TTLs, the queue, alerts and preparation deadlines: `CLOCK_BOOTTIME` with a timerfd and a timer heap on Linux, Go monotonic time elsewhere. Wall times annotate records and rearm hold and drain alerts after restart. Persisted marks: queue and grant boot marks, published reasons, final waits, retry deadlines, the slots GPU lock delay and pending session ends. The writer commits due work before it answers a call and writes nothing for no-op work. Due work and command execution are timed as two separate segments on the boot clock (FR-8), store-lock waits and synchronous host reads included and idle time excluded.
 
 ### Scheduling
 
@@ -71,7 +71,7 @@ Events are immutable and have a fixed severity per kind. Alerts: `gpu_unleased_d
 
 `contracts/v1/*.schema.json` (draft 2020-12, `$id` under `https://hostres.invalid/contracts/v1/`, never fetched) defines every message; `common.schema.json` holds the shared enums, and the DDL `CHECK` lists change with them in the same commit. `contracts/examples/<schema>/` holds instances that must validate and `invalid-*.json` instances that must be rejected; `scripts/check-contracts.py` and the Go contract tests check them. Broker ids are `format: uuidv7` (`boot_id` is `uuid`), times are `date-time`, integers are bounded to signed 64 bits, and every other string is an enum or an opaque bounded string compared whole (`request_id`, secrets, labels, notes, unit names). Memory is in MiB, times in `*_s` or `*_ms`, stall in `*_usec`; versions are `{major, minor, patch}` objects.
 
-HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hostres/` (0700): `hostres.sock` for clients, `admin.sock` for operators, observability on both. Clients send `Hostres-Contract: 1.<minor>` and the daemon echoes it (parsed by splitting on `.`). Session and lease calls use `Authorization: Bearer <session secret>`; session open uses the tenant token; confirm uses live peer evidence instead of a secret. Token files `$STATE_DIR/tokens/<tenant>` are opened relative to the token directory without following symlinks and must be regular, owned by the daemon UID, mode 0600 and at most 4 KiB; they are compared by SHA-256. Agent permissions exclude the admin socket and the token directory.
+HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hostres/` (0700): `hostres.sock` for clients, `admin.sock` for operators, observability on both. Clients send `Hostres-Contract: 1.<minor>`, parsed by splitting on `.` into integers; a missing header is accepted and another major or a malformed value answers `426`. Every reply carries the daemon's own version, `Hostres-Contract: 1.0`, not the requested one. Session and lease calls use `Authorization: Bearer <session secret>`; session open uses the tenant token; confirm uses live peer evidence instead of a secret. Token files `$STATE_DIR/tokens/<tenant>` are opened relative to the token directory without following symlinks and must be regular, owned by the daemon UID, mode 0600 and at most 4 KiB; surrounding whitespace is trimmed, an empty token never matches, and the rest is compared by SHA-256. Routes without a request body reject any body, chunked included, with `400 invalid_request`. Server timeouts bound headers, reads and idle connections; long polls and SSE set their own write deadlines, and an SSE reader that misses its deadline is dropped. Agent permissions exclude the admin socket and the token directory.
 
 | Request → reply | Route (socket) |
 |---|---|
@@ -98,14 +98,14 @@ HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hos
 | 410 | tombstones `session_ended`, `lease_released`, `lease_expired`, `lease_cancelled`, `lease_timed_out`, `lease_revoked`; `cursor_unknown` |
 | 422 | `lease_rejected` (stored lease in `lease_id`, rule in `end_reason`) |
 | 426 | `unsupported_version` |
-| 503 | `daemon_recovering` with `retry_after_s` (FR-20, FR-63) |
-| 500 | `internal` |
+| 503 | `daemon_recovering` with `retry_after_s` (FR-20, FR-63); `internal` when a read view cannot be computed |
+| 500 | `internal` for any other unexpected failure, such as a failed lookup |
 
 Optional lease-view fields are fixed by state: `wait` only in `queued` and `timed_out`; `waited_ms` and `wait_ms_by_reason` in every state but `queued`; `grant` only in `granted` and `draining`; `confirmed_at` only after a confirm; `usage` exactly in `released`, `expired`, and `revoked` after a grant. Every wait reason carries `reason`, `resource`, `short_by`, `blocked_by` and `eta_at`; `resource`, `short_by` and `eta_at` may be null and `blocked_by` empty. A release receipt is `released`, `cancelled` or `draining` (usage null for the last two). A reset receipt has `measured=false`, null counters and kept waits.
 
 **Compatibility.** The major version is the namespace (`v1/` files, `/v1/` routes, `hostres.v1`); the full version is in `health`, `status` and `daemon_started`, and every event row stores its minor. Patch: descriptions and examples. Minor: a new optional request field with a daemon default, a new response field, event kind or opt-in state, a new value of an enum the daemon sends (`wait_reason`, `error_code`, event `kind`, `end_reason`). Major (`v2/`, served beside `/v1` for at least one client release): removing or renaming a field, a new required request field, a new value of an enum the client sends (`class`, `gpu`), or a change of meaning. Requests are `additionalProperties: false`. Clients pin the `v1/` files at one commit, validate every outbound body against the pin, validate fixtures strictly in tests and decode leniently at run time: an unknown wait `reason` becomes `unknown` (keep waiting), an unknown `end_reason` defers to `state`, an unknown `error_code` follows its HTTP class (4xx no retry, 5xx retry), an unknown event `kind` is ignored unless it is a warning or alert. A client whose major is not served gets `unsupported_version`; Faro then reports unhealthy and takes no new leases.
 
-**Validation.** `contractv1` compiles the embedded schemas once. Its decoder buffers at most 1 MiB, validates UTF-8 and surrogate escapes, parses one object with `UseNumber`, and rejects duplicate keys, trailing bytes, number literals over 32 bytes and extreme exponents before schema validation. Formats are checked structurally. Echoed values are at most 64 bytes and a whole error at most 256. Validation precedes defaults and typed population from the same tree. Models are generated models-only into the zero-import leaf `contractv1/types` over `contractv1/enum`; nil nullable pointers marshal explicit null.
+**Validation.** `contractv1` compiles the embedded schemas once. Its decoder buffers at most 1 MiB (a caller may lower, never raise, the bound), validates UTF-8 and surrogate escapes, parses one object with `UseNumber`, and rejects duplicate keys, trailing bytes, number literals over 32 bytes and extreme exponents before schema validation. Formats are checked structurally. Echoed values are at most 64 bytes and a whole error at most 256. Validation precedes defaults and typed population from the same tree. Models are generated models-only into `contractv1/types`, whose only import is the zero-import leaf `contractv1/enum`; nil nullable pointers marshal explicit null. `Timestamp` is a plain string there; `contractv1` parses it and formats every time it sends as canonical UTC RFC 3339 with milliseconds.
 
 **Switches** (audited rows; a key without a row has its default; `status.switches` shows each key once with `source: row | default`):
 
@@ -140,7 +140,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 - **FR-5** A session opened with `bind_peer = true` is bound to the verified socket caller and becomes `expired(peer_exited)` within 1 s after that process exits in steady state. Startup reopens the pidfd from pid and start ticks and applies the recovery gate in FR-63. A peer that cannot be verified opens no session.
 - **FR-6** A client that restarts and heartbeats with its stored session id and secret within `ttl_s` keeps the session and all its leases; no lease changes state.
 - **FR-7** A wall-clock step of any size, forward or backward, changes no deadline and makes no write fail: no DDL `CHECK` compares two wall-clock columns, and decisions use boot-clock durations and marks or `seq` (S-10). GC keeps a wall-clock retention cutoff; a forward step only drops old history sooner.
-- **FR-8** A writer stall > 1 s extends every active session's expiry by the stall and emits `writer_stall`. Measure blocked writer time, excluding idle time. No session expires because of the stall.
+- **FR-8** A writer stall > 1 s extends every active session's expiry by the stall and emits `writer_stall`. Measure blocked writer time, excluding idle time, separately for the due-work segment and for the command segment of a turn; each segment ends before the clock is read for the next due-work or command decision, and the threshold applies per segment. The extensions and the `writer_stall` event commit in one transaction before the writer makes its next TTL decision. No session expires because of the stall.
 - **FR-9** Committed lease, event and switch `seq` values strictly increase in their respective sequences and are never reused in one database across restarts. An invisible rolled-back sequence may be reused. UUIDv7 identifies broker records. Every start creates a new `instance_id`.
 
 ### Leases
@@ -201,7 +201,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 - **FR-65** Every state change is committed to SQLite before the reply or event that reports it.
 - **FR-66** Slice emptiness is detected from `cgroup.events` `populated` changes within 1 s.
 - **FR-67** A failed writer commit stops admission and makes the daemon exit with an error. After a failed grant commit, the replacement daemon reconciles the committed lease and surviving slice before scheduling (S-4).
-- **FR-68** Reconcile surviving slices after a failed preparation or process restart and every 10 min in steady state, excluding the slice currently being prepared. Watcher hints and 10 s lease reinspection also drive steady-state verification, drain cleanup and charged-orphan cleanup. Phase B itself releases no charge.
+- **FR-68** Reconcile surviving slices after a failed preparation or process restart and every 10 min in steady state, excluding the slice currently being prepared. The first steady-state pass after `reclaim_done` covers every charged lease and every recorded orphan. After it, watcher hints and the recurring 10 s pass cover charged leases and charged orphans (verification, drain completion and orphan cleanup); an uncharged orphan waits for the 10 min reconcile. Phase B itself releases no charge.
 
 ### Switches, config, operator, security
 - **FR-70** Setting `pause_<class>` to 1 stops grants for that class; its queued leases show `class_paused`; holders, heartbeats and releases continue.
@@ -213,7 +213,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 
 ### Modes and hosts
 - **FR-76** The mode comes only from the config (`cgroup` or `slots`); a config without it fails to load.
-- **FR-77** Mode is fixed at startup. Unavailable cgroup prerequisites give degraded health and prevent affected grants. When D-Bus is unavailable at startup, phase B retries every 5 s, status is degraded, and service follows FR-63. Losing an established manager connection or detecting its identity change is fatal and stops admission until a restart.
+- **FR-77** Mode is fixed at startup. Unavailable cgroup prerequisites give degraded health and prevent affected grants. If the initial user-bus dial fails, `hostres daemon` exits non-zero before phase A and its unit restarts it. When the bus is connected but the manager's calls fail at startup, phase B retries every 5 s, status is degraded, and service follows FR-63. Losing an established manager connection or detecting its identity change is fatal and stops admission until a restart.
 - **FR-78** In slots mode the daemon serves the same contract with null slice, weight and memory-limit fields; Σ charged `cpu_tokens` ≤ C; `hostres run` runs cmd directly.
 - **FR-79** Every record on the wire carries `host_id`.
 
@@ -255,16 +255,16 @@ Each scenario runs on fake wall and boot clocks (steered independently), fake Sy
 A payload of an 8-token lease running `hostres run --gpu exclusive` without the GPU exits 65 with zero daemon requests, while an interactive waiter reserves cpu, mem and gpu and is granted in the tick its blocker ends. **S-1b:** a lease that declared the GPU up front runs the nested command in place.
 
 ### S-2 · Post-placement fencing (FR-17, FR-20, FR-21)
-**2a:** a lease that expired before its unit started is denied at confirm (`410`, one `lease_confirm_denied`, exit 77, no exec), even though systemd re-created its slice. **2b:** a confirmed lease drains with its charge at expiry and ends `expired` with usage within 1 s of the slice emptying. **2c:** confirm and expiry in either order give exactly 2a or 2b. **2d:** a confirm from `app.slice` gets `403 not_placed`. **2e (slots):** 2b ends at once with no drain, and an expired GPU lease starts the lock delay.
+**2a:** a lease that expired before its unit started is denied at confirm (`410 lease_expired`, one `lease_confirm_denied {cause: not_granted, lease_state: expired}`, exit 77, no exec), even though systemd re-created its slice. **2b:** a confirmed lease drains with its charge at expiry and ends `expired` with usage within 1 s of the slice emptying. **2c:** confirm and expiry in either order give exactly 2a or 2b. **2d:** a confirm from `app.slice` gets `403 not_placed` with `lease_confirm_denied {cause: not_placed}`, and the lease and its `rev` stay unchanged. **2e (slots):** 2b ends at once with no drain, and an expired GPU lease starts the lock delay.
 
 ### S-3 · Lost D-Bus reply, live recovery (FR-48, FR-49)
-A start whose reply and `JobRemoved` are lost is inspected after 8 s and granted when the slice is right; heartbeats and releases commit within 100 ms during the wait. **3b:** wrong properties are corrected once and re-inspected. **3c:** no slice gives `enforcement_unavailable`, one `enforcement_error` and a 5 s retry. **3d:** a release during the wait cancels at once and the empty slice is stopped. **3e:** a leftover slice answering `UnitExists` is adopted.
+A start whose reply and `JobRemoved` are lost is inspected after 8 s and granted when the slice is right; heartbeats and releases commit within 100 ms during the wait. **3b:** wrong properties are corrected once and re-inspected. **3c:** no slice gives `enforcement_unavailable`, exactly one `enforcement_error {operation: job_wait}` and a second attempt 5 s later, which grants once systemd succeeds. **3d:** a release during the wait cancels at once and the empty slice is stopped. **3e:** a leftover slice answering `UnitExists` is adopted.
 
 ### S-4 · Failed grant commit and restart (FR-67)
 A failed grant commit leaves the lease queued, stops all further grants, preparations and stops, and exits; a same-boot restart cleans up the verified empty slice and grants the lease, or keeps the charge of a populated or unreadable leftover.
 
 ### S-5 · Cancel by session and request id (FR-15, FR-24)
-Replay then release `abandoned` cancels a queued lease, releases or drains a granted one, repeats idempotently with `replay=true`, and makes a delayed original submit return the terminal view without a new row.
+**5a:** replay then release `abandoned` cancels a queued lease, repeats idempotently with `replay=true`, and makes a delayed original submit return the terminal view without a new row. **5b:** when the submit never landed, the replay creates the lease, which may be granted at once; the release ends it `cancelled` or `released`, and a unit the client's racing start launched from that grant is denied at confirm as in 2a. **5c:** a granted, confirmed lease drains with `client_release`; after its slice empties it is `released`, and a replayed release returns `released` with `usage`.
 
 ### S-6 · variants replay after a lost reply (FR-10, FR-14)
 Resending the stored request bytes returns the same lease, no `idempotency_conflict` and an unchanged `wait_deadline_at`; the engine's own deadline cancels by request.
@@ -273,7 +273,7 @@ Resending the stored request bytes returns the same lease, no `idempotency_confl
 The old secret still reads the draining lease of an expired session; the same `request_id` in a new session is a new lease; a unit started for the old cached grant is denied at confirm.
 
 ### S-8 · Try once behind a preparation (FR-14, FR-33, FR-35)
-A try-once request waits only `grant_preparing` behind another preparation and is not timed out by its own; it ends with its whole queued time under `grant_preparing`. **8b–8e:** it times out at once when it does not fit, at 10 s of waited time when preparations hang or another request goes first, and after its own failed preparation.
+A try-once request waits only `grant_preparing` behind another 8 s preparation and is not timed out by its own 8 s preparation; it is granted after about 16 s with `wait_ms_by_reason = {grant_preparing: ~16000}`, equal to `waited_ms`. **8b–8e:** it times out at once when it does not fit, at 10 s of waited time when preparations hang or another request goes first, and after its own failed preparation.
 
 ### S-9 · Restart while D-Bus is down (FR-21, FR-63, FR-77)
 Phase A renews sessions with no state change and degraded health; heartbeats, reads and submits work, confirm answers 503 (exit 69 after 30 s), releases defer, and queue timeouts continue; after phase B every ending is decided from fresh evidence.
@@ -285,16 +285,26 @@ A 1 h backward wall step at any point fails no commit and changes no waited time
 Every holding-to-terminal event carries usage equal to the terminal view's, atomically with the state and receipt; no other transition carries usage; clients read `rev` and `confirmed_at` from the view.
 
 ### S-12 · Lookup by request across session expiry (FR-25, FR-27)
-After a lost submit reply and session expiry, the lookup by request with the old secret returns the terminal view and changes nothing; it answers 404 for a key that never landed, 401 for a wrong secret, and works for 180 days.
+After a lost submit reply and session expiry, the lookup by request with the old secret returns the terminal view and changes nothing; a submit with the old secret answers `410 session_ended`. The lookup answers `404 unknown_lease` for a key that never landed and 401 for a wrong or another session's secret; it still answers 200 at 179 days, and after 181 days and a GC run `404 unknown_session`.
 
 ### S-13 · Reset receipt when the slice is gone (FR-61, FR-62, FR-87)
-A reboot ends every session and charged lease `host_reboot` with reset receipts in one phase-A transaction and no host read. **13b:** in the same boot, a slice that vanished during downtime stays charged through phase B and ends with a reset receipt in the first steady-state pass. **13c:** an unreadable `cpu.stat` gives a reset receipt.
+A reboot ends every session and charged lease `host_reboot` with reset receipts in one phase-A transaction. Phase A reads the boot id and manager identity before that transaction and makes no cgroupfs read or D-Bus call for the reset leases. A failed reset commit publishes no state, receipt or event; the daemon exits and a fresh start commits exactly one of each. **13b:** in the same boot, a slice that vanished during downtime stays charged through phase B and ends with a reset receipt in the first steady-state pass. **13c:** an unreadable `cpu.stat` gives a reset receipt.
 
 ### S-14 · Restart close to the timeout (FR-14, FR-39)
 A same-boot restart folds the downtime under `daemon_recovering` and times the lease out in the first pass after phase A, however many restarts happened; a reboot cancels with nothing folded; a wall step changes nothing.
 
 ### S-15 · Confirm waits for slice verification (FR-20, FR-62, FR-63)
-A slice re-created with defaults during recovery answers confirm 503 until phase B corrects and verifies it; then the next `hostres exec` retry succeeds. **15b:** recovery past 30 s gives exit 69. **15c:** a live removal unverifies at once until re-verified. **Seam:** ProcFS and PidWatcher never run inside a write transaction, and a peer with mismatched start ticks records `peer_exited`, deferred past phase B.
+A slice re-created with defaults during recovery answers confirm 503 until phase B corrects and verifies it; then the next `hostres exec` retry succeeds. **15b:** recovery past 30 s gives exit 69. **15c:** a live removal unverifies at once until re-verified. **Seam:** PidWatcher and every ProcFS read except `/proc/meminfo` and the pinned peer's `/proc/<pid>/cgroup` (which the deciding writer reads itself, ADR 0006) never run inside a write transaction, and a peer with mismatched start ticks records `peer_exited`, deferred past phase B.
 
-### S-16 · Host verification gate
-`make realproc` passes on the host with every `TestReal*` passing and none skipped. Installation needs `hostres.service` running with health `ok`, and a no-client pilot exercises status, metrics and unleased GPU scanning before any client migrates.
+### S-16 · Delivery gates
+A delivery step ends only when its row passes on that step's build; Faro's prerequisite checks run the same rows.
+
+| Step | Must pass | Faro gate |
+|---|---|---|
+| 1 | contract test: schemas, every example, enums = DDL, no `pattern` | H1, Faro step 1 |
+| 2 | migration up/down; policy property tests (NFR-6); S-8 and S-14 at policy level | — |
+| 3 | slots daemon and Go client: S-2e, S-5, S-6, S-7, S-10, S-11 without `draining`, S-12, S-13 steps 1–3, S-14 | H3, Faro step 7 (fake and slots tests) |
+| 4 | cgroup mode on fakes and `hostres exec`: S-1 (nested check through `Inherited().Covers`), S-2a–d, S-3, S-4, S-8, S-9, S-11, S-13, S-15; unleased GPU scan (FR-52), throttle warning (FR-89), same-boot manager reset (FR-61) | H4, Faro step 8 |
+| 5 | `make realproc` on the host with every `TestReal*` passing and none skipped (S-2a, S-2b and S-15's confirm on real systemd; S-1's exit 65 through `hostres run`); `hostres.service` installed with health `ok` | H5; prerequisite for Faro's real-host work (currently its steps 10 and 14) |
+
+After installation a no-client pilot exercises status, metrics and the unleased GPU scan before any client migrates. Faro's own requirements map here: its requirement 42 to FR-30 and FR-35, 44 to FR-50, 45 to FR-87 and 46 to FR-76; FR-6 and FR-26 are Faro-facing too.

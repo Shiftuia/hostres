@@ -15,7 +15,7 @@ Normative: the wire contract and FR-1 to FR-27 in `docs/SPEC.md`, INV-18 and INV
 
 ## Retry safety
 - Proven pre-delivery dial failures retry: backoff 1 s, 2 s, 2 s (5 s total), then `ErrUnavailable`.
-- An explicit `503 daemon_recovering` retries after the server's `retry_after_s` within a 30 s recovery budget, which does not start on a healthy long poll.
+- An explicit `503 daemon_recovering` retries after the server's `retry_after_s`, clamped to 1–30 s, within a 30 s recovery budget, which does not start on a healthy long poll.
 - After ambiguous delivery, retry only idempotent calls: reads, submit replay, release, confirm, heartbeat and close. Session open, switch writes and revoke return `ErrOutcomeUnknown`.
 - All waits run on the injected clock.
 
