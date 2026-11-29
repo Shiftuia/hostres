@@ -15,3 +15,7 @@ Input: `docs/reviews/0022-f2-step4m-verify.md`. Use the simplest fix it gives fo
 - Fix items 1 and 2.
 - Environment: use `TMPDIR=/home/shiftuia/.hermes/cache/scratch` and `GOFLAGS=-count=1`. Never open `~/dev/services/_secrets` or any `.env` file.
 - Run `make check` three times. Commit and push `f2-step4`. If `make check` fails only because a test contradicts the ADR, commit anyway and say so.
+
+## Addendum (00:40): second intermittent failure, found in 1 of 5 full runs at 70d6f32
+`TestTerminalReleaseRecordsThrottleAfterPhaseBSample` (`amend4i_test.go:69`) failed with: release returned HTTP 500 `{"code":"internal","message":"daemon stopping"}`, where 200 was expected after phase B.
+- **Implementer:** find out why a release request during or after phase B sees `daemon stopping`. If it is a daemon bug, for example a stop flag or context left over from the previous incarnation, or a request accepted before the restart finished, fix it. If it is the test's timing, say so with evidence; do not edit the test.

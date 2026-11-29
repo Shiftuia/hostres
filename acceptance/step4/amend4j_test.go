@@ -160,7 +160,9 @@ func TestTerminalPopulationRecheckedBeforeFreeingGPU(t *testing.T) {
 				}
 
 				h.host.unitExits(slice, "new.scope")
-				h.clk.Advance(10 * time.Second) // a replaced directory may have lost its watch
+				if replace {
+					h.host.hintCgroupEvents(slice)
+				}
 				wantState(t, h.awaitState(f, id, end), end, reason)
 				v := checkTerminalEvent(t, h, f, id, event, "draining")
 				if replace {

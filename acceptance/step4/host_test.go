@@ -59,6 +59,8 @@ type jobPlan struct {
 	inspectGate chan struct{}
 	// Hold the sampled properties of one GetUnitProperties call before delivering them.
 	inspectReply *inspectionReplyGate
+	// Install a reply gate for the next read after each successful property correction.
+	inspectReplyAfterSet *inspectionReplyGate
 	// stopGate (by name, or from a queued plan): StopUnit of the unit blocks until it is closed or its ctx ends.
 	stopGate    chan struct{}
 	stopJobGate chan struct{} // delay the job result after the stop took effect
@@ -528,6 +530,13 @@ func (f *fakeHost) unitExitsUnseen(slice, unit string) {
 		f.setPopulatedLocked(dir, false)
 	}
 	f.notifyLocked()
+}
+
+// hintCgroupEvents delivers a population hint even if the old directory's watch was lost.
+func (f *fakeHost) hintCgroupEvents(slice string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.watcher.sendLocked(daemon.CgroupEvent{Path: slicePath(slice) + "/cgroup.events"})
 }
 
 // removeSlice is a slice that disappears behind the daemon's back (an operator, a manager hiccup): the unit and
@@ -1101,6 +1110,10 @@ func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, runtime
 		s.applyLocked(u, c.props)
 		if dir := slicePath(name); f.dirs[dir] && !f.kernelStuck[name] {
 			f.writeLimitsLocked(dir, *u)
+		}
+		if plan := f.plans[name]; plan.inspectReplyAfterSet != nil {
+			plan.inspectReply = plan.inspectReplyAfterSet
+			f.plans[name] = plan
 		}
 	}
 	f.notifyLocked()
