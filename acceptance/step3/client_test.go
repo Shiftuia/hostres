@@ -622,17 +622,17 @@ func TestClientAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := ctxT(t)
-	rec, err := a.SetSwitch(ctx, contractv1.SwitchSet{Key: contractv1.SwitchKeyPauseWork, Value: 1, Actor: contractv1.ActorCli,
+	rec, err := a.SetSwitch(ctx, contractv1.SwitchSet{Key: contractv1.SwitchKeyPauseWork, Value: 1, Actor: "cli",
 		ReasonCode: contractv1.ReasonCodeTest})
 	if err != nil || rec.Source != "row" || rec.Value != 1 {
 		t.Fatalf("SetSwitch: %+v, %v", rec, err)
 	}
 	f := h.open("faro", 600)
 	Q := str(t, h.submitOK(f, leaseReq("Q", "work", 1, 0, "none")), "lease_id")
-	v, err := a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest})
+	v, err := a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: "cli", ReasonCode: contractv1.ReasonCodeTest})
 	if err != nil || v.State != contractv1.LeaseStateRevoked {
 		t.Fatalf("Revoke: %+v, %v", v, err)
 	}
-	_, err = a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: contractv1.ActorCli, ReasonCode: contractv1.ReasonCodeTest})
+	_, err = a.Revoke(ctx, uuid.MustParse(Q), contractv1.RevokeRequest{Actor: "cli", ReasonCode: contractv1.ReasonCodeTest})
 	wantCode(t, err, contractv1.ErrorCodeLeaseRevoked)
 }

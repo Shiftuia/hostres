@@ -84,6 +84,8 @@ type harness struct {
 	runDone   chan runResult
 	cli, adm  *http.Client
 	logSink   io.Writer // when set, daemon.Options.Logger writes JSON lines here
+
+	wrapProcFS func(fs.FS) fs.FS
 }
 
 // shortDir makes a directory for the sockets with a path well under the 108-byte sun_path limit.
@@ -161,6 +163,9 @@ func (h *harness) openStore() {
 
 func (h *harness) options() daemon.Options {
 	var proc fs.FS = procFS(h.bootID)
+	if h.wrapProcFS != nil {
+		proc = h.wrapProcFS(proc)
+	}
 	if h.gate != nil {
 		h.gate.inner = proc
 		proc = h.gate

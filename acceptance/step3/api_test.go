@@ -59,7 +59,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 		},
 		"unsupported_version": func(t *testing.T) {
 			h := newHarness(t)
-			wantErr(t, h.doHeader(clientSocket, "GET", "/v1/health", "", "", nil, "health.schema.json", "2.0"), "unsupported_version")
+			wantErr(t, h.doHeader(clientSocket, "GET", "/v1/health", "", "", nil, "health.schema.json", "999.0"), "unsupported_version")
 		},
 		"unknown_session": func(t *testing.T) {
 			h := newHarness(t)
