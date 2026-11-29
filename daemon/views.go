@@ -107,6 +107,11 @@ func (s *readSnapshot) hasDueWork(nowBootMs int64) bool {
 	return s.nextDueBootMs > 0 && nowBootMs >= s.nextDueBootMs
 }
 
+// hasDueGPUScan is set only in cgroup mode with a GPU, where scans are scheduled.
+func (s *readSnapshot) hasDueGPUScan(nowBootMs int64) bool {
+	return s.hasGPU && s.nextGPUScanBootMs > 0 && nowBootMs >= s.nextGPUScanBootMs
+}
+
 type persistedReason struct {
 	Reason    enum.WaitReason `json:"reason"`
 	Resource  *enum.Resource  `json:"resource,omitempty"`

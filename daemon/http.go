@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,8 +254,7 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	// Step-4 pinned rule 12: run a due GPU scan outside the writer before answering read views on a deaf clock.
-	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasGPU &&
-		snap.nextGPUScanBootMs > 0 && nowBootMs >= snap.nextGPUScanBootMs {
+	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasDueGPUScan(nowBootMs) {
 		gen := d.gpuScanGenSeq.Add(1)
 		samples, gerr := scanGPUHolders(d.opts.ProcFS)
 		res := d.sendWriter(ctx, writerReq{
@@ -764,20 +764,24 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		defer timer.Stop()
 	}
 
-	for {
+	for answered := false; ; answered = true {
 		ch := d.subscribe()
-		view, apiErr := readOnce()
-		if apiErr != nil {
-			writeAPIError(w, apiErr)
-			return
-		}
-		if waitS == 0 || !hasSinceRev || view.Rev > sinceRev {
-			writeJSON(w, http.StatusOK, view)
-			return
-		}
-		if d.opts.Clock.Boot() >= deadline {
-			writeJSON(w, http.StatusOK, view)
-			return
+		// Every commit wakes every long poll, and a view costs a read of the
+		// whole queue: rebuild it only when the commit can change the answer.
+		if !answered || !d.longPollStillIdle(id, sinceRev, deadline) {
+			view, apiErr := readOnce()
+			if apiErr != nil {
+				writeAPIError(w, apiErr)
+				return
+			}
+			if waitS == 0 || !hasSinceRev || view.Rev > sinceRev {
+				writeJSON(w, http.StatusOK, view)
+				return
+			}
+			if d.opts.Clock.Boot() >= deadline {
+				writeJSON(w, http.StatusOK, view)
+				return
+			}
 		}
 		select {
 		case <-ch:
@@ -809,6 +813,24 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 			return
 		}
 	}
+}
+
+// longPollStillIdle reports, from the published snapshot alone, that a woken
+// long poll has nothing to answer and nothing to drive: the lease is still
+// active at a revision the caller has seen, its deadline is ahead, no deadline
+// work is waiting for a read to run it, and views are still computable. An
+// ended lease leaves the snapshot, so its poll reads it again.
+func (d *Daemon) longPollStillIdle(id string, sinceRev int, deadline time.Duration) bool {
+	now := d.opts.Clock.Boot()
+	if now >= deadline || d.hasPanicFailure() {
+		return false
+	}
+	snap := d.snap.Load()
+	if snap == nil || snap.hasDueWork(now.Milliseconds()) || snap.hasDueGPUScan(now.Milliseconds()) {
+		return false
+	}
+	i := slices.IndexFunc(snap.activeLeases, func(l store.Lease) bool { return l.ID == id })
+	return i >= 0 && int(snap.activeLeases[i].Rev) <= sinceRev
 }
 
 func (d *Daemon) httpReleaseLease(w http.ResponseWriter, r *http.Request, id string) {
