@@ -28,10 +28,7 @@ Updated on every merge to `main`. The 2026-11-29 step-4 merge is `362dbcc`. The 
 ## Known defects
 No major defect is recorded as open. Rare failures with an X id, including the D-105 post-crash close/release race (X-5), are kept in the [failure register](exotic-failures.md). Line numbers are as of 2026-11-29.
 
-- **K-3** (minor): On a unit stop the command receives SIGTERM twice, from systemd and forwarded by `hostres exec`. `cli/process.go:53`. Fix: state in FR-21 that commands must tolerate a repeated SIGTERM. Source: review 0025 (F3).
-- **K-4** (minor): SIGHUP or SIGINT sent only to `hostres exec` is swallowed and never reaches the command. `cli/exec.go:58`, `cli/process.go:45`. Fix: state in FR-21 that these signals must reach the whole unit or process group. Source: review 0025 (F3).
 - **K-6** (minor): A late removal notification for an earlier slice of the same name can fail a running preparation, which raises `enforcement_error` and delays the grant by 5 s (a try-once request times out). `daemon/cgroup_worker.go:343`, `daemon/writer_cgroup.go:1325`. Fix: when the notification generation is the only failed check, inspect again at once without the alert or retry mark. Source: review 0011 (residue noted as R7-7 in `acceptance/step4/amend4a5_test.go:677`).
-- **K-9** (minor): Retrying a denied confirm after a lost reply records and counts a second `lease_confirm_denied` warning. `daemon/writer.go:2917`. Fix: state in FR-20 that every denied attempt is recorded, including client retries. Source: review 0009.
 
 ## Not verified
 `make check` uses fake host ports. `make realproc` runs an in-process test daemon against the real user systemd. Below, `H` means `curl -s -H 'Hostres-Contract: 1.0' --unix-socket "$XDG_RUNTIME_DIR/hostres/hostres.sock"`. "Proposed" marks an owner that no step or gate names yet.
