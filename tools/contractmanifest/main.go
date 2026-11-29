@@ -1,6 +1,8 @@
-// Command contractmanifest ties the contract version to the schema content.
+// Command contractmanifest ties the contract version to the contract content.
 // contracts/manifest.json records the version and one canonical hash per schema
-// file, so a schema cannot change without someone choosing a version bump.
+// file, so a schema cannot change without being recorded. A file under
+// contracts/ that differs from the released contract also needs a version above
+// the released one; which bump it needs is for review.
 //
 // Usage:
 //
@@ -10,6 +12,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -24,7 +28,14 @@ import (
 	"strings"
 )
 
-const manifestPath = "contracts/manifest.json"
+const (
+	contractsDir = "contracts"
+	manifestName = "manifest.json"
+	manifestPath = contractsDir + "/" + manifestName
+
+	recordHint = "Classify the change by the versioning rule of the wire contract, then run " +
+		"`make contract-manifest BUMP=patch|minor|major`"
+)
 
 type version struct {
 	Major int `json:"major"`
@@ -33,6 +44,14 @@ type version struct {
 }
 
 func (v version) String() string { return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch) }
+
+func (v version) above(other version) bool {
+	return cmp.Or(
+		cmp.Compare(v.Major, other.Major),
+		cmp.Compare(v.Minor, other.Minor),
+		cmp.Compare(v.Patch, other.Patch),
+	) > 0
+}
 
 func (v version) bump(level string) (version, error) {
 	switch level {
@@ -53,13 +72,13 @@ type manifest struct {
 }
 
 func main() {
-	if err := run(".", os.Args[1:], os.Stdout); err != nil {
+	if err := run(".", os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "contract manifest:", err)
 		os.Exit(1)
 	}
 }
 
-func run(root string, args []string, stdout io.Writer) error {
+func run(root string, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: contractmanifest check | update -bump patch|minor|major")
 	}
@@ -76,7 +95,7 @@ func run(root string, args []string, stdout io.Writer) error {
 	}
 	switch args[0] {
 	case "check":
-		return check(root)
+		return check(root, stderr)
 	case "update":
 		return update(root, level, stdout)
 	default:
@@ -84,40 +103,51 @@ func run(root string, args []string, stdout io.Writer) error {
 	}
 }
 
-func check(root string) error {
-	m, err := load(root)
+func check(root string, warnings io.Writer) error {
+	m, current, err := workingTree(root)
 	if err != nil {
 		return err
 	}
-	current, err := hashSchemas(root)
+	if stale := differences(m.Schemas, schemasOf(current), "not in the manifest"); len(stale) > 0 {
+		return fmt.Errorf("%s (version %s) is stale:\n  %s\n%s",
+			manifestPath, m.Version, strings.Join(stale, "\n  "), recordHint)
+	}
+	base, reason, err := baseRelease(root)
 	if err != nil {
 		return err
 	}
-	if stale := differences(m.Schemas, current); len(stale) > 0 {
-		return fmt.Errorf("%s (version %s) is stale:\n  %s\n"+
-			"Classify the change by the versioning rule of the wire contract, then run %s",
-			manifestPath, m.Version, strings.Join(stale, "\n  "), "`make contract-manifest BUMP=patch|minor|major`")
+	if base == nil {
+		_, err = fmt.Fprintf(warnings, "contract manifest: version %s not compared: %s\n", m.Version, reason)
+		return err
+	}
+	if changed := differences(base.content, current, "added"); len(changed) > 0 && !m.Version.above(base.version) {
+		return fmt.Errorf("contract content differs from commit %s, so the version must be above %s, not %s:\n  %s\n%s",
+			base.commit, base.version, m.Version, strings.Join(changed, "\n  "), recordHint)
 	}
 	return nil
 }
 
 func update(root, level string, stdout io.Writer) error {
-	m, err := load(root)
+	m, current, err := workingTree(root)
 	if err != nil {
 		return err
 	}
-	current, err := hashSchemas(root)
-	if err != nil {
-		return err
-	}
-	if len(differences(m.Schemas, current)) == 0 {
-		return fmt.Errorf("no schema differs from %s; the version stays %s", manifestPath, m.Version)
+	schemas := schemasOf(current)
+	if len(differences(m.Schemas, schemas, "not in the manifest")) == 0 {
+		// Only schemas are recorded; the released contract shows that another file needs a bump.
+		base, _, err := baseRelease(root)
+		if err != nil {
+			return err
+		}
+		if base == nil || m.Version.above(base.version) || maps.Equal(base.content, current) {
+			return fmt.Errorf("nothing to record in %s; the version stays %s", manifestPath, m.Version)
+		}
 	}
 	next, err := m.Version.bump(level)
 	if err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(manifest{Version: next, Schemas: current}, "", "  ")
+	raw, err := json.MarshalIndent(manifest{Version: next, Schemas: schemas}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -128,11 +158,39 @@ func update(root, level string, stdout io.Writer) error {
 	return err
 }
 
-func load(root string) (manifest, error) {
-	raw, err := os.ReadFile(filepath.Join(root, manifestPath))
+// workingTree reads the manifest and hashes the covered files under contracts/.
+func workingTree(root string) (manifest, map[string]string, error) {
+	dir := os.DirFS(filepath.Join(root, contractsDir))
+	files := map[string][]byte{}
+	err := fs.WalkDir(dir, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		files[name], err = fs.ReadFile(dir, name)
+		return err
+	})
 	if err != nil {
-		return manifest{}, err
+		return manifest{}, nil, err
 	}
+	raw, ok := files[manifestName]
+	if !ok {
+		return manifest{}, nil, fmt.Errorf("%s: %w", manifestPath, fs.ErrNotExist)
+	}
+	m, err := parse(raw)
+	if err != nil {
+		return manifest{}, nil, err
+	}
+	content, err := hashContent(files)
+	if err != nil {
+		return manifest{}, nil, err
+	}
+	if len(schemasOf(content)) == 0 {
+		return manifest{}, nil, errors.New("no schema files under contracts/")
+	}
+	return m, content, nil
+}
+
+func parse(raw []byte) (manifest, error) {
 	var m manifest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -145,30 +203,41 @@ func load(root string) (manifest, error) {
 	return m, nil
 }
 
-// hashSchemas hashes every schema of every contract namespace, keyed by its
-// slash path below contracts/.
-func hashSchemas(root string) (map[string]string, error) {
-	paths, err := filepath.Glob(filepath.Join(root, "contracts", "v*", "*.schema.json"))
-	if err != nil {
-		return nil, err
-	}
-	if len(paths) == 0 {
-		return nil, errors.New("no schema files under contracts/")
-	}
-	out := make(map[string]string, len(paths))
-	for _, p := range paths {
-		key := filepath.Base(filepath.Dir(p)) + "/" + filepath.Base(p)
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
+// isSchema reports whether the slash path below contracts/ is a schema of a
+// contract namespace.
+func isSchema(name string) bool {
+	namespace, file, ok := strings.Cut(name, "/")
+	return ok && strings.HasPrefix(namespace, "v") && !strings.Contains(file, "/") &&
+		strings.HasSuffix(file, ".schema.json")
+}
+
+// hashContent hashes the covered files, keyed by their slash path below
+// contracts/. Everything a client can pin is covered: all but the manifest
+// itself and the Go code that embeds the schemas. A schema is hashed by its
+// parsed document; any other file, examples included, byte for byte.
+func hashContent(files map[string][]byte) (map[string]string, error) {
+	out := make(map[string]string, len(files))
+	for name, raw := range files {
+		switch {
+		case name == manifestName || strings.HasSuffix(name, ".go"):
+		case isSchema(name):
+			sum, err := canonicalHash(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			out[name] = sum
+		default:
+			sum := sha256.Sum256(raw)
+			out[name] = hex.EncodeToString(sum[:])
 		}
-		sum, err := canonicalHash(raw)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", key, err)
-		}
-		out[key] = sum
 	}
 	return out, nil
+}
+
+func schemasOf(content map[string]string) map[string]string {
+	out := maps.Clone(content)
+	maps.DeleteFunc(out, func(name, _ string) bool { return !isSchema(name) })
+	return out
 }
 
 // canonicalHash is independent of layout and key order: the document is parsed
@@ -191,12 +260,14 @@ func canonicalHash(raw []byte) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func differences(recorded, current map[string]string) []string {
+// differences names the files whose hash differs between two states, calling a
+// file that only the current one has by the added label.
+func differences(recorded, current map[string]string, added string) []string {
 	var out []string
 	for _, key := range slices.Sorted(maps.Keys(current)) {
 		switch old, ok := recorded[key]; {
 		case !ok:
-			out = append(out, key+": not in the manifest")
+			out = append(out, key+": "+added)
 		case old != current[key]:
 			out = append(out, key+": changed")
 		}

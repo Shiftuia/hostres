@@ -29,7 +29,7 @@ Normative: the wire contract and FR-1 to FR-27 in `docs/SPEC.md`, INV-18 and INV
 ## Outage and versions
 - While the broker is down a client waits or applies its own fallback and alerts through its own channel; existing workloads keep running.
 - Compare `health.contract_version.major` with the pinned major and take no new leases on a mismatch. Send `Hostres-Contract` with the wire namespace; `426` means it is not served.
-- Classify every schema change as patch, minor or major (the rule in `docs/SPEC.md`, ADR 0017), record it with `make contract-manifest BUMP=<level>`, then `make contracts`. A new value in an enum that the lenient decoder does not open is major.
+- Classify every contract change, examples included, as patch, minor or major (the rule in `docs/SPEC.md`, ADR 0017), record it with `make contract-manifest BUMP=<level>`, then `make contracts`. The gate only demands a version above the released one (merge base with `origin/main`, else the last tag); review judges the level. A new value in an enum that the lenient decoder does not open is major.
 
 ## Go client (`client`)
 - `client.New(Options)` takes endpoint, clock, timeout and retry policy; the default endpoint is `HOSTRES_ENDPOINT` or `unix://$XDG_RUNTIME_DIR/hostres/hostres.sock`. `NewAdmin` targets `admin.sock`.

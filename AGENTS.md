@@ -4,7 +4,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 
 ## Commands
 - `make check` — the merge gate. Run it before every commit with `GOFLAGS=-count=1` and a short `TMPDIR` (UNIX socket paths). It regenerates contracts and queries and fails on drift, runs doccheck, then vet, golangci-lint, the strict step-4 latency gate, `go test -race ./...` with per-package time warnings, and the contract checker.
-- `make contract-manifest BUMP=patch|minor|major` records a schema change under a new contract version (`contracts/manifest.json`); `make check` fails without it.
+- `make contract-manifest BUMP=patch|minor|major` records a contract change under a new version (`contracts/manifest.json`); `make check` fails without it when a schema, example or fixture differs from `origin/main` (fetch it and the tags first).
 - `make contracts` regenerates `contractv1/` from `contracts/v1/` and the manifest version; `make queries` regenerates `store/` with sqlc. Never edit generated files by hand.
 - `make realproc` runs the real-systemd suite on the host (read the systemd-enforcement skill first).
 - `go run ./tools/doccheck` checks only the documentation rules.
