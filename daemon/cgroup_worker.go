@@ -1139,8 +1139,24 @@ func (d *Daemon) runPhaseBOnce() bool {
 	}
 }
 
-// runPeriodicReinspectOnce is the steady-state pass: every charged lease, then the given orphans, one
-// unit at a time, each committed before the next is read. It runs right after reclaim_done and then
+// withChargedOrphans adds every charged orphan slice to names, sorted and without duplicates (K-7).
+func withChargedOrphans(names []string, charges map[string]orphanCharge) []string {
+	seen := make(map[string]bool, len(names)+len(charges))
+	for _, n := range names {
+		seen[n] = true
+	}
+	var extra []string
+	for n := range charges {
+		if !seen[n] {
+			extra = append(extra, n)
+		}
+	}
+	slices.Sort(extra)
+	return append(names, extra...)
+}
+
+// runPeriodicReinspectOnce is the steady-state pass: every charged lease, then the given orphans and
+// every charged orphan (K-7), one unit at a time, each committed before the next is read. It runs right after reclaim_done and then
 // every 10 s (D-102).
 func (d *Daemon) runPeriodicReinspectOnce(orphans ...string) {
 	snap := d.snap.Load()
@@ -1148,6 +1164,7 @@ func (d *Daemon) runPeriodicReinspectOnce(orphans ...string) {
 		return
 	}
 	leases := d.chargedLeases()
+	orphans = withChargedOrphans(orphans, snap.orphanCharges)
 	if len(leases) == 0 && len(orphans) == 0 {
 		_ = d.sendWriter(d.lifeCtx, writerReq{kind: cmdFinalizeLiveRescan})
 		return

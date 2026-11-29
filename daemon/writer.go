@@ -3718,6 +3718,10 @@ func (d *Daemon) refreshAlertsFromData(
 		default:
 		}
 	}
+	if len(ws.orphanCharges) > 0 {
+		// K-7: a charged orphan also needs the 10 s pass to release its capacity once it empties.
+		ws.hasChargedLeases = true
+	}
 	if !hadCharged && ws.hasChargedLeases {
 		// Start the 10 s periodic re-inspection window from when the first charged lease appears.
 		ws.lastPeriodicReinspectBootMs = nowBootMs
