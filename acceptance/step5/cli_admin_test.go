@@ -123,7 +123,9 @@ func TestCLIOperatorErrors(t *testing.T) {
 		{"switch"}, {"switch", "set", "cpu_capacity_tokens"}, {"switch", "set", "cpu_capacity_tokens", "0"},
 		{"switch", "set", "cpu_capacity_tokens", "many"}, {"switch", "set", "mem_reserve_mib", "1"},
 		{"switch", "set", "pause_work", "2"}, {"revoke"}, {"revoke", "not-a-lease"},
-		{"pause", "--actor", "nobody", "work"},
+		{"pause", "--actor", "", "work"},
+		{"pause", "--actor", "operator/name", "work"},
+		{"pause", "--actor", strings.Repeat("a", 65), "work"},
 	} {
 		c.fails(c.env(), args...)
 	}
