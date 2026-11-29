@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/release-receipt.schema.json",
   "title": "POST /v1/leases/{id}/release reply",
-  "description": "Only for the client's own ending (docs/SPEC.md (Leases)): released or draining with client_release, cancelled with client_cancel, and replays of those (replay=true). A lease that ended any other way answers its 410 tombstone, and one draining for a session reason answers 409 invalid_transition; both carry lease_id, and the terminal view GET /v1/leases/{id} holds usage and waits. usage is null for a cancelled lease and while draining; once the slice empties, the lease view and the terminal event carry it, and a replayed release answers released with it.",
+  "description": "Only for the client's own ending: released or draining with client_release, cancelled with client_cancel, and replays of those (replay=true). A lease that ended any other way answers its 410 tombstone, and one draining for a session reason answers 409 invalid_transition; both carry lease_id, and the terminal view GET /v1/leases/{id} holds usage and waits. usage is null for a cancelled lease and while draining; once the slice empties, the lease view and the terminal event carry it, and a replayed release answers released with it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["lease_id", "seq", "state", "end_reason", "outcome", "replay", "waited_ms", "wait_ms_by_reason", "usage"],

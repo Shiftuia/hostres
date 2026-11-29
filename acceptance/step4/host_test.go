@@ -1,11 +1,11 @@
 package acceptance_test
 
-// Test-owned fakes of the host ports of docs/ARCHITECTURE.md §9 for cgroup mode: Systemd (the user manager over D-Bus),
+// Test-owned fakes of the host ports for cgroup mode: Systemd (the user manager over D-Bus),
 // CgroupFS (the user manager's cgroup directory) with its inotify notifier, ProcFS, and PidWatcher. One fakeHost
 // holds the state they share: a unit started over the fake D-Bus gets a cgroup directory, a payload placed in a
 // slice makes it populated, and a removed slice tells its watchers.
 //
-// D-097 allows cgroupfs, meminfo and pinned placement reads in the writer turn. Other ports have
+// Writer-owned evidence allows cgroupfs, meminfo and pinned placement reads in the writer turn. Other ports have
 // to run outside Store.Write, which the fake identifies from its caller stack.
 
 import (
@@ -105,7 +105,7 @@ type sdCall struct {
 	err     error
 }
 
-// usage is what a slice's cgroup files report for the receipt (docs/ARCHITECTURE.md §7).
+// usage is what a slice's cgroup files report for the receipt.
 type usage struct {
 	cpuUsec, peak, high, max, oomKill, cpuPSI, memPSI int64
 }
@@ -193,7 +193,7 @@ func (f *fakeHost) bootLocked(bootID string) {
 	f.dirInodes = map[string]uint64{}
 	f.dirs["init.scope"], f.dirs["app.slice"] = true, true
 	f.cg["init.scope/cgroup.procs"] = []byte(strconv.Itoa(mgrPID) + "\n")
-	f.cg["cgroup.controllers"] = []byte("cpu memory pids\n") // delegated to the user manager (docs/ARCHITECTURE.md §1)
+	f.cg["cgroup.controllers"] = []byte("cpu memory pids\n") // delegated to the user manager
 	f.cg["cgroup.subtree_control"] = []byte("cpu memory pids\n")
 	f.proc = map[string][]byte{
 		"sys/kernel/random/boot_id": []byte(bootID + "\n"),
@@ -211,8 +211,8 @@ func (f *fakeHost) bootLocked(bootID string) {
 
 // ---- GPU holders, memory events, the user manager (step 4a-2) ----
 
-// addGPUHolder starts process pid (comm, in cgroup) holding /dev/dri/renderD128 on fd 5, with amdgpu fdinfo
-// (docs/SPEC.md FR-50–FR-52). otherUID makes its fd and fdinfo unreadable, as /proc shows another user's process.
+// addGPUHolder starts process pid (comm, in cgroup) holding /dev/dri/renderD128 on fd 5, with amdgpu fdinfo.
+// otherUID makes its fd and fdinfo unreadable, as /proc shows another user's process.
 func (f *fakeHost) addGPUHolder(pid int, comm, cgroup string, engineNs, vramKiB int64, otherUID bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -263,7 +263,7 @@ func (f *fakeHost) exitProcess(pid int) {
 }
 
 // bumpMemEvents is the kernel counting throttling in a slice: memory.events and memory.current change, and a
-// watch on memory.events fires (docs/SPEC.md (Leases), docs/ARCHITECTURE.md §7; FR-89).
+// watch on memory.events fires.
 func (f *fakeHost) bumpMemEvents(slice string, high, max, oomKill, currentBytes int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -277,7 +277,7 @@ func (f *fakeHost) bumpMemEvents(slice string, high, max, oomKill, currentBytes 
 }
 
 // restartManager is user@1000.service restarting in the same boot: a manager process with another identity
-// (pid and start ticks), and every unit and slice of the old one gone (docs/ARCHITECTURE.md §7, H-15).
+// (pid and start ticks), and every unit and slice of the old one gone (H-15).
 func (f *fakeHost) restartManager(pid int, ticks int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -331,7 +331,7 @@ func (f *fakeHost) finish() {
 	close(f.dead)
 }
 
-// guard is the seam rule of docs/ARCHITECTURE.md §9. D-097 exempts cgroupfs reads.
+// guard is the seam rule. Writer-owned evidence exempts cgroupfs reads.
 func (f *fakeHost) guard(op string) {
 	if !onStack(storeWriteFn) {
 		return
@@ -484,7 +484,7 @@ func (f *fakeHost) setPopulatedLocked(dir string, notify bool) {
 
 // placeUnit is a client starting `unit` with Slice=slice through the user manager (faro's StartTransientUnit,
 // systemd-run --slice): a missing slice is created implicitly with default properties, the unit's cgroup holds
-// the payload, and the slice becomes populated (docs/SPEC.md FR-20/FR-21, docs/ARCHITECTURE.md §9 "implicit slice creation").
+// the payload, and the slice becomes populated (implicit slice creation).
 func (f *fakeHost) placeUnit(slice, unit string) {
 	f.placeUnitWithNotification(slice, unit, true)
 }
@@ -1278,7 +1278,7 @@ func (c cgroupFS) open(name string, listable bool) (fs.File, error) {
 type fakeWatcher struct {
 	f      *fakeHost
 	ch     chan daemon.CgroupEvent
-	rescan chan struct{}   // the optional overflow signal (README "Watcher"); buffered 1
+	rescan chan struct{}   // the optional overflow signal (the step-4 fake watcher); buffered 1
 	paths  map[string]bool // guarded by f.mu
 }
 
@@ -1314,7 +1314,7 @@ func (w *fakeWatcher) Remove(path string) error {
 
 func (w *fakeWatcher) Events() <-chan daemon.CgroupEvent { return w.ch }
 
-// Rescan is the optional overflow signal (README "Watcher"): a receive means watch events were lost.
+// Rescan is the optional overflow signal (the step-4 fake watcher): a receive means watch events were lost.
 func (w *fakeWatcher) Rescan() <-chan struct{} { return w.rescan }
 
 func (w *fakeWatcher) sendLocked(ev daemon.CgroupEvent) {

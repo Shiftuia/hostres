@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Running the real hostres binary against the in-process daemon (README "CLI surface").
+// Running the real hostres binary against the in-process daemon (step-5 pinned rules).
 
 import (
 	"encoding/json"

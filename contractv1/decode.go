@@ -493,7 +493,7 @@ var waitReasonType = reflect.TypeFor[WaitReason]()
 
 // populateValue builds a typed Go value strictly from the validated token tree.
 // When lenient is true, unknown WaitReason values from a newer minor contract version
-// are normalized to "unknown" (contracts/README.md; wait-status.schema.json).
+// are normalized to "unknown" (wait-status.schema.json).
 func populateValue(dst reflect.Value, src any, lenient bool) error {
 	if src == nil {
 		dst.SetZero()

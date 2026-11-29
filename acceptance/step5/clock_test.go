@@ -1,6 +1,6 @@
 package acceptance_test
 
-// The daemon's fake clock (README "Deterministic time"): wall and boot clock move only by Advance, and a timer
+// The daemon's fake clock (the acceptance-tests skill, deterministic time): wall and boot clock move only by Advance, and a timer
 // fires only when an Advance reaches its deadline.
 
 import (

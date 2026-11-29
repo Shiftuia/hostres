@@ -1,10 +1,10 @@
 package acceptance_test
 
-// writer_stall (docs/SPEC.md FR-8; D-077). Two deterministic stalls: the test holds the store's writer lock
+// writer_stall. Two deterministic stalls: the test holds the store's writer lock
 // (through the public store.Write) while the daemon's writer waits for it, and the test blocks an admission
 // meminfo read inside a writer turn. In both only the fake clock moves while the writer is blocked.
 //
-// The D-077 seam is the writer lock itself plus writerWaiting, which sees the daemon's writer goroutine inside
+// The stall seam is the writer lock itself plus writerWaiting, which sees the daemon's writer goroutine inside
 // store.Write. The daemon needs no test hook, and the store keeps the method set step 3 pins.
 
 import (
@@ -178,7 +178,7 @@ func TestWriterStallNoSessionExpires(t *testing.T) {
 	}
 }
 
-// FR-8: only a stall longer than 1 s counts.
+// only a stall longer than 1 s counts.
 func TestWriterStallThreshold(t *testing.T) {
 	h := newHarness(t, slotsMode())
 	s := h.open("adhoc", 600, false)
@@ -195,7 +195,7 @@ func TestWriterStallThreshold(t *testing.T) {
 	}
 }
 
-// Blocked writer time includes a host read that hangs inside the writer turn (D-097), not only the lock wait.
+// Blocked writer time includes a host read that hangs inside the writer turn, not only the lock wait.
 func TestWriterStallInAHostRead(t *testing.T) {
 	h := newHarness(t, slotsMode())
 	s := h.open("adhoc", 10, false)
@@ -227,7 +227,7 @@ func TestWriterStallInAHostRead(t *testing.T) {
 	}
 }
 
-// Idle time is not a stall (FR-8): the clock moving between writer turns extends nothing.
+// Idle time is not a stall: the clock moving between writer turns extends nothing.
 func TestWriterIdleTimeIsNoStall(t *testing.T) {
 	h := newHarness(t, slotsMode())
 	s := h.open("adhoc", 600, false)

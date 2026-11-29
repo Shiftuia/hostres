@@ -109,7 +109,7 @@ func TestR8_Principle1_DurableOrphansAndModeSwitch(t *testing.T) {
 		t.Fatalf("refused mode switch wrote daemon_starts: %d -> %d", startsBefore, startsAfter)
 	}
 
-	// Clear stray payload and restart in cgroup mode: recovery keeps the orphan (D-102), and the first
+	// Clear stray payload and restart in cgroup mode: recovery keeps the orphan, and the first
 	// steady-state pass stops the empty slice and deletes the DB row.
 	h.cfg.Mode = contractv1.ModeCgroup
 	h.host.mu.Lock()
@@ -138,10 +138,10 @@ func TestR8_Principle1_DurableOrphansAndModeSwitch(t *testing.T) {
 }
 
 // TestR8_Principle2_PersistedCountersLostAndThrottleBaseline verifies review 0013 principle 2:
-// 1. counters_lost persists across restarts so a recreated slice yields measured=false on release.
-// 2. mem_high_baseline persists from grant so throttle growth during downtime or after a failed alert
-//    commit emits exactly one lease_mem_throttled warning on recovery, increments epoch-2 metrics to 1,
-//    and resets epoch-3 metrics to 0 on a subsequent restart (D-033, FR-90, metrics.schema.json).
+//  1. counters_lost persists across restarts so a recreated slice yields measured=false on release.
+//  2. mem_high_baseline persists from grant so throttle growth during downtime or after a failed alert
+//     commit emits exactly one lease_mem_throttled warning on recovery, increments epoch-2 metrics to 1,
+//     and resets epoch-3 metrics to 0 on a subsequent restart (metrics.schema.json).
 func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 	t.Run("counters_lost survives restart", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
@@ -226,7 +226,7 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 			t.Fatalf("epoch 2 metrics.alerts.lease_mem_throttled = %v, want 1", got)
 		}
 
-		// Epoch 3 restarts again with high still 1: no duplicate warning, and epoch 3 metrics reset to 0 (absent) per D-033.
+		// Epoch 3 restarts again with high still 1: no duplicate warning, and epoch 3 metrics reset to 0 (absent): counters are per start.
 		h.stop()
 		h.clk.Advance(time.Second)
 		h.mustStartCgroup()
@@ -247,7 +247,7 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 	})
 }
 
-// TestR8_Principle3_ConfirmFencesTerminalObservation verifies D-097 writer-owned confirm and
+// TestR8_Principle3_ConfirmFencesTerminalObservation verifies writer-owned confirm and
 // terminal observation: confirm validates placement and live slice identity synchronously on the
 // writer, replays without altering confirmed_at/rev, and terminal observations read cgroupfs live.
 func TestR8_Principle3_ConfirmFencesTerminalObservation(t *testing.T) {

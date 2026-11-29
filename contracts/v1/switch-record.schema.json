@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/switch-record.schema.json",
   "title": "Switch record (one audited row of the switches table, or a default shown in status)",
-  "description": "source=row: the latest row for the key. source=default: the key has no row; the value is the default from contracts/README.md and the audit fields are null.",
+  "description": "source=row: the latest row for the key. source=default: the key has no row; the value is the documented default and the audit fields are null.",
   "type": "object",
   "additionalProperties": false,
   "required": ["source", "switch_seq", "key", "value", "actor", "reason_code", "note", "at"],

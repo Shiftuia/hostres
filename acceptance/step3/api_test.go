@@ -2,7 +2,7 @@ package acceptance_test
 
 // API contract tests for the slots-mode daemon: every documented error code is reachable (not_placed excepted:
 // it needs a lease slice, step 4), every reply validates through contractv1 (done by harness.do and readSSE),
-// and the endpoints of contracts/README.md follow docs/SPEC.md.
+// and the endpoints follow the spec.
 
 import (
 	"context"
@@ -25,9 +25,7 @@ func newUUIDv7(n int) string {
 }
 
 // TestEveryErrorCodeIsReachable: one subtest per error_code value; the set must equal the schema enum minus
-// not_placed (a confirm from outside the lease slice; there is no slice in slots mode, docs/SPEC.md FR-20/FR-21).
-// Spec: contracts/README.md (HTTP status per error code); error.schema.json; FR-1, FR-2, FR-10, FR-11, FR-15,
-// FR-16, FR-20, FR-25, FR-63, FR-65, FR-73, FR-74, FR-86; NFR-11.
+// not_placed (a confirm from outside the lease slice, there is no slice in slots mode).
 func TestEveryErrorCodeIsReachable(t *testing.T) {
 	cases := map[string]func(t *testing.T){
 		"invalid_request": func(t *testing.T) {
@@ -38,26 +36,26 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 			if !has(r.obj, "field_errors") {
 				t.Fatal("invalid_request without field_errors")
 			}
-			wantErr(t, h.setSwitchRaw("pause_work", 2), "invalid_request") // FR-71: out of range
+			wantErr(t, h.setSwitchRaw("pause_work", 2), "invalid_request") // out of range
 			wantErr(t, h.submit(f, []byte(`{"request_id":"y","class":"turbo","cpu_tokens":1,"mem_mib":0,"gpu":"none"}`)),
-				"invalid_request") // NFR-11: unknown enum value
+				"invalid_request") // unknown enum value
 		},
 		"unauthorized": func(t *testing.T) {
 			h := newHarness(t)
 			f := h.open("faro", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
-			wantErr(t, h.getLease2(sess{secret: ""}, L), "unauthorized")                    // FR-1: no bearer
+			wantErr(t, h.getLease2(sess{secret: ""}, L), "unauthorized")                    // no bearer
 			wantErr(t, h.getLease2(sess{secret: strings32('e')}, L), "unauthorized")        // matches no session
 			wantErr(t, h.heartbeat(sess{id: f.id, secret: strings32('e')}), "unauthorized") // wrong secret
 			body := map[string]any{"tenant": "faro", "holder": "x", "tenant_token": strings32('b')}
 			wantErr(t, h.do(clientSocket, "POST", "/v1/sessions", "", "session-open.schema.json", body, "session.schema.json"),
-				"unauthorized") // FR-2: wrong tenant token
+				"unauthorized") // wrong tenant token
 		},
 		"forbidden": func(t *testing.T) {
 			h := newHarness(t)
 			r := h.do(clientSocket, "POST", "/v1/admin/switches", "", "switch-set.schema.json",
 				map[string]any{"key": "pause_bg", "value": 1, "actor": "cli", "reason_code": "test"}, "switch-record.schema.json")
-			wantErr(t, r, "forbidden") // FR-74
+			wantErr(t, r, "forbidden")
 		},
 		"unsupported_version": func(t *testing.T) {
 			h := newHarness(t)
@@ -117,7 +115,7 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 			f := h.open("faro", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			ok2xx(t, h.closeSession(f, "abandoned"), "close")
-			r := h.release(f, L, "abandoned") // ended by the session close, not by this release (FR-15)
+			r := h.release(f, L, "abandoned") // ended by the session close, not by this release
 			wantErr(t, r, "lease_cancelled")
 			tombstone(t, r, L, "cancelled", "session_closed")
 		},
@@ -156,13 +154,13 @@ func TestEveryErrorCodeIsReachable(t *testing.T) {
 			f := h.open("faro", 600)
 			L := str(t, h.submitOK(f, leaseReq("L", "work", 1, 0, "none")), "lease_id")
 			before := h.maxEventSeq()
-			r := h.confirm(L) // confirm on a queued lease (contracts/README.md)
+			r := h.confirm(L) // confirm on a queued lease (the spec's wire contract)
 			wantErr(t, r, "invalid_transition")
 			if r.obj["lease_id"] != L || r.obj["lease_state"] != "queued" {
 				t.Fatalf("invalid_transition: %v", r)
 			}
 			confirmDenied(t, h.eventsSince(before), L, "queued")
-			wantErr(t, h.revoke(W), "invalid_transition") // FR-73: revoke of a granted lease
+			wantErr(t, h.revoke(W), "invalid_transition") // revoke of a granted lease
 			wantState(t, h.getLease(g, W), "granted", "")
 		},
 		"idempotency_conflict": func(t *testing.T) {
@@ -268,7 +266,7 @@ func (h *harness) releasePhaseA() {
 }
 
 // TestCallsBeforePhaseACommitAnswerRecovering: until reclaim phase A commits, every call answers
-// 503 daemon_recovering with retry_after_s; afterwards every call is served. Spec: docs/ARCHITECTURE.md §7; FR-63.
+// 503 daemon_recovering with retry_after_s; afterwards every call is served.
 func TestCallsBeforePhaseACommitAnswerRecovering(t *testing.T) {
 	h := newStoppedHarness(t)
 	h.holdPhaseA()
@@ -292,7 +290,7 @@ func TestCallsBeforePhaseACommitAnswerRecovering(t *testing.T) {
 // a fatal error, nothing is served or granted afterwards) and leaves every state table unchanged; a fresh daemon
 // on the same database recovers the committed state, health is ok, and repeating the call succeeds and changes
 // the database. So no handler changes state outside store.Write, and no reply reports a change that was not
-// committed. Spec: D-093; docs/ARCHITECTURE.md §4, §9; FR-65, FR-67, FR-91; NFR-2.
+// committed.
 func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 	h := newHarness(t)
 	g := h.open("video-studio", 600)
@@ -362,7 +360,6 @@ func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 }
 
 // TestStatusMetricsHealthInSlotsMode: GET /v1/status, /v1/metrics and /v1/health on both sockets.
-// Spec: docs/ARCHITECTURE.md §§1, 5 and 8; FR-78, FR-79, FR-85, FR-90, FR-91, FR-71.
 func TestStatusMetricsHealthInSlotsMode(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("video-studio", 600)
@@ -371,7 +368,7 @@ func TestStatusMetricsHealthInSlotsMode(t *testing.T) {
 	c := h.submitOK(f, leaseReq("C", "bg", 1, 0, "none"))
 	B, C := str(t, b, "lease_id"), str(t, c, "lease_id")
 	wantReason(t, primary(t, b), "cpu_capacity", "cpu", 2, A)
-	wantReason(t, primary(t, c), "reserved_for_earlier", "cpu", 0) // B reserves cpu (safe first-fit, FR-32)
+	wantReason(t, primary(t, c), "reserved_for_earlier", "cpu", 0) // B reserves cpu (safe first-fit)
 
 	for _, sock := range []sockKind{clientSocket, adminSocket} {
 		ok2xx(t, h.do(sock, "GET", "/v1/status", "", "", nil, "status.schema.json"), "status")
@@ -437,7 +434,7 @@ func TestStatusMetricsHealthInSlotsMode(t *testing.T) {
 		t.Fatal("metrics gpu_held false")
 	}
 
-	// Raising capacity grants B and C in the same tick (FR-34) and shows a switch row.
+	// Raising capacity grants B and C in the same tick and shows a switch row.
 	rec := h.setSwitch("cpu_capacity_tokens", 15)
 	ok2xx(t, rec, "switch")
 	if rec.obj["source"] != "row" || num(t, rec.obj, "value") != 15 || rec.obj["actor"] != "cli" {
@@ -475,7 +472,7 @@ func wantNums(t testing.TB, v any, path []string, want map[string]int64) {
 }
 
 // TestPauseSwitch: pause_<class> stops grants for that class with class_paused; holders, heartbeats and
-// releases continue; resume grants in the same tick. Spec: docs/SPEC.md FR-70–FR-72; FR-70, FR-71, FR-74.
+// releases continue; resume grants in the same tick.
 func TestPauseSwitch(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -503,7 +500,6 @@ func TestPauseSwitch(t *testing.T) {
 }
 
 // TestRevoke: revoke works only on queued (and draining) leases and never kills.
-// Spec: docs/SPEC.md (Leases); FR-73, FR-74; revoke-request.schema.json.
 func TestRevoke(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -521,8 +517,7 @@ func TestRevoke(t *testing.T) {
 	wantErr(t, h.revoke(Q), "lease_revoked")
 }
 
-// TestSessionLifecycle: open, heartbeat, TTL expiry, close. Spec: docs/ARCHITECTURE.md §§3–4, §2, docs/SPEC.md (Leases); FR-1, FR-2, FR-3, FR-4,
-// FR-79; session.schema.json, heartbeat-response.schema.json.
+// TestSessionLifecycle: open, heartbeat, TTL expiry, close.
 func TestSessionLifecycle(t *testing.T) {
 	h := newHarness(t)
 	ad := h.do(clientSocket, "POST", "/v1/sessions", "", "session-open.schema.json",
@@ -559,7 +554,7 @@ func TestSessionLifecycle(t *testing.T) {
 	h.clk.Advance(59 * time.Second)
 	wantState(t, h.getLease(f, L), "queued", "")
 	h.clk.Advance(2 * time.Second)
-	lv := h.getLease(f, L) // FR-4
+	lv := h.getLease(f, L)
 	wantState(t, lv, "cancelled", "session_expired")
 	r := h.heartbeat(f)
 	wantErr(t, r, "session_ended")
@@ -579,7 +574,7 @@ func TestSessionLifecycle(t *testing.T) {
 }
 
 // TestLongPollOnRev: GET /v1/leases/{id}?wait_s&since_rev returns as soon as rev exceeds since_rev, or after
-// wait_s on the daemon's clock. Spec: FR-22; contracts/README.md (long-poll).
+// wait_s on the daemon's clock.
 func TestLongPollOnRev(t *testing.T) {
 	h := newHarness(t)
 	g := h.open("video-studio", 600)
@@ -626,8 +621,7 @@ func TestLongPollOnRev(t *testing.T) {
 }
 
 // TestRestartKeepsSessionsAndLeases: a restart without reset gives every active session a fresh TTL and changes
-// no lease; a client that heartbeats with its stored id and secret keeps everything. Spec: docs/ARCHITECTURE.md §§3–4, §7;
-// FR-6, FR-60, FR-9.
+// no lease; a client that heartbeats with its stored id and secret keeps everything.
 func TestRestartKeepsSessionsAndLeases(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 60)
@@ -640,7 +634,7 @@ func TestRestartKeepsSessionsAndLeases(t *testing.T) {
 	if h.instance() == inst1 {
 		t.Fatal("a restart kept the instance_id (FR-9)")
 	}
-	hb := h.heartbeat(g) // FR-6: G resumes with its stored pair
+	hb := h.heartbeat(g) // G resumes with its stored pair
 	ok2xx(t, hb, "resume by heartbeat")
 	if l := list(t, hb.obj, "leases"); len(l) != 1 || l[0]["lease_id"] != M["lease_id"] || num(t, l[0], "rev") != num(t, M, "rev") {
 		t.Fatalf("resumed session leases: %s", hb.raw)
@@ -658,7 +652,8 @@ func TestRestartKeepsSessionsAndLeases(t *testing.T) {
 }
 
 // TestSecondDaemonOnTheStateDirIsRefused: a second daemon on the same state directory fails Start without
-// writing, and the first one keeps serving. Spec: docs/SPEC.md FR-64; FR-64.
+// writing, and the first one keeps serving.
+// INV-1
 func TestSecondDaemonOnTheStateDirIsRefused(t *testing.T) {
 	h := newHarness(t)
 	snap := h.snapshotTables()
@@ -680,7 +675,8 @@ func TestSecondDaemonOnTheStateDirIsRefused(t *testing.T) {
 	ok2xx(t, h.do(clientSocket, "GET", "/v1/health", "", "", nil, "health.schema.json"), "first daemon")
 }
 
-// TestConfigRequiresMode: the mode is explicit; a config without it fails. Spec: docs/SPEC.md (Modes and hosts); FR-76, FR-72.
+// TestConfigRequiresMode: the mode is explicit; a config without it fails.
+// INV-17
 func TestConfigRequiresMode(t *testing.T) {
 	cfg := daemon.DefaultConfig()
 	if cfg.Mode != "" {
@@ -701,10 +697,9 @@ func TestConfigRequiresMode(t *testing.T) {
 	}
 }
 
-// TestDueWorkRunsBeforeEveryCall: README pinned rule 1. With a clock whose timers never fire, the next call
+// TestDueWorkRunsBeforeEveryCall: pinned rule 1. With a clock whose timers never fire, the next call
 // after the clock passed a deadline still sees the result: a wait timeout and a session expiry are committed
 // before the call is answered. This is what makes "Advance, then call" deterministic in every other test.
-// Spec: docs/SPEC.md FR-34; FR-4, FR-14, FR-34, FR-65.
 func TestDueWorkRunsBeforeEveryCall(t *testing.T) {
 	h := newStoppedHarness(t)
 	h.clk.setDeaf()
@@ -729,7 +724,6 @@ func TestDueWorkRunsBeforeEveryCall(t *testing.T) {
 
 // TestTimeDrivenWorkRunsWithoutACall: a deadline on the boot clock is acted on by the daemon's own timer, with
 // no call arriving: the open event stream receives session_expired after the clock passes the TTL.
-// Spec: docs/ARCHITECTURE.md §4; FR-4, FR-34, FR-86.
 func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 30)
@@ -764,7 +758,7 @@ func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 
 // TestEventStreamAndCursor: since=0 streams every event in seq order; each carries the instance that wrote it;
 // a cursor (instance, seq) resumes across a restart; a cursor of an unknown instance answers cursor_unknown.
-// Spec: docs/SPEC.md FR-86; FR-9, FR-86; event.schema.json.
+// INV-21
 func TestEventStreamAndCursor(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -803,8 +797,7 @@ func TestEventStreamAndCursor(t *testing.T) {
 	wantErr(t, h.do(clientSocket, "GET", "/v1/events?since="+strconv.FormatInt(cur, 10)+"&instance="+newUUIDv7(9), "", "", nil, ""), "cursor_unknown")
 }
 
-// TestSlotsGrant: the grant record of a slots-mode lease. Spec: docs/SPEC.md FR-44, (Modes and hosts); FR-13, FR-44, FR-78,
-// FR-79; grant.schema.json cross-field invariants (acceptance/step1 README, "Not covered here").
+// TestSlotsGrant: the grant record of a slots-mode lease.
 func TestSlotsGrant(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -844,7 +837,7 @@ func TestSlotsGrant(t *testing.T) {
 
 // TestReplayIsCanonicalAfterDefaults: a replay matches on the request after defaults, in any key order; another
 // body is idempotency_conflict; the same key in another session is a new lease.
-// Spec: docs/SPEC.md FR-10; FR-10; lease-request.schema.json.
+// INV-18
 func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -866,8 +859,8 @@ func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 }
 
 // TestEnqueueRules: requests that can never fit, or that use a class the tenant may not, are stored rejected and
-// answered lease_rejected, also on replay. Only tenant adhoc may not use interactive (FR-12, D-109); every tenant with
-// a token may. Spec: docs/ARCHITECTURE.md §5; FR-11, FR-12; lease/rejected-infeasible.
+// answered lease_rejected, also on replay. Only tenant adhoc may not use interactive; every tenant with
+// a token may.
 func TestEnqueueRules(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -895,7 +888,7 @@ func TestEnqueueRules(t *testing.T) {
 	}
 	ok := h.submitOK(v, leaseReq("vi", "interactive", 6, 6144, "exclusive"))
 	wantState(t, ok, "granted", "")
-	fi := h.submitOK(f, leaseReq("fi", "interactive", 1, 0, "none")) // faro may ask for interactive now (FR-12)
+	fi := h.submitOK(f, leaseReq("fi", "interactive", 1, 0, "none")) // faro may ask for interactive now
 	if fi["state"] == "rejected" {
 		t.Fatalf("interactive from faro was rejected: %s", dump(fi))
 	}

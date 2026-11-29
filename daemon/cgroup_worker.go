@@ -260,7 +260,7 @@ func (d *Daemon) gpuScanWorkerLoop() {
 }
 
 // syncHostEvents drains all pending watcher/rescan events through eventWorkerLoop
-// before the calling HTTP handler proceeds (step-4 pinned rule 4, D-097).
+// before the calling HTTP handler proceeds (step-4 pinned rule 4).
 func (d *Daemon) syncHostEvents(ctx context.Context) error {
 	if d.cfg.Mode != contractv1.ModeCgroup || d.opts.Watcher == nil {
 		return nil
@@ -287,7 +287,7 @@ type rescanWatcher interface {
 	Rescan() <-chan struct{}
 }
 
-// eventWorkerLoop forwards CgroupWatcher notifications as lightweight hints to the writer (D-097).
+// eventWorkerLoop forwards CgroupWatcher notifications as lightweight hints to the writer.
 // All cgroupfs reads happen synchronously in the writer turn that consumes the hint.
 func (d *Daemon) eventWorkerLoop() {
 	if d.opts.Watcher == nil {
@@ -337,7 +337,7 @@ func (d *Daemon) eventWorkerLoop() {
 			return
 		}
 
-		// D-097 / 0018 #3: forward every watcher notification to the writer without
+		// Forward every watcher notification to the writer without
 		// filtering against a potentially stale snapshot; the writer decides.
 		if ev.Removed {
 			d.bumpSliceRemoval(sliceName, leaseID, true)
@@ -455,7 +455,7 @@ func hasNonEmptyConsistsOf(props map[string]any) bool {
 	return false
 }
 
-// inspectAndCorrectSliceDBus runs the limit inspection and correction from docs/ARCHITECTURE.md §6 over D-Bus only (D-097, D-102):
+// inspectAndCorrectSliceDBus runs the limit inspection and correction over D-Bus only:
 // GetUnitProperties; if loaded+active with wrong properties (or forceSet on a kernel-limit mismatch),
 // SetUnitProperties once (when allowCorrect) then GetUnitProperties again.
 func (d *Daemon) inspectAndCorrectSliceDBus(
@@ -495,7 +495,7 @@ func (d *Daemon) inspectAndCorrectSliceDBus(
 			return false, true, false, true, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 		}
 		// The set was accepted but cannot be read back. That is this lease's unverified correction, not
-		// D-Bus being down: the writer has to see it, or every retry would correct again (D-104).
+		// D-Bus being down: the writer has to see it, or every retry would correct again.
 		return false, true, true, true, contractv1.EnforcementPayloadOperationSetProperty, "read after SetUnitProperties: " + err.Error()
 	}
 	if !sliceMatchesProps(props2, want) {
@@ -600,7 +600,7 @@ func (d *Daemon) checkSliceForStopInWriter(ctx context.Context, req cleanupReq) 
 }
 
 // stopSliceIfEmptyOutcome performs the D-Bus stop of an unleased, empty slice (mode "fail", R6-5, R6-21).
-// All cgroup.events checks run synchronously in the writer via cmdCheckSliceForStop (D-097, 0018);
+// All cgroup.events checks run synchronously in the writer via cmdCheckSliceForStop;
 // the worker issues only D-Bus calls and reports their outcome as a hint.
 func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (stopSliceOutcome, string) {
 	if err := ctx.Err(); err != nil {
@@ -698,7 +698,7 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 		}
 		return stopOutcomeStopped, ""
 	case <-stopCtx.Done():
-		// Verify over D-Bus whether systemd reports the unit inactive (R6-21, D-097).
+		// Verify over D-Bus whether systemd reports the unit inactive (R6-21).
 		// The writer always re-reads cgroupfs before releasing any durable charge.
 		checkCtx, _, relCheck := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 		p, cerr := d.opts.Systemd.GetUnitProperties(checkCtx, req.sliceName)
@@ -729,7 +729,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 	case stopOutcomeStale:
 		return
 	case stopOutcomeStopped, stopOutcomeAlreadyAbsent, stopOutcomePopulated, stopOutcomeConsistsOf, stopOutcomeUnreadable:
-		// Under D-097, deliver D-Bus completion as a hint fenced by operation ID;
+		// Deliver D-Bus completion as a hint fenced by operation ID;
 		// the writer re-reads cgroupfs synchronously before releasing or transferring the hold.
 		resp := d.sendWriter(d.lifeCtx, writerReq{
 			kind: cmdFinishPrepCleanup,
@@ -803,8 +803,9 @@ func (d *Daemon) cgroupWorkerLoop() {
 		}
 	}
 
-	// The first steady-state pass runs as soon as reclaim_done commits. It also covers every orphan
-	// recovery kept charged; later orphan changes belong to the live reconcile (D-102).
+	// The first steady-state pass runs as soon as reclaim_done commits and covers every orphan recovery
+	// recorded. After it, each 10 s pass covers the charged orphans too, so a charged orphan that empties
+	// frees its capacity within one pass; only an uncharged orphan waits for the 10 min live reconcile.
 	var orphans []string
 	if snap := d.snap.Load(); snap != nil {
 		for _, u := range snap.unleasedSlices {
@@ -910,7 +911,7 @@ func (d *Daemon) inspectLease(kind writerCmdKind, l store.Lease, listedActive, f
 }
 
 // inspectChargedLeaseDBus runs D-Bus inspection (and recreation for granted leases when missing)
-// outside the writer, delivering both SetUnitProperties success and error to the writer (D-097, D-102).
+// outside the writer, delivering both SetUnitProperties success and error to the writer.
 func (d *Daemon) inspectChargedLeaseDBus(
 	l store.Lease,
 	listedActive bool,
@@ -1085,7 +1086,7 @@ func (d *Daemon) listLeaseSlices() (listed []string, active map[string]bool, err
 }
 
 // runPhaseBOnce recovers: it verifies or marks every charged lease, accounts for newly found slices
-// and commits reclaim_done. It releases nothing (D-102).
+// and commits reclaim_done. It releases nothing.
 func (d *Daemon) runPhaseBOnce() bool {
 	if d.lifeCtx.Err() != nil {
 		return false
@@ -1139,7 +1140,8 @@ func (d *Daemon) runPhaseBOnce() bool {
 	}
 }
 
-// withChargedOrphans adds every charged orphan slice to names, sorted and without duplicates (K-7).
+// withChargedOrphans adds every charged orphan slice to names, sorted and without duplicates: a charged
+// orphan holds capacity, so it must not wait for the 10 min reconcile once it empties.
 func withChargedOrphans(names []string, charges map[string]orphanCharge) []string {
 	seen := make(map[string]bool, len(names)+len(charges))
 	for _, n := range names {
@@ -1156,8 +1158,8 @@ func withChargedOrphans(names []string, charges map[string]orphanCharge) []strin
 }
 
 // runPeriodicReinspectOnce is the steady-state pass: every charged lease, then the given orphans and
-// every charged orphan (K-7), one unit at a time, each committed before the next is read. It runs right after reclaim_done and then
-// every 10 s (D-102).
+// every charged orphan, one unit at a time, each committed before the next is read. It runs right after reclaim_done and then
+// every 10 s.
 func (d *Daemon) runPeriodicReinspectOnce(orphans ...string) {
 	snap := d.snap.Load()
 	if d.lifeCtx.Err() != nil || snap == nil || snap.recovering {
@@ -1286,7 +1288,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		failOp = contractv1.EnforcementPayloadOperationStartUnit
 		failErr = "preparation timed out waiting for slice cleanup"
 	} else {
-		// Step 2 (docs/ARCHITECTURE.md §6, pinned rule 9): StartTransientUnit + job wait within the 8 s start budget.
+		// Step 2 (pinned rule 9): StartTransientUnit + job wait within the 8 s start budget.
 		startCtx, startTimedOut, releaseStart := withBootDeadlineCtx(prepCtx, d.opts.Clock, startDeadlineMs)
 		jobCh := make(chan string, 1)
 		_, startErr := d.opts.Systemd.StartTransientUnit(startCtx, task.sliceName, "replace", want.props, jobCh)
@@ -1308,7 +1310,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager disconnected"}})
 			return
 		} else if errors.Is(startErr, ErrUnitExists) {
-			// Adopt an existing slice left by an earlier attempt (docs/SPEC.md S-3, S-3e).
+			// Adopt an existing slice left by an earlier attempt.
 		} else if startTimedOut.Load() || prepTimedOut.Load() {
 			failOp = contractv1.EnforcementPayloadOperationJobWait
 			failErr = startErr.Error()
@@ -1323,7 +1325,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			return
 		}
 
-		// Step 3 (D-097): Arm watches and inspect/correct systemd properties in the 2 s reserve.
+		// Step 3: Arm watches and inspect/correct systemd properties in the 2 s reserve.
 		// All cgroupfs reads (population, identity, memory.events) happen synchronously in handleFinishPrep.
 		watchErr = d.armSliceWatches(task.sliceName)
 		var inspOp contractv1.EnforcementPayloadOperation

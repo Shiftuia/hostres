@@ -86,7 +86,7 @@ func relaxStringEnumNode(node any) {
 
 // relaxLenientSchema relaxes closed-object additionalProperties and daemon-sent extensible
 // enums for client-side forward-compatible decoding of minor hostres.v1 versions (R4-15;
-// contracts/README.md). Known fields keep all type, format, range, and required rules, and
+// the spec's wire contract). Known fields keep all type, format, range, and required rules, and
 // conditional "if" predicates stay unchanged so known enum branches still apply.
 func relaxLenientSchema(schemaName string, node any, inIf bool) {
 	m, ok := node.(map[string]any)

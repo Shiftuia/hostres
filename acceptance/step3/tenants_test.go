@@ -1,7 +1,7 @@
 package acceptance_test
 
-// D-109 free tenant names: any tenant other than adhoc is a name with a token file $STATE_DIR/tokens/<tenant>
-// (FR-2); only adhoc may not request interactive (FR-12); the interactive limit stays keyed by tenant (FR-37).
+// Free tenant names: any tenant other than adhoc is a name with a token file $STATE_DIR/tokens/<tenant>;
+// only adhoc may not request interactive; the interactive limit stays keyed by tenant.
 
 import (
 	"os"
@@ -36,7 +36,7 @@ func quoteJSON(s string) string {
 }
 
 // TestArbitraryTenantWithTokenFile: a tenant the daemon was never told about opens a session as soon as its token
-// file exists, and its leases carry that name. Spec: FR-2; FR-12; FR-37; D-109; session.schema.json.
+// file exists, and its leases carry that name.
 func TestArbitraryTenantWithTokenFile(t *testing.T) {
 	h := newHarness(t)
 	r := h.do(clientSocket, "POST", "/v1/sessions", "", "session-open.schema.json",
@@ -70,17 +70,17 @@ func TestArbitraryTenantWithTokenFile(t *testing.T) {
 		t.Error("no session_opened event carries tenant reports")
 	}
 
-	// Interactive from a non-adhoc made-up tenant is a normal request (FR-12): granted when it fits, queued when not.
+	// Interactive from a non-adhoc made-up tenant is a normal request: granted when it fits, queued when not.
 	i := h.submitOK(s, leaseReq("I", "interactive", 2, 0, "none"))
 	wantState(t, i, "granted", "")
-	// FR-37: the limit (default 1) is keyed by this tenant name.
+	// the limit (default 1) is keyed by this tenant name.
 	j := h.submitOK(s, leaseReq("J", "interactive", 1, 0, "none"))
 	wantState(t, j, "queued", "")
 	wantReason(t, primary(t, j), "interactive_tenant_limit", "", 0)
 }
 
 // TestTenantNeedsItsTokenFile: no token file, a wrong token, or a name that cannot be a token file name is
-// unauthorized with no session row. Spec: FR-2; D-109.
+// unauthorized with no session row.
 func TestTenantNeedsItsTokenFile(t *testing.T) {
 	h := newHarness(t)
 	tokDir := filepath.Join(h.stateDir, "tokens")
@@ -139,9 +139,8 @@ func TestTenantNeedsItsTokenFile(t *testing.T) {
 	h.open("reports", 600)
 }
 
-// TestAdhocInteractiveIsRejectedAndStored: the one class rule left (FR-12): tenant adhoc, which has no token, gets
+// TestAdhocInteractiveIsRejectedAndStored: the one class rule left: tenant adhoc, which has no token, gets
 // rejected(class_not_allowed) with a stored lease, also on replay; every other class is fine for adhoc.
-// Spec: FR-12; FR-11; D-109; lease/rejected-infeasible.
 func TestAdhocInteractiveIsRejectedAndStored(t *testing.T) {
 	h := newHarness(t)
 	ad := h.open("adhoc", 600)

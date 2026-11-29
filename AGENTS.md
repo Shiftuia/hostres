@@ -1,17 +1,61 @@
 # Working on hostres
 
-Read `README.md` first. Read archived historical documents only when a brief explicitly names a file there.
+hostres is the host resource broker: one Linux daemon that leases CPU tokens, memory and the exclusive GPU to Faro, video-studio and variants. The desired system is `docs/SPEC.md`; current work and gaps are `docs/status.md`; active decisions are `docs/decisions/`. Load a skill below when the task touches its domain.
 
-| Task | Start here |
+## Commands
+- `make check` — the merge gate. Run it before every commit with `GOFLAGS=-count=1` and a short `TMPDIR` (UNIX socket paths). It regenerates contracts and queries and fails on drift, runs doccheck, then vet, golangci-lint, the strict step-4 latency gate, `go test -race ./...` with per-package time warnings, and the contract checker.
+- `make contracts` regenerates `contractv1/` from `contracts/v1/`; `make queries` regenerates `store/` with sqlc. Never edit generated files by hand.
+- `make realproc` runs the real-systemd suite on the host (read the systemd-enforcement skill first).
+- `go run ./tools/doccheck` checks only the documentation rules.
+
+## Hard rules
+- **No regex anywhere:** no `regexp` import in this module (tests and tools included), no `pattern` or `patternProperties` in a schema, no `GLOB`, `LIKE` or `REGEXP` in SQL. Parse with typed fields and plain string functions. Exceptions need Dima's approval.
+- **Ids:** broker identities are UUIDv7; order and fencing use committed writer sequences. `boot_id` is the only plain UUID.
+- **Never run other agent CLIs** (codex, gemini, claude or similar) from a task.
+- **Never open `.env` files or anything under `_secrets`**, and never print tokens or secrets.
+- **The implementing run never edits `acceptance/`.** The acceptance author owns it; report a wrong test with evidence in the step result's `questions`.
+- **Host access is read-only.** Automation Ansible owns installation and persistent host configuration. Faro, shuffler, Studio and the variants bot are read-only references.
+- Deterministic tests only: inject clocks and host ports; real time is a liveness bound, never an outcome.
+- The daemon never kills, freezes or signals client processes and never sets `CPUQuota` (ADR 0003).
+- Freeze `db/migrations/0001_init.sql` at the first deploy; after that only numbered forward migrations with a startup upgrade test.
+
+## How work is done
+- Before logic: numbered acceptance criteria, then spec, schema and DDL changes, from a separate acceptance author with a cross-family review (ADR 0015). Prefer reusing an existing primitive or a proven outside approach over new machinery.
+- Plan of record: `~/second-brain/areas/self-hosted-services/shuffler-v2-plan.md` §5.5 and its decision journal (read-only). Report a real conflict in `questions` with evidence and an alternative.
+- Work on the step branch; commit in logical pieces; push completed commits to `origin main`; never force-push.
+- A new decision that is active and non-obvious gets an ADR (≤ 25 lines, Context, Decision, Consequences, Status) in the change commit. Superseding one means a new ADR and `Superseded by NNNN` on the old.
+- Update `docs/status.md` (Next, Known defects, Not verified only) in the commit that changes the state.
+- Write repo material in English.
+
+## Documentation rules (enforced by `tools/doccheck`)
+- Markdown is allowed only at: `AGENTS.md` (≤ 100 lines), `CLAUDE.md` (exactly `@AGENTS.md`), `README.md` (≤ 30), `docs/SPEC.md` (byte budget in doccheck), `docs/status.md` (≤ 150), `docs/decisions/<nnnn>-<slug>.md` (≤ 25), `.agents/skills/<name>/SKILL.md` (≤ 300) with optional `references/`, and short `acceptance/<step>/README.md` (≤ 60). Working briefs go in untracked `plan/`.
+- Backticked repo paths must exist; every cited `INV-n`, `FR-n`, `NFR-n`, `S-n` and `ADR NNNN` must be defined; every `INV-n` must be cited by a `// INV-n` comment in a test that proves it.
+- Go comments explain why. They never cite document paths, section numbers, decision ids or requirement ids; they may cite `INV-n`, `S-n` or `ADR NNNN`. An `INV-n` counts as proved only in the doc comment or body of a `TestXxx` function.
+- Skill frontmatter is flat YAML: quote a value that contains `: ` or ` #`. Fenced blocks never define ids or headings; link fragments must match a heading.
+- `.claude/skills` is a symlink to `../.agents/skills`; skills start with `name` and a `description` that begins "Use when".
+
+## Package map
+| Path | What it is |
 |---|---|
-| Change lease behavior, queue policy or an API | `docs/SPEC.md`, `docs/INVARIANTS.md`, and the relevant schema and examples in `contracts/` |
-| Change the writer, SQLite, clocks or restart | `docs/ARCHITECTURE.md`, `docs/INVARIANTS.md`, `db/migrations/`, and `db/queries/` |
-| Change systemd, cgroupfs or confirm | `docs/ARCHITECTURE.md`, `docs/INVARIANTS.md`, and the relevant fake-host or `realproc` cases in `docs/SPEC.md` |
-| Change a client guarantee | `docs/SPEC.md`, `contracts/README.md`, and the client's pinned schema and integration invariants |
-| Trace a decision or failure | `docs/decisions.md`, `docs/exotic-failures.md`, and `docs/status.md` |
+| `cmd/hostres` | the one static binary: `daemon`, `run`, `exec`, status and admin commands |
+| `cli` | `hostres exec` and `hostres run` and the operator commands |
+| `daemon` | HTTP routes, the single writer, cgroup worker, recovery, views; ports in `daemon/ports.go` |
+| `policy` | pure scheduler and admission (no IO; depguard-checked) |
+| `store`, `db` | the only SQLite access; goose migrations in `db/migrations`, sqlc queries in `db/queries` |
+| `contracts/v1`, `contracts/examples` | wire schemas and valid/invalid examples |
+| `contractv1` | strict decoders and generated models (`contractv1/types`, `contractv1/enum` leaves) |
+| `internal/contractgen` | post-processing for `make contracts` |
+| `client`, `clock` | portable Go client and clocks (also build on macOS) |
+| `adapters` | real host ports: `systemd`, `cgroupfs`, `inotify`, `pidfd`, `procfs` |
+| `acceptance/step1`–`step5` | acceptance suites per delivery step; `realproc` under step 5 |
+| `scripts` | `check.sh` and the Python contract, migration and test-time checkers |
+| `tools/doccheck` | the documentation check |
 
-- **Before logic:** write numbered acceptance criteria and update architecture, schemas and DDL first. Use a separate acceptance author and cross-family review. The implementing run leaves `acceptance/` to its author. Use deterministic clocks and fake host ports. Follow D-091, D-098, D-099 and D-100 for gates, escalation and review limits.
-- **Plan of record:** read `~/second-brain/areas/self-hosted-services/shuffler-v2-plan.md` §5.5 and its decision journal. The accepted choices are in the spec and invariants. Report a real conflict in the step result's `questions` with evidence and an alternative.
-- **Changes and checks:** record each new decision (`D-NNN`) in the change commit and update status on merge to `main`. Run `make check` before every commit. Freeze `0001_init.sql` after first deploy and use tested forward migrations. Follow the step branch workflow and push completed commits to `origin main`. Never force-push.
-- **Boundaries:** host access is read-only. Automation Ansible owns installation and persistent host configuration. Faro, shuffler, Studio and the variants bot are read-only references. Write repo material in English.
-- **Design:** prefer borrowing a proven approach. Keep current documents tight and use the rationale in `docs/ARCHITECTURE.md` when revisiting a design choice.
+## Skills (`.agents/skills`)
+- `leases-and-permits` — CPU and memory admission, queue order, wait reasons and folds, try-once, the lease life cycle.
+- `gpu-arbitration` — the exclusive GPU charge, `gpu_held`, the slots lock delay, the unleased-holder scan, client GPU-lock handoff.
+- `crash-recovery` — startup, reset, phase A and B, the recovery gate, steady-state disposition, orphans, mode changes.
+- `systemd-enforcement` — slices and units over D-Bus, preparation, inspection, watches, receipts, confirm placement, `hostres exec`/`run`, realproc.
+- `failure-triage` — diagnosing alerts, stuck leases and restarts; the register of rare failures.
+- `client-integration` — the Go client, retries and replay, contract versioning, Faro, Studio and variants integration.
+- `acceptance-tests` — writing and running acceptance tests, fakes, deterministic time, each step's pinned rules.

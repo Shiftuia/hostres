@@ -191,7 +191,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 				ok2xx(t, first, "seed the confirm replay")
 				confirmedAt = first.obj["confirmed_at"]
 			}
-			// Under docs/ARCHITECTURE.md §5, a GPU-blocked prod request reserves only GPU.
+			// Under safe first-fit, a GPU-blocked prod request reserves only GPU.
 			next := h.submitOK(v, leaseReq("next", "prod", 1, 0, "exclusive"))
 			nextID := str(t, next, "lease_id")
 			wantState(t, next, "queued", "")
@@ -308,6 +308,7 @@ func TestConfirmRefusesLimitsThatDriftDuringRecovery(t *testing.T) {
 	wantUnverifiedConfirm(t, h, f, aID)
 }
 
+// INV-11
 func TestConfirmRereadsEffectiveLimitsForFirstAndReplayedSuccess(t *testing.T) {
 	for _, file := range []string{"cpu.weight", "memory.high", "memory.max"} {
 		for _, mode := range []string{"first", "replay"} {

@@ -556,7 +556,7 @@ func isExternalHTTPCmd(k writerCmdKind) bool {
 	}
 }
 
-// readMemInWriter samples /proc/meminfo synchronously inside the writer turn (D-097).
+// readMemInWriter samples /proc/meminfo synchronously inside the writer turn.
 // On read error it retains the last total for capacity reporting and treats available memory
 // as zero so new memory grants fail closed until meminfo is readable again (0018 #7).
 func (d *Daemon) readMemInWriter() memSnapshot {
@@ -634,8 +634,8 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 	}
 }
 
-// runPhaseA commits reclaim phase A in a single store.Write transaction (docs/ARCHITECTURE.md §7).
-// Decision-relevant meminfo and cgroupfs facts are sampled synchronously in this turn (D-097, 0018).
+// runPhaseA commits reclaim phase A in a single store.Write transaction.
+// Decision-relevant meminfo and cgroupfs facts are sampled synchronously in this turn.
 func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerProbeResult) (hostFacts, error) {
 	facts, err := readPhaseAHostFacts(d.cfg.Mode, bootID, d.opts.ProcFS, d.opts.DevFS, d.opts.CgroupFS)
 	if err != nil {
@@ -847,7 +847,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				leasesEnded++
 			}
 
-			// Charged leases end expired(host_reboot) with reset receipts (docs/ARCHITECTURE.md §7, S-13, FR-61).
+			// Charged leases end expired(host_reboot) with reset receipts.
 			// On same-boot manager_restarted, held_ms uses the boot clock; on new_boot, wall difference clamped at 0.
 			for _, l := range activeLeases {
 				st := contractv1.LeaseState(l.State)
@@ -909,7 +909,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				}
 				if s.BindPeer != 0 && peerProbe.deadSessions[s.ID] {
 					if d.cfg.Mode == contractv1.ModeCgroup {
-						// D-095, D-097: persist pending_end_reason='peer_exited' in Phase A and defer
+						// persist pending_end_reason='peer_exited' in Phase A and defer
 						// terminal session/lease expiry until after Phase B commits reclaim_done.
 						if _, err := tx.ExecContext(ctx, `
 							UPDATE sessions SET pending_end_reason = 'peer_exited'
@@ -986,7 +986,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 						leasesEnded++
 						continue
 					}
-					// Keep hold_overdue and lease_zombie alert rearming separate from usage accounting (docs/ARCHITECTURE.md §§3–4, R4-2).
+					// Keep hold_overdue and lease_zombie alert rearming separate from usage accounting (R4-2).
 					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted && l.MaxHoldS.Valid && !l.HoldOverdueAlertedAtMs.Valid {
 						heldWall := max(int64(0), nowWallMs-l.GrantedAtMs.Int64)
 						ws.grantedAlerts[l.ID] = grantedAlertInfo{
@@ -1069,7 +1069,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 					return err
 				}
 				// An unresolved preparation comes back as the cleanup hold it is: charged, excluding any
-				// other preparation, and resolved by the cleanup path after reclaim_done (D-102).
+				// other preparation, and resolved by the cleanup path after reclaim_done.
 				if len(persistedPreps) > 1 {
 					return fmt.Errorf("%d unresolved slice preparations, want at most one", len(persistedPreps))
 				}
@@ -1089,7 +1089,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				}
 			}
 
-			// Fold crash interval under daemon_recovering via policy.Recover (docs/ARCHITECTURE.md §5, S-14).
+			// Fold crash interval under daemon_recovering via policy.Recover.
 			recovered := policy.Recover(queued, nowBootMs, false)
 			for _, rec := range recovered {
 				if rec.Fold.Ms > 0 {
@@ -1256,7 +1256,7 @@ func (d *Daemon) writerLoop() {
 			timer = nil
 			timerCh = nil
 			// Dispatch slow /proc/*/fd GPU scans to gpuScanWorkerLoop so they never block due work;
-			// run non-GPU due work (including synchronous cgroupfs/meminfo reads per D-097) on the writer.
+			// run non-GPU due work (including synchronous cgroupfs/meminfo reads) on the writer.
 			nowBootMs := d.opts.Clock.Boot().Milliseconds()
 			if d.cfg.Mode == contractv1.ModeCgroup && d.ws.hasGPU && !gpuScanInFlight &&
 				d.ws.nextGPUScanBootMs > 0 && nowBootMs >= d.ws.nextGPUScanBootMs {
@@ -1547,7 +1547,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			delete(next.sessionDeadlines, es.id)
 			delete(next.sessionPendingEnd, es.id)
 
-			// End active leases of this session (at most one cgroup slice read per commit, D-102).
+			// End active leases of this session (at most one cgroup slice read per commit).
 			sessLeases, err := listSessionActiveLeasesTx(ctx, tx, es.id)
 			if err != nil {
 				return err
@@ -1614,7 +1614,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			}
 		}
 
-		// 4. Scheduled pass (timeouts, lock delay, D-076 memory lag expiry, or prep retry backoff).
+		// 4. Scheduled pass (timeouts, lock delay, memory lag expiry, or prep retry backoff).
 		if next.lastPassNextMs > 0 && nowBootMs >= next.lastPassNextMs {
 			needPass = true
 		}
@@ -1649,7 +1649,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			return err
 		}
 
-		// 6. Retention GC (docs/ARCHITECTURE.md §8, README rule 9).
+		// 6. Retention GC (step-3 pinned rule 9).
 		if nowBootMs-next.lastGCBootMs >= gcIntervalMs {
 			if err := runRetentionGCTx(ctx, tx, nowWallMs-retentionMs, &next); err != nil {
 				return err
@@ -1759,7 +1759,7 @@ func (d *Daemon) isSessionDeadlineElapsed(sid string, nowBootMs int64) bool {
 }
 
 // persistPendingSessionExpiry durably records sessions.pending_end_reason before returning 410
-// while recovery gates committing the terminal session expiry (review 0016 #3, D-097).
+// while recovery gates committing the terminal session expiry (review 0016 #3).
 func (d *Daemon) persistPendingSessionExpiry(ctx context.Context, sid string, reason contractv1.SessionEndReason) *apiError {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	next := d.ws.clone()
@@ -2004,7 +2004,7 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	// Review 0015 item 2, 0016 #3: elapsed deadlines are final — persist pending_end_reason before
-	// returning 410 ttl_elapsed so a crash or restart cannot revive the session via FR-60.
+	// returning 410 ttl_elapsed so a crash or restart cannot revive the session through startup renewal.
 	if d.isSessionDeadlineElapsed(sessRow.ID, nowBootMs) {
 		if perr := d.persistPendingSessionExpiry(req.ctx, sessRow.ID, contractv1.SessionEndReasonTTLElapsed); perr != nil {
 			return writerResp{apiErr: perr}
@@ -2219,7 +2219,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 	mem := d.readMemInWriter()
 	secretHash := hashSecret(req.secret)
 
-	// Authenticate session and check replay in a single read-only transaction (README rule 2).
+	// Authenticate session and check replay in a single read-only transaction (step-3 pinned rule 2).
 	var sessRow store.Session
 	var sessFound bool
 	var existing *store.Lease
@@ -2495,7 +2495,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 		return writerResp{apiErr: apiErr}
 	}
 
-	// Read current lease state first so replays and errors commit nothing (README rule 2).
+	// Read current lease state first so replays and errors commit nothing (step-3 pinned rule 2).
 	var leaseRow store.Lease
 	var replayReceipt *contractv1.ReleaseReceipt
 	var checkErr *apiError
@@ -2651,7 +2651,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 				Usage:          nil,
 			}
 		case contractv1.LeaseStateGranted:
-			// R6-1, D-097: Fail closed on populated or unknown cgroup.events (keep capacity held as draining).
+			// R6-1: fail closed on populated or unknown cgroup.events (keep capacity held as draining).
 			if d.cfg.Mode == contractv1.ModeCgroup && (releaseObs.pop == popPopulated || releaseObs.pop == popUnknown) {
 				if releaseObs.identityReplaced || (releaseObs.cgID.valid && next.leaseCgroupID[leaseRow.ID].replacedBy(releaseObs.cgID)) {
 					next.leaseCountersLost[leaseRow.ID] = true
@@ -2784,7 +2784,7 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 	if st == contractv1.LeaseStateGranted {
 		if d.cfg.Mode == contractv1.ModeCgroup {
 			sliceName := leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-			// 1. Pinned peer placement check synchronously inside the writer turn (D-097, R6-16, S-2d).
+			// 1. Pinned peer placement check synchronously inside the writer turn (R6-16).
 			var callerCgroup string
 			if req.peerPin != nil {
 				if cg, rerr := req.peerPin.readCgroup(d.opts.ProcFS, req.peerPID); rerr == nil {
@@ -2800,7 +2800,7 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 					leaseState: st,
 				})
 			}
-			// 2. Slice verification check (docs/SPEC.md FR-20, D-102): unverified or enforcement_failed slice answers 503 with NO event.
+			// 2. Slice verification check: unverified or enforcement_failed slice answers 503 with NO event.
 			if !leaseRow.VerifiedEpoch.Valid || leaseRow.VerifiedEpoch.Int64 != d.ws.epoch ||
 				leaseRow.EnforcementFailed != 0 || d.isConfirmBlockedInMem(leaseRow.ID) {
 				return writerResp{apiErr: &apiError{
@@ -2810,7 +2810,7 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 					retryAfterS: 1,
 				}}
 			}
-			// 3. Reread slice directory identity and effective kernel limits in the answering writer turn (D-102).
+			// 3. Reread slice directory identity and effective kernel limits in the answering writer turn.
 			cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 			want := expectedSlicePropsForLease(leaseRow, d.cfg.MemMaxPct)
 			prevCG := d.ws.leaseCgroupID[leaseRow.ID]
@@ -3380,7 +3380,7 @@ func (d *Daemon) runPassTxWithData(
 			return nil, nil, false, err
 		}
 
-		// Emit lease_wait_changed when no prior wait event exists or the digest changed (README rule 12).
+		// Emit lease_wait_changed when no prior wait event exists or the digest changed (step-3 pinned rule 12).
 		if len(pq.Published) == 0 || !sameReasonDigest(exit.Wait, pq.Published) {
 			if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
 				return nil, nil, false, err
@@ -3719,7 +3719,7 @@ func (d *Daemon) refreshAlertsFromData(
 		}
 	}
 	if len(ws.orphanCharges) > 0 {
-		// K-7: a charged orphan also needs the 10 s pass to release its capacity once it empties.
+		// A charged orphan also needs the 10 s pass to release its capacity once it empties.
 		ws.hasChargedLeases = true
 	}
 	if !hadCharged && ws.hasChargedLeases {

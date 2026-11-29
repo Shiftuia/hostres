@@ -170,6 +170,7 @@ func TestPhaseADeadPeerReceiptHonorsCountersLost(t *testing.T) {
 	resetUsage(t, v["usage"])
 }
 
+// INV-15
 func TestRecoveryGatesSessionCloseAndTTL(t *testing.T) {
 	for _, op := range []struct {
 		name, state, reason, event string

@@ -66,7 +66,7 @@ var (
 )
 
 // decoders maps each message schema file name of contracts/v1 to its strict wire decoder
-// using DefaultMaxMessageBytes. It is unexported so no importer can replace a decoder (K-11).
+// using DefaultMaxMessageBytes. It is unexported so no importer can replace a decoder.
 var decoders = func() map[string]func([]byte) (any, error) {
 	out := make(map[string]func([]byte) (any, error), len(boundedDecoders))
 	for name, dec := range boundedDecoders {
@@ -121,7 +121,7 @@ func DecodeReaderWithLimit(schema string, r io.Reader, maxBytes int) (any, error
 
 // DecodeLenient validates known fields strictly and ignores additive unknown fields
 // (and accepts newer minor daemon-sent enum values) for client-side decoding of replies
-// and events (contracts/README.md; R4-15). Daemon handlers must use Decode / DecodeReader.
+// and events (R4-15). Daemon handlers must use Decode / DecodeReader.
 func DecodeLenient(schema string, data []byte) (any, error) {
 	return DecodeLenientWithLimit(schema, data, DefaultMaxMessageBytes)
 }

@@ -138,7 +138,7 @@ func (p *faultProxy) serve(conn net.Conn) {
 
 // forward relays one request and reports whether the connection stays open. From the moment the request is read
 // until its reply is written (or dropped) it counts as in flight in the fake clock's ledger, which the driver
-// uses to advance the clock only while the client is quiescent (README "Deterministic time").
+// uses to advance the clock only while the client is quiescent (the acceptance-tests skill, deterministic time).
 func (p *faultProxy) forward(conn net.Conn, br *bufio.Reader) bool {
 	req, err := http.ReadRequest(br)
 	if err != nil {

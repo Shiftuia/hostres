@@ -1,8 +1,8 @@
 package acceptance_test
 
-// The scenarios of S-16 row 3 (docs/SPEC.md), step by step, on a slots-mode daemon:
+// The scenarios of S-16 row 3, step by step, on a slots-mode daemon:
 // S-2e, S-5, S-6, S-7, S-10, S-11 (paths without draining), S-12 (12–12e), S-13 (steps 1–3), S-14.
-// Slots mode has no slice, so `draining` never occurs (docs/SPEC.md (Leases), (Modes and hosts)); where a scenario step depends on a
+// Slots mode has no slice, so `draining` never occurs; where a scenario step depends on a
 // populated slice, the test checks the documented slots result instead and says so.
 
 import (
@@ -50,7 +50,6 @@ func confirmDenied(t testing.TB, evs []map[string]any, leaseID, state string) {
 // TestS2eSlotsModeFence: S-2e. S-2a in slots mode ends with the same confirm denial; S-2b gives the documented
 // weaker result: the lease ends `expired` at once, never `draining`, and M is granted while the payload may
 // still run; a GPU lease that ends `expired` holds the GPU back for gpu_lock_delay_s.
-// Spec: docs/SPEC.md (Leases), S-2e, (Modes and hosts), docs/ARCHITECTURE.md §5; FR-17, FR-20, FR-25, FR-51, FR-78.
 func TestS2eSlotsModeFence(t *testing.T) {
 	setup := func(t *testing.T) (*harness, sess, sess, string, string) {
 		h := newHarness(t)
@@ -69,7 +68,7 @@ func TestS2eSlotsModeFence(t *testing.T) {
 		h, f, g, L, M := setup(t)
 		before := h.maxEventSeq()
 		h.clk.Advance(301 * time.Second) // F never heartbeats; ttl_s = 300
-		lv := h.getLease(f, L)           // F's secret still reads (FR-25)
+		lv := h.getLease(f, L)           // F's secret still reads
 		wantState(t, lv, "expired", "session_expired")
 		if has(lv, "confirmed_at") {
 			t.Fatal("L has confirmed_at although nothing was confirmed")
@@ -119,7 +118,7 @@ func TestS2eSlotsModeFence(t *testing.T) {
 		before := h.maxEventSeq()
 		h.clk.Advance(301 * time.Second)
 		lv := h.getLease(f, L)
-		wantState(t, lv, "expired", "session_expired") // slots: no draining (docs/SPEC.md (Leases))
+		wantState(t, lv, "expired", "session_expired") // slots: no draining
 		if lv["confirmed_at"] != r.obj["confirmed_at"] {
 			t.Fatal("confirmed_at changed at expiry")
 		}
@@ -188,7 +187,6 @@ func TestS2eSlotsModeFence(t *testing.T) {
 }
 
 // TestS5CancelBySessionAndRequestID: S-5a, 5b and 5c (5c without draining: slots mode).
-// Spec: docs/SPEC.md S-5; FR-10, FR-15, FR-24; contracts/README.md "Replay".
 func TestS5CancelBySessionAndRequestID(t *testing.T) {
 	t.Run("5a: queued, the submit reply was lost", func(t *testing.T) {
 		h := newHarness(t)
@@ -285,8 +283,7 @@ func TestS5CancelBySessionAndRequestID(t *testing.T) {
 	})
 }
 
-// TestS6VariantsReplayAfterLostReply: S-6. Spec: docs/SPEC.md FR-10/FR-36;
-// FR-10, FR-14; wait-status.schema.json (wait_deadline_at).
+// TestS6VariantsReplayAfterLostReply: S-6.
 func TestS6VariantsReplayAfterLostReply(t *testing.T) {
 	h := newHarness(t)
 	holder := h.open("faro", 600)
@@ -354,7 +351,6 @@ func TestS6VariantsReplayAfterLostReply(t *testing.T) {
 }
 
 // TestS7RequestIDReusedInNewSession: S-7 (slots: L1 ends expired at session expiry instead of draining).
-// Spec: docs/SPEC.md FR-10, FR-25, FR-3.
 func TestS7RequestIDReusedInNewSession(t *testing.T) {
 	h := newHarness(t)
 	f1 := h.open("faro", 300)
@@ -395,7 +391,8 @@ func TestS7RequestIDReusedInNewSession(t *testing.T) {
 }
 
 // TestS10BackwardWallClockStep: S-10, each point of the list in its own subtest (slots mode has no phase B, so
-// the first point is "between daemon start and the first call"). Spec: docs/ARCHITECTURE.md §4; FR-7, FR-14, FR-4.
+// the first point is "between daemon start and the first call").
+// INV-12
 func TestS10BackwardWallClockStep(t *testing.T) {
 	const step = -time.Hour
 
@@ -497,8 +494,8 @@ func TestS10BackwardWallClockStep(t *testing.T) {
 	})
 }
 
-// TestS11TerminalEventsCarryUsage: S-11 on the paths without draining. Spec: docs/SPEC.md FR-26, docs/ARCHITECTURE.md §7,
-// §8; FR-26, FR-65, FR-87, FR-91; event.schema.json (usage exactly on holding → terminal).
+// TestS11TerminalEventsCarryUsage: S-11 on the paths without draining.
+// INV-16
 func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	t.Run("granted → released(client_release); an injected commit failure leaves nothing", func(t *testing.T) {
 		h := newHarness(t)
@@ -565,7 +562,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		if view["outcome"] != "failure" {
 			t.Fatalf("lease outcome %v, want the close outcome failure (session-close.schema.json)", view["outcome"])
 		}
-		wantErr(t, h.release(f, L, "success"), "lease_released") // ended another way: tombstone (FR-15)
+		wantErr(t, h.release(f, L, "success"), "lease_released") // ended another way: tombstone
 	})
 
 	t.Run("granted → expired(session_expired)", func(t *testing.T) {
@@ -596,7 +593,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		C := str(t, h.submitOK(f, leaseReq("C", "work", 1, 0, "none")), "lease_id")
 		ok2xx(t, h.release(f, C, "abandoned"), "cancel")
 		to := h.submitOK(f, leaseReq("T", "work", 1, 0, "none", "wait_timeout_s", 0))
-		wantState(t, to, "timed_out", "wait_timeout") // try once, not picked in its first pass (FR-14)
+		wantState(t, to, "timed_out", "wait_timeout") // try once, not picked in its first pass
 		V := str(t, h.submitOK(f, leaseReq("V", "work", 1, 0, "none")), "lease_id")
 		rv := h.revoke(V)
 		ok2xx(t, rv, "revoke")
@@ -634,7 +631,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 }
 
 // TestS12LookupByRequestAfterLostSubmit: S-12, steps 1–4 and variants 12b–12e.
-// Spec: docs/SPEC.md FR-27, NFR-14; FR-25, FR-27; NFR-14.
+// INV-18
 func TestS12LookupByRequestAfterLostSubmit(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 300)
@@ -723,8 +720,7 @@ func strings32(c byte) string {
 	return string(b)
 }
 
-// TestS13ResetReceipt: S-13 steps 1–3 in slots mode (no draining lease, no slice). Spec: docs/ARCHITECTURE.md §7,
-// reset receipt; FR-61, FR-62, FR-87; examples lease/expired-host-reboot, event/lease-expired-host-reboot.
+// TestS13ResetReceipt: S-13 steps 1–3 in slots mode (no draining lease, no slice).
 func TestS13ResetReceipt(t *testing.T) {
 	// Step 1: F holds L (granted, confirmed, 4 s waited under cpu_capacity); the host reboots.
 	h := newHarness(t)
@@ -803,7 +799,7 @@ func TestS13ResetReceipt(t *testing.T) {
 }
 
 // TestS14RestartCloseToTheTimeout: S-14 steps 1–3 and variants 14b–14d, with real in-process daemon restarts on
-// the same database. Spec: docs/SPEC.md S-14, docs/ARCHITECTURE.md §7; FR-14, FR-39, FR-61, FR-7.
+// the same database.
 func TestS14RestartCloseToTheTimeout(t *testing.T) {
 	setup := func(t *testing.T) (*harness, sess, string) {
 		h := newHarness(t)

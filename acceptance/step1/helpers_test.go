@@ -1,7 +1,7 @@
 package acceptance_test
 
-// Shared helpers for the Ф2 step 1 acceptance tests (docs/ARCHITECTURE.md §9, docs/SPEC.md S-16 step 1).
-// Everything here reads repository files only; nothing here uses regular expressions (NFR-17).
+// Shared helpers for the Ф2 step 1 acceptance tests.
+// Everything here reads repository files only; nothing here uses regular expressions.
 
 import (
 	"bytes"
@@ -246,7 +246,7 @@ func topLevelDefaults(schemas map[string]any, schema string) map[string]any {
 }
 
 // jsonDiff compares two parsed JSON values semantically and returns "" when they are equal, else the
-// JSON Pointer of the first difference and why. Semantic equality (acceptance/step1/README.md):
+// JSON Pointer of the first difference and why. Semantic equality (step-1 pinned rule 3):
 //   - object member order, whitespace and number spelling do not matter (numbers compare as exact decimals);
 //   - a member that is absent on one side equals the member on the other side when that member is null, or,
 //     at the top level only, when it equals the schema's `default` for that property;

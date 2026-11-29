@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Round 2, review 0024 items 2–4 (docs/SPEC.md FR-21, FR-45, FR-46; docs/ARCHITECTURE.md §3): signal deaths,
+// Round 2, review 0024 items 2–4: signal deaths,
 // signals to hostres run, cancel while queued and a denied slots-mode confirm.
 //
 // The subtests run in parallel: each has its own daemon, and a missing behaviour shows as a hang up to
@@ -134,7 +134,7 @@ func TestExecSupervisesItsCommand(t *testing.T) {
 	})
 }
 
-// K-5 (FR-21): a signal ignored when `hostres exec` starts, as under `nohup`, stays ignored for its command.
+// K-5: a signal ignored when `hostres exec` starts, as under `nohup`, stays ignored for its command.
 func TestExecKeepsIgnoredSignalsIgnored(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads SigIgn from /proc")
@@ -201,7 +201,7 @@ func TestRunInterruptStopsUnit(t *testing.T) {
 	}
 }
 
-// Item 3: SIGTERM to hostres run reaches the command, and the command's status is hostres run's (FR-45).
+// Item 3: SIGTERM to hostres run reaches the command, and the command's status is hostres run's.
 func TestRunPropagatesSIGTERM(t *testing.T) {
 	for _, m := range allRunModes() {
 		for _, trap := range []bool{true, false} {
@@ -257,7 +257,7 @@ func TestRunInteractiveCtrlC(t *testing.T) {
 }
 
 // Item 3: a signal while the lease is still queued cancels it. The lease is lost before the command starts:
-// exit 77 (FR-46), not 69 — the daemon is reachable.
+// exit 77, not 69 — the daemon is reachable.
 func TestRunCancelledWhileQueued(t *testing.T) {
 	for _, m := range []runMode{serviceRun(), slotsRun()} {
 		for _, how := range []string{"Ctrl-C", "SIGINT", "SIGTERM"} {

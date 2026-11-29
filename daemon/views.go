@@ -651,7 +651,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 			StartedMs: cg.preparing.startedBootMs,
 		}
 	}
-	// D-076: account for kernel MemAvailable lag by deducting memory granted within the recent lag window.
+	// account for kernel MemAvailable lag by deducting memory granted within the recent lag window.
 	var recentGrantedMem int64
 	for _, l := range activeLeases {
 		st := contractv1.LeaseState(l.State)

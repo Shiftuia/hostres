@@ -12,7 +12,7 @@
     "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
     "mode": { "description": "Configured mode (explicit per host).", "$ref": "common.schema.json#/$defs/mode" },
     "instance_id": { "$ref": "common.schema.json#/$defs/instance_id" },
-    "recovering": { "description": "Cgroup recovery phase B has not committed (docs/SPEC.md FR-63). Grants wait and slice confirms require verification. Release, revoke and session close defer until phase B commits. Reads, session opens, heartbeats and submits are served after phase A.", "type": "boolean" },
+    "recovering": { "description": "Cgroup recovery phase B has not committed. Grants wait and slice confirms require verification. Release, revoke and session close defer until phase B commits. Reads, session opens, heartbeats and submits are served after phase A.", "type": "boolean" },
     "started_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "checks": {
       "type": "array",

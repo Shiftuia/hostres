@@ -121,7 +121,7 @@ func selectors(f *ast.File, path string, fn func(name string)) {
 // Conn or Tx or calls sql.Open/OpenDB (so no second handle to the database exists), and the exported method set
 // of *store.Store is exactly the step-2 one (Open/Close/MigrateUp/MigrateDown/SchemaVersion/Write/Read/
 // FailNextCommit), so the only way to change state is store.Write. The daemon package imports store and calls
-// Write. Spec: docs/SPEC.md NFR-2, docs/ARCHITECTURE.md §9; FR-65; NFR-2; brief f2-03a (anti-cheat).
+// Write.
 func TestDaemonWritesOnlyThroughTheStoreWriter(t *testing.T) {
 	daemonFiles, writes := 0, 0
 	for _, gf := range moduleGoFiles(t) {
@@ -172,8 +172,6 @@ func TestDaemonWritesOnlyThroughTheStoreWriter(t *testing.T) {
 
 // TestDaemonDrivesThePolicyCore: the daemon decides through package policy (Pass for every scheduler pass,
 // Admit at enqueue, Recover in phase A) rather than a second scheduler of its own.
-// Spec: docs/ARCHITECTURE.md §§5 and 7; NFR-5, NFR-15; brief f2-03a ("the writer loop
-// driving policy.Pass").
 func TestDaemonDrivesThePolicyCore(t *testing.T) {
 	used := map[string]bool{}
 	for _, gf := range moduleGoFiles(t) {
@@ -191,8 +189,6 @@ func TestDaemonDrivesThePolicyCore(t *testing.T) {
 
 // TestClientIsAThinHTTPClient: package client (and its subpackages) imports from this module only contractv1 and
 // clock, and no SQLite driver or goose: faro and the CLI link it without the daemon, the store or the policy.
-// Spec: docs/ARCHITECTURE.md §3 ("message types are generated from contracts/v1 into contractv1");
-// FR-96; docs/ARCHITECTURE.md §4.
 func TestClientIsAThinHTTPClient(t *testing.T) {
 	files := 0
 	for _, gf := range moduleGoFiles(t) {
@@ -217,7 +213,7 @@ func TestClientIsAThinHTTPClient(t *testing.T) {
 	}
 }
 
-// TestNoRegexpInStepThreePackages: daemon/, client/ and clock/ import no regexp (NFR-17; step 1's
+// TestNoRegexpInStepThreePackages: daemon/, client/ and clock/ import no regexp (step 1's
 // TestNoGoFileImportsRegexp covers the whole module, this one names the step-3 packages in its failure).
 func TestNoRegexpInStepThreePackages(t *testing.T) {
 	for _, gf := range moduleGoFiles(t) {

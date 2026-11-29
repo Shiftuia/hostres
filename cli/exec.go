@@ -1,4 +1,4 @@
-// Package cli implements the hostres CLI subcommands (docs/ARCHITECTURE.md §3).
+// Package cli implements the hostres CLI subcommands.
 package cli
 
 import (
@@ -24,7 +24,7 @@ import (
 
 const defaultConfirmAttemptTimeout = 10 * time.Second
 
-// Exit codes specified by docs/ARCHITECTURE.md §3.
+// Exit codes. Faro tells a broker denial (77) and broker unavailability (69) from a payload failure by them.
 const (
 	ExitUsage       = 2
 	ExitRejected    = 65
@@ -33,12 +33,12 @@ const (
 	ExitLeaseLost   = 77
 )
 
-// ExecOptions configures hostres exec (docs/SPEC.md FR-20/FR-21, docs/ARCHITECTURE.md §9).
+// ExecOptions configures hostres exec.
 type ExecOptions struct {
 	Args   []string                       // argv after "exec": "--", cmd, args…
 	Env    []string                       // KEY=VALUE; HOSTRES_LEASE and HOSTRES_ENDPOINT are read from here, not os.Environ
 	Clock  clock.Clock                    // the Go client's retry waits; nil = clock.Real()
-	Exec   func(argv, env []string) error // test seam (docs/ARCHITECTURE.md §9); nil starts and supervises a child
+	Exec   func(argv, env []string) error // test seam; nil starts and supervises a child
 	Stderr io.Writer
 }
 
@@ -131,7 +131,7 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	return runCommand(cmd, "hostres exec", stderr, signals, "")
 }
 
-// CheckInherited enforces the no-nested-acquisition rule (docs/SPEC.md FR-19/FR-47; R6-18):
+// CheckInherited enforces the no-nested-acquisition rule (R6-18):
 // if HOSTRES_LEASE is absent from env, returns (false, 0) so the caller may acquire;
 // if HOSTRES_LEASE is present and valid, returns (true, 0) when covered or (false, ExitRejected=65) when exceeded;
 // if HOSTRES_LEASE is present but malformed, duplicated, or has missing/malformed resource fields,

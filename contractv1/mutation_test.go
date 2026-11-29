@@ -323,7 +323,7 @@ func TestAllSchemaDefaultsApplied(t *testing.T) {
 
 // TestRegexpEngineRefusesPattern verifies that the jsonschema/v6 compiler is configured
 // with a rejecting regexp engine so init fails if any schema ever uses pattern or
-// patternProperties (R2-7 / NFR-17).
+// patternProperties (R2-7).
 func TestRegexpEngineRefusesPattern(t *testing.T) {
 	orig, err := fs.ReadFile(contracts.V1, "v1/heartbeat-request.schema.json")
 	if err != nil {

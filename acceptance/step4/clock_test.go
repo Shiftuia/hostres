@@ -1,7 +1,7 @@
 package acceptance_test
 
-// The fake clock and the deterministic driver, carried over unchanged from acceptance/step3 (README "Deterministic
-// time" there and here): wall and boot clock separately steppable, a reboot restarts the boot clock, and the
+// The fake clock and the deterministic driver, carried over unchanged from acceptance/step3 (the deterministic-time
+// rules of the acceptance-tests skill): wall and boot clock separately steppable, a reboot restarts the boot clock, and the
 // clock moves only at quiescent points, never on real time. DevFS and eventually are carried over too.
 
 import (
@@ -24,7 +24,7 @@ const t0Boot = time.Hour
 // fakeClock implements clock.Clock. Advance moves both clocks and fires every timer whose deadline is reached;
 // StepWall moves only the wall clock; Reboot restarts the boot clock and drops every pending timer.
 //
-// It also keeps an activity ledger for deterministic driving (README "Deterministic time"). Every timer arm,
+// It also keeps an activity ledger for deterministic driving (the acceptance-tests skill, deterministic time). Every timer arm,
 // every proxied reply, every mark and every advance takes the next value of seq. faultProxy counts the requests
 // in flight. changed is closed and replaced on every change, so a waiter needs no real-time polling. as(owner)
 // gives a component (the client under test) its own view of the same clock, so its timers can be told apart
@@ -259,7 +259,7 @@ func (c *fakeClock) awaitTimerIn(t testing.TB, since uint64, owner string, earli
 const livenessLimit = 60 * time.Second
 
 // driver moves the fake clock for one client under test, which uses clk.as(clientOwner), in place of a
-// real-time pump (README "Deterministic time"). It advances only when the client is quiescent:
+// real-time pump (the acceptance-tests skill, deterministic time). It advances only when the client is quiescent:
 //   - no proxied request is in flight;
 //   - with a proxy, a reply was written since the last advance, so the call that advance released has finished;
 //   - every pending client timer was armed after that reply, so the finished attempt's deadline is stopped;
@@ -357,7 +357,7 @@ func (d *driver) wait() error {
 	return d.result
 }
 
-// devFS builds the fake /dev: with a GPU it holds dri/renderD128 (docs/ARCHITECTURE.md §1: RX 580 at renderD128).
+// devFS builds the fake /dev: with a GPU it holds dri/renderD128 (the pilot host's RX 580 is renderD128).
 func devFS(gpu bool) fstest.MapFS {
 	if !gpu {
 		return fstest.MapFS{"null": {Mode: fs.ModeDevice | fs.ModeCharDevice}}

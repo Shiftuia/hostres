@@ -49,7 +49,7 @@ func isLowerHexByte(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
 }
 
-// isValidUUID checks canonical lowercase 8-4-4-4-12 UUID format without regex (R4-20, NFR-17).
+// isValidUUID checks canonical lowercase 8-4-4-4-12 UUID format without regex (R4-20).
 func isValidUUID(s string) bool {
 	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
 		return false

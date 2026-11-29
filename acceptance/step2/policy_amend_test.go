@@ -21,7 +21,6 @@ var (
 // at 1000. A is not eligible, and as a non-interactive request it reserves only the kinds it does not fit on, so
 // B is picked at 1000. When B is granted, A (its retry over) is picked next. The interactive variant: an
 // interactive request in its retry reserves every kind it needs, so B waits reserved_for_earlier.
-// Spec: FR-32, FR-33; docs/ARCHITECTURE.md §5, docs/SPEC.md FR-48; README pinned rules 4 and 7.
 func TestRetryDoesNotHoldBackARequestThatFits(t *testing.T) {
 	start := func(t *testing.T, a policy.Need) *world {
 		t.Helper()
@@ -74,7 +73,6 @@ func TestRetryDoesNotHoldBackARequestThatFits(t *testing.T) {
 // and its own preparation fails at 1000 with RetryAtMs = 6000. The writer stalls: its next pass runs at 7000,
 // after the retry time, with capacity free and A at 7 s of waited time. A ends timed_out in that pass, its kept
 // wait led by enforcement_unavailable, and it is never picked again: a try-once lease is never prepared twice.
-// Spec: docs/SPEC.md S-8 variant 8d, FR-14 and FR-48.
 func TestS8dStalledWriterNeverPreparesTryOnceTwice(t *testing.T) {
 	w := newWorld(t, cgroup)
 	if d := w.submit("A", need(contractv1.ClassWork, faro, 1, 0, false), tryOnce); d.Prepare != "A" {
@@ -104,8 +102,8 @@ func TestS8dStalledWriterNeverPreparesTryOnceTwice(t *testing.T) {
 // HasGPU = false, no GPU holder and no lock delay (a same-boot restart that no longer finds the device). In
 // neither mode is G granted or picked. Its wait is pinned to gpu_held on resource gpu with blocked_by = [],
 // short_by = 1 and no eta: the contract has no separate reason for a missing device and the wait_reason enum has no gpu_unavailable, so the GPU's
-// own capacity reason stands for "GPU capacity 0" (docs/ARCHITECTURE.md §5), as cpu_capacity does for a lowered C. A later CPU-only
-// request B is not held back. Spec: docs/ARCHITECTURE.md §5, docs/SPEC.md FR-35/FR-50; FR-35, FR-50.
+// own capacity reason stands for "GPU capacity 0", as cpu_capacity does for a lowered C. A later CPU-only
+// request B is not held back.
 func TestGPUAbsentWaiterIsNeverGranted(t *testing.T) {
 	for _, mode := range []contractv1.Mode{slots, cgroup} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -134,8 +132,7 @@ func TestGPUAbsentWaiterIsNeverGranted(t *testing.T) {
 // TestTimeoutKeepsItsHistoricalBlocker: R3-5. T (work, GPU, wait_timeout_s = 10) waits gpu_held by H. H releases
 // at exactly T's deadline; the pass of that tick ends T timed_out, and T keeps the wait it had when the timeout
 // was decided: gpu_held blocked by H, although H is no longer in the snapshot. With U (a later GPU waiter) granted
-// or picked in that same pass, T still names H, never U. Spec: FR-14 ("keeps its last wait"); docs/ARCHITECTURE.md §5
-// ("timeouts are evaluated before picks"); README pinned rule 6.
+// or picked in that same pass, T still names H, never U.
 func TestTimeoutKeepsItsHistoricalBlocker(t *testing.T) {
 	for _, mode := range []contractv1.Mode{slots, cgroup} {
 		for _, withU := range []bool{false, true} {
@@ -170,7 +167,7 @@ func TestTimeoutKeepsItsHistoricalBlocker(t *testing.T) {
 
 // TestSlotsGrantGivesAHoldEstimate: R3-6. At 1000 in slots mode, A (max_hold_s = 60) and B both want the free GPU,
 // A first. The pass grants A, and B waits gpu_held by A with eta = A's grant + 60 s = 61 000, so policy.Queued
-// carries MaxHoldS (*int, as on Charged). Spec: docs/SPEC.md FR-35; FR-35; README pinned rule 8.
+// carries MaxHoldS (*int, as on Charged).
 func TestSlotsGrantGivesAHoldEstimate(t *testing.T) {
 	if _, ok := queuedMaxHold(policy.Queued{}); !ok {
 		t.Fatal("policy.Queued has no field MaxHoldS *int; a lease granted in the pass needs it for later waiters' " +
@@ -191,10 +188,10 @@ func TestSlotsGrantGivesAHoldEstimate(t *testing.T) {
 }
 
 // TestFoldNeverHasEmptyReason: R3-7. The writer enqueues a request and runs its first pass on one boot-clock
-// reading (README), so every queue exit and every wait change folds either 0 ms or a positive amount under a
+// reading, so every queue exit and every wait change folds either 0 ms or a positive amount under a
 // named reason; a fold with Ms > 0 and an empty reason, which lease_waits rejects, never comes out. Every fold the
 // harness sees goes through checkFoldShape; this test drives each exit path at the enqueue instant and once
-// later, in both modes. Spec: docs/SPEC.md FR-39; FR-39; db/migrations/0001_init.sql (lease_waits).
+// later, in both modes.
 func TestFoldNeverHasEmptyReason(t *testing.T) {
 	for _, mode := range []contractv1.Mode{slots, cgroup} {
 		t.Run(string(mode), func(t *testing.T) {

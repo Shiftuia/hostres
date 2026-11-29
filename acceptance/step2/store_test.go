@@ -1,8 +1,8 @@
 package acceptance_test
 
-// Store tests cover the single-writer API, read path and commit fault injection (docs/ARCHITECTURE.md §4),
-// atomic grant, release and expiry (FR-13, FR-65, FR-87, S-4, S-11 step 1, S-13 step 3), and committed
-// sequences (FR-9). Tests use store.Tx to write the rows those transitions require and satisfy every DDL CHECK.
+// Store tests cover the single-writer API, read path and commit fault injection,
+// atomic grant, release and expiry (S-11 step 1, S-13 step 3), and committed
+// sequences. Tests use store.Tx to write the rows those transitions require and satisfy every DDL CHECK.
 
 import (
 	"bytes"
@@ -186,7 +186,7 @@ func newFixture(t testing.TB) fixture {
 	return f
 }
 
-// grantTx is queued → granted (slots mode): the lease row, its wait fold (FR-39) and lease_granted (FR-13).
+// grantTx is queued → granted (slots mode): the lease row, its wait fold and lease_granted.
 func (f fixture) grantTx(ctx context.Context, tx store.Tx) error {
 	if err := execOne(ctx, tx, `UPDATE leases SET state = 'granted', granted_at_ms = 5000, mode = 'slots',
 		wait_mark_boot_ms = NULL, rev = rev + 1 WHERE id = ? AND state = 'queued'`, f.lease); err != nil {
@@ -200,7 +200,7 @@ func (f fixture) grantTx(ctx context.Context, tx store.Tx) error {
 	return err
 }
 
-// releaseTx is granted → released(client_release): the state, the receipt and lease_released commit together (FR-87).
+// releaseTx is granted → released(client_release): the state, the receipt and lease_released commit together.
 func (f fixture) releaseTx(ctx context.Context, tx store.Tx) error {
 	if err := execOne(ctx, tx, `UPDATE leases SET state = 'released', end_reason = 'client_release',
 		outcome = 'success', ended_at_ms = 9000, rev = rev + 1 WHERE id = ? AND state = 'granted'`, f.lease); err != nil {
@@ -215,7 +215,7 @@ func (f fixture) releaseTx(ctx context.Context, tx store.Tx) error {
 }
 
 // expireTx is session expiry with an empty slice: session → expired(ttl_elapsed), lease granted →
-// expired(session_expired) with its receipt, and both events, in one transaction (FR-4, FR-17, FR-87).
+// expired(session_expired) with its receipt, and both events, in one transaction.
 func (f fixture) expireTx(ctx context.Context, tx store.Tx) error {
 	if err := execOne(ctx, tx, `UPDATE sessions SET state = 'expired', end_reason = 'ttl_elapsed', ended_at_ms = 70000
 		WHERE id = ? AND state = 'active'`, f.session); err != nil {
@@ -250,8 +250,8 @@ func (f fixture) leaseState(t testing.TB) string {
 
 // TestInjectedCommitFailureLeavesNothingVisible: for the grant, release and expire transactions, FailNextCommit
 // makes Write return the injected error after the statements ran, and no row of any state table changed; the
-// store stays usable and the same transaction then commits in full. Spec: docs/ARCHITECTURE.md §9 (Store with fault
-// injection), §4 (DB write fails); FR-13, FR-65, FR-67, FR-87; S-4 steps 1–3; S-11 step 1; S-13 step 3.
+// store stays usable and the same transaction then commits in full.
+// INV-2
 func TestInjectedCommitFailureLeavesNothingVisible(t *testing.T) {
 	type path struct {
 		name      string
@@ -315,7 +315,6 @@ func TestInjectedCommitFailureLeavesNothingVisible(t *testing.T) {
 }
 
 // TestFailNextCommitAffectsOneWrite: the seam fails exactly the next commit; the Write after it commits.
-// Spec: docs/ARCHITECTURE.md §9 ("Store with fault injection"); S-4 step 3 ("the Store recovers").
 func TestFailNextCommitAffectsOneWrite(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)
@@ -336,8 +335,7 @@ func TestFailNextCommitAffectsOneWrite(t *testing.T) {
 }
 
 // TestWriteErrorRollsBack: when the transaction body returns an error, Write returns it (wrapped or not) and
-// nothing the body wrote is visible. Spec: docs/ARCHITECTURE.md §4 (every state change is committed before it is reported),
-// FR-65.
+// nothing the body wrote is visible.
 func TestWriteErrorRollsBack(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)
@@ -357,8 +355,7 @@ func TestWriteErrorRollsBack(t *testing.T) {
 }
 
 // TestReadCannotWrite: the read path refuses writes, so every state change has to go through Write.
-// Spec: docs/ARCHITECTURE.md §4 ("the daemon is the only writer"); NFR-2 (one writer); brief f2-02a ("every write goes through
-// the writer"). TestOnlyStoreOpensTheDatabase and TestStoreExposesNoRawHandle close the other doors.
+// TestOnlyStoreOpensTheDatabase and TestStoreExposesNoRawHandle close the other doors.
 func TestReadCannotWrite(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)
@@ -377,7 +374,8 @@ func TestReadCannotWrite(t *testing.T) {
 }
 
 // TestWritesAreSerialized: concurrent Write calls never run their bodies at the same time, and all of them
-// commit (no busy error leaks out of the single writer). Spec: docs/SPEC.md NFR-2; NFR-2.
+// commit (no busy error leaks out of the single writer).
+// INV-1
 func TestWritesAreSerialized(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)
@@ -418,7 +416,7 @@ func TestWritesAreSerialized(t *testing.T) {
 	}
 }
 
-// TestStoreUsesWAL: the database runs in WAL mode. Spec: NFR-2; docs/ARCHITECTURE.md §4 ("SQLite (WAL)").
+// TestStoreUsesWAL: the database runs in WAL mode.
 func TestStoreUsesWAL(t *testing.T) {
 	s, _ := migratedStore(t)
 	var mode string
@@ -436,7 +434,8 @@ func TestStoreUsesWAL(t *testing.T) {
 // TestSeqNeverReused: lease seq, event seq, switch seq and the start epoch strictly increase in commit order and
 // are never reused in one database: not after a failed commit, not after the row holding the highest value was
 // deleted (retention GC), and not across a close and reopen. A value allocated inside a rolled-back transaction
-// can be reused by the next commit. Spec: docs/SPEC.md FR-9 and NFR-14.
+// can be reused by the next commit.
+// INV-4
 func TestSeqNeverReused(t *testing.T) {
 	type table struct {
 		name   string

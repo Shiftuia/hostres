@@ -13,7 +13,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// D-102: enforcement_failed clears after a later success that someone else brought about, on the
+// enforcement_failed clears after a later success that someone else brought about, on the
 // periodic tick alone: no watcher overflow and no restart.
 func TestD102_RepairedLimitsClearEnforcementFailed(t *testing.T) {
 	h := newR6CgroupHarness(t)

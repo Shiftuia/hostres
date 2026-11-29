@@ -1,17 +1,17 @@
 package acceptance_test
 
-// checkPass verifies one policy.Pass against the rules of docs/ARCHITECTURE.md §§5–6, given the snapshot it got. It is
-// the property oracle of NFR-6: it never re-implements the pass, it checks implications that every correct pass
+// checkPass verifies one policy.Pass against the scheduling and preparation rules, given the snapshot it got. It is
+// the property oracle: it never re-implements the pass, it checks implications that every correct pass
 // satisfies. "Post" state = charged leases + the lease in preparation (before or picked now) + this pass's grants.
 //
-// Interpretations pinned here (README "Pinned semantics"):
+// Interpretations pinned here (the step-2 pinned rules):
 //   - a lease needs a kind when its amount is > 0 (GPU: exclusive); kinds it does not need are never checked;
 //   - paused classes are skipped by the walk and reserve nothing; every other tenant-eligible queued interactive request
-//     reserves every kind it needs (FR-32), and a request that does not fit reserves the kinds it does not fit on;
+//     reserves every kind it needs, and a request that does not fit reserves the kinds it does not fit on;
 //     a request in its 5 s retry follows the same rule: it is not eligible, and it reserves only what that rule
 //     says (amendment 2c, R3-1);
 //   - the GPU fits only on a host that has one (amendment 2c, R3-4);
-//   - the lease in preparation counts as charged in every pass (FR-49).
+//   - the lease in preparation counts as charged in every pass.
 
 import (
 	"slices"
@@ -187,7 +187,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 	inOrder("Granted", grantedIDs)
 	inOrder("Waits", waitIDs)
 
-	// 2. Mode, preparation and recovery rules (FR-35, FR-49, FR-63, FR-77).
+	// 2. Mode, preparation and recovery rules.
 	switch s.Mode {
 	case contractv1.ModeSlots:
 		if d.Prepare != "" {
@@ -268,7 +268,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		freshNeedsMem = freshNeedsMem || q.Need.MemMiB > 0
 	}
 
-	// 4. Capacity (FR-43, FR-50, FR-13; NFR-6: Σ charged ≤ capacity, at most one GPU holder).
+	// 4. Capacity (Σ charged ≤ capacity, at most one GPU holder).
 	freshCPU, freshGPU := false, 0
 	for _, q := range p.fresh {
 		freshCPU = freshCPU || q.Need.CPU > 0
@@ -304,7 +304,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	}
 
-	// 5. Timeouts before picks (FR-14): a due lease is timed out; a lease in its own preparation never is.
+	// 5. Timeouts before picks: a due lease is timed out; a lease in its own preparation never is.
 	for _, q := range order {
 		if q.ID == prePrep || q.ID == d.Prepare || q.WaitTimeoutS == nil {
 			continue
@@ -455,7 +455,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	}
 
-	// 7. Order (FR-30, FR-32; NFR-6 "FIFO inside a class", "no lower class granted while a higher-class head that
+	// 7. Order ("FIFO inside a class", "no lower class granted while a higher-class head that
 	// fits is waiting"): every request ordered before a grant or pick that stays queued is blocked.
 	for _, r := range p.fresh {
 		for _, q := range order[:pos[r.ID]] {
@@ -473,7 +473,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	}
 
-	// 7b. Reservations are respected (FR-32): a grant or pick never needs a kind that an earlier request,
+	// 7b. Reservations are respected: a grant or pick never needs a kind that an earlier request,
 	// still queued and not paused, reserves for sure: every kind an interactive request needs, and every kind a
 	// request does not fit on before any grant of this pass. (Requests timed out in this pass are left out.)
 	pre := &postState{s: s, now: now, availLow: s.MemAvailableMiB, gpuHolders: nil}
@@ -509,7 +509,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	}
 
-	// 8. Work conservation (FR-33): nothing that the oracle sees as grantable is left waiting, unless a preparation is
+	// 8. Work conservation: nothing that the oracle sees as grantable is left waiting, unless a preparation is
 	// in flight or was picked now (cgroup). This holds in every pass, also while a request is in its 5 s retry
 	// (R3-1): that request is not eligible, and it reserves only what pinned rule 4 says.
 	if s.Mode == contractv1.ModeSlots || p.prepID == "" {
@@ -525,7 +525,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		}
 	}
 
-	// 9. Timers (FR-34): the next time-driven change must have a pass.
+	// 9. Timers: the next time-driven change must have a pass.
 	if d.NextMs != 0 && d.NextMs <= now {
 		fail("NextMs = %d is not after now", d.NextMs)
 	}
@@ -609,7 +609,7 @@ func idsOf(qs []policy.Queued) []string {
 
 // checkReasons: never empty; precedence order; (reason, resource) unique; resource null exactly for the
 // resource-less reasons and fixed for capacity reasons; short_by null with a null resource and ≥ 1 otherwise;
-// blocked_by unique, known, sorted by holder seq (docs/ARCHITECTURE.md §5; wait-status.schema.json; FR-35). A kept wait
+// blocked_by unique, known, sorted by holder seq (wait-status.schema.json). A kept wait
 // (history = the lease's published reasons) may name a holder that is gone when the same reason named it in the
 // published wait (R3-5: historical ids in a terminal wait need not be in the active snapshot).
 func checkReasons(t testing.TB, now int64, what string, rs []policy.Reason, seqOf map[string]int64, history []policy.Reason) {

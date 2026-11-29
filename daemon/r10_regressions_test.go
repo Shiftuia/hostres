@@ -15,7 +15,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// TestR10_WriterReReadsOrphanBeforeClearing verifies D-097:
+// TestR10_WriterReReadsOrphanBeforeClearing verifies writer-owned evidence:
 //  1. No slice_generations table exists after removing cross-turn generation fences.
 //  2. A stale live-reconcile orphan absence hint (dbusGone=true) is re-checked against live cgroupfs
 //     inside the writer turn so a populated charged orphan is never cleared prematurely.
@@ -24,7 +24,7 @@ func TestR10_WriterReReadsOrphanBeforeClearing(t *testing.T) {
 	h.mustStartCgroup()
 	_, sec := h.openFaro(600)
 
-	// Verify slice_generations was removed per D-097.
+	// slice_generations is gone: the writer rereads the slice instead of fencing on generations.
 	var genTableCount int
 	if err := h.st.Read(context.Background(), func(tx store.Tx) error {
 		return tx.QueryRowContext(context.Background(),

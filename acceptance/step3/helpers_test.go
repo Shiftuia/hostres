@@ -2,8 +2,8 @@ package acceptance_test
 
 // Harness for the Ф2 step 3 acceptance tests: one slots-mode daemon in-process on unix sockets in a short temp
 // directory, a test-owned fake clock and fake procfs, and a store opened by the test so it can inject commit
-// failures (docs/ARCHITECTURE.md §9). Every request body sent and every reply received is validated through contractv1
-// (NFR-3). No regex (NFR-17), no network beyond the unix sockets.
+// failures. Every request body sent and every reply received is validated through contractv1.
+// No regex, no network beyond the unix sockets.
 
 import (
 	"bufio"
@@ -43,12 +43,12 @@ const (
 
 var errInjected = errors.New("injected commit failure (acceptance step 3)")
 
-// Tenant tokens written to $STATE_DIR/tokens/<tenant> (docs/ARCHITECTURE.md §2). 32 characters each.
+// Tenant tokens written to $STATE_DIR/tokens/<tenant>. 32 characters each.
 var tenantTokens = map[string]string{
 	"faro":         strings.Repeat("fa", 16),
 	"video-studio": strings.Repeat("5d", 16),
 	"variants":     strings.Repeat("7a", 16),
-	"reports":      strings.Repeat("9c", 16), // a made-up tenant (D-109): any name with a token file is a tenant
+	"reports":      strings.Repeat("9c", 16), // a made-up tenant: any name with a token file is a tenant
 }
 
 // Boot ids of the fake procfs: the first boot and the one after a reboot.
@@ -57,7 +57,7 @@ const (
 	bootID2 = "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e"
 )
 
-// HTTP status per error code (contracts/README.md).
+// HTTP status per error code (the spec's wire contract).
 var statusOfCode = map[string]int{
 	"invalid_request": 400, "unauthorized": 401, "forbidden": 403, "not_owner": 403, "not_placed": 403,
 	"unknown_session": 404, "unknown_lease": 404, "idempotency_conflict": 409, "invalid_transition": 409,
@@ -83,7 +83,7 @@ type harness struct {
 	runCancel context.CancelFunc
 	runDone   chan runResult
 	cli, adm  *http.Client
-	logSink   io.Writer // when set, daemon.Options.Logger writes JSON lines here (FR-92)
+	logSink   io.Writer // when set, daemon.Options.Logger writes JSON lines here
 }
 
 // shortDir makes a directory for the sockets with a path well under the 108-byte sun_path limit.
@@ -100,7 +100,7 @@ func shortDir(t testing.TB) string {
 	return filepath.Join(dir, "hostres")
 }
 
-// newHarness starts a slots-mode daemon with the contracts/README.md defaults and a GPU at renderD128.
+// newHarness starts a slots-mode daemon with the spec's config defaults and a GPU at renderD128.
 // Mutators adjust the config before the start.
 func newHarness(t *testing.T, mut ...func(*daemon.Config)) *harness {
 	t.Helper()
@@ -172,7 +172,7 @@ func (h *harness) options() daemon.Options {
 	return o
 }
 
-// setLogger sets daemon.Options.Logger (*slog.Logger, FR-92) by reflection so the package compiles before the
+// setLogger sets daemon.Options.Logger (*slog.Logger) by reflection so the package compiles before the
 // field exists; the test that uses it then fails with a clear message instead of breaking the build.
 func (h *harness) setLogger(o *daemon.Options) {
 	h.t.Helper()
@@ -185,7 +185,7 @@ func (h *harness) setLogger(o *daemon.Options) {
 }
 
 // tryStart opens the store if needed and starts a daemon; it returns Start's error (the daemon is kept only on
-// success). Start returns once reclaim phase A has committed (README "Lifecycle").
+// success). Start returns once reclaim phase A has committed (step-3 lifecycle).
 func (h *harness) tryStart() error {
 	h.t.Helper()
 	if h.st == nil {
@@ -260,7 +260,7 @@ func (h *harness) start() {
 	h.d, h.runCancel, h.runDone = d, cancel, done
 }
 
-// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only, D-093).
+// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only).
 // The store remains open for read-only DB inspection until h.stop() or h.restartAfterCrash().
 func (h *harness) awaitFatal() {
 	h.t.Helper()
@@ -297,7 +297,7 @@ func (h *harness) assertNotServing() {
 	}
 }
 
-// assertNoGrantsAfter verifies that no lease_granted event was committed after beforeFail (crash-only, D-093).
+// assertNoGrantsAfter verifies that no lease_granted event was committed after beforeFail (crash-only).
 func (h *harness) assertNoGrantsAfter(beforeFail int64) {
 	h.t.Helper()
 	if n := h.dbInt("SELECT count(*) FROM events WHERE seq > ? AND kind = 'lease_granted'", beforeFail); n != 0 {
@@ -426,7 +426,7 @@ func (r reply) String() string { return fmt.Sprintf("HTTP %d %s", r.status, r.ra
 
 // do sends one request. body is nil, []byte (sent verbatim, not validated) or a value marshalled to JSON and
 // validated with reqSchema first. A 2xx reply must decode with respSchema; any other reply must decode as
-// error.schema.json and carry the HTTP status of its code (contracts/README.md). Every reply carries
+// error.schema.json and carry the HTTP status of its code (the spec's wire contract). Every reply carries
 // Hostres-Contract with major 1.
 func (h *harness) do(sock sockKind, method, path, secret, reqSchema string, body any, respSchema string) reply {
 	h.t.Helper()
@@ -609,7 +609,7 @@ func (h *harness) release(s sess, id, outcome string) reply {
 		map[string]any{"outcome": outcome}, "release-receipt.schema.json")
 }
 
-// confirm is hostres exec's call: no bearer (docs/SPEC.md FR-20/FR-21; contracts/README.md).
+// confirm is hostres exec's call: no bearer.
 func (h *harness) confirm(id string) reply {
 	h.t.Helper()
 	return h.do(clientSocket, "POST", "/v1/leases/"+id+"/confirm", "", "", nil, "lease.schema.json")
@@ -1005,7 +1005,7 @@ func (h *harness) events(since int64, instance string) []map[string]any {
 		raw, _ := io.ReadAll(resp.Body)
 		h.t.Fatalf("GET /v1/events?since=%d: HTTP %d %s", since, resp.StatusCode, raw)
 	}
-	// Read the newest seq only once the reply has started: work due at the call commits before it (README).
+	// Read the newest seq only once the reply has started: work due at the call commits before it (step-3 pinned rule 1).
 	last := h.maxEventSeq()
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		h.t.Errorf("events Content-Type = %q, want text/event-stream", ct)
@@ -1048,7 +1048,7 @@ func (h *harness) instance() string {
 }
 
 // checkTerminalEvent: the lease's one terminal event of kind validates (readSSE), comes from fromState, and
-// carries the same end_reason, waits and usage as the lease view (FR-26, FR-87; S-11).
+// carries the same end_reason, waits and usage as the lease view.
 func checkTerminalEvent(t testing.TB, h *harness, s sess, leaseID, kind, fromState string) map[string]any {
 	t.Helper()
 	view := h.getLease(s, leaseID)

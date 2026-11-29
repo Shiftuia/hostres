@@ -36,7 +36,7 @@ type activePrep struct {
 }
 
 // prepCleanupHold holds a failed or aborted preparation's capacity and blocks any other preparation
-// until its operation-owned detached cleanup completes (D-097, pinned rules 9, 18).
+// until its operation-owned detached cleanup completes (pinned rules 9).
 type prepCleanupHold struct {
 	opID          uint64
 	leaseID       string
@@ -46,7 +46,7 @@ type prepCleanupHold struct {
 	startedBootMs int64
 }
 
-// orphanCharge retains capacity charged for an orphaned slice (R7-2, D-102).
+// orphanCharge retains capacity charged for an orphaned slice (R7-2).
 type orphanCharge struct {
 	leaseID       string
 	seq           int64
@@ -69,7 +69,7 @@ type prepCleanupAlertPayload struct {
 	errStr    string
 }
 
-// terminalObs holds a synchronous writer-side cgroupfs terminal observation (D-097).
+// terminalObs holds a synchronous writer-side cgroupfs terminal observation.
 type terminalObs struct {
 	pop              slicePopulation
 	cgID             cgroupIdentity
@@ -81,7 +81,7 @@ type terminalObs struct {
 }
 
 // observeSliceForReleaseInWriter samples population, counters, independent memory.events throttle
-// evidence, and bracketing directory identity synchronously inside the writer turn (D-097, 0016 exotics #1 & #3).
+// evidence, and bracketing directory identity synchronously inside the writer turn (0016 exotics #1 & #3).
 func (d *Daemon) observeSliceForReleaseInWriter(sliceName string) terminalObs {
 	cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 	popBefore, popBeforeErr := readSlicePopulation(d.opts.CgroupFS, sliceName)
@@ -156,7 +156,7 @@ func (d *Daemon) observeSliceForReleaseInWriter(sliceName string) terminalObs {
 }
 
 // observeSliceForRevokeInWriter samples terminal counters for an operator revoke synchronously
-// inside the writer turn, bracketing reads with cgroup identity checks (D-097).
+// inside the writer turn, bracketing reads with cgroup identity checks.
 func (d *Daemon) observeSliceForRevokeInWriter(sliceName string) terminalObs {
 	cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 	ur := readSliceUsageDetailed(d.opts.CgroupFS, sliceName)
@@ -599,7 +599,7 @@ func drainingFinalState(pendingReason string) (contractv1.LeaseState, enum.EndRe
 }
 
 // handleCheckSliceForStop reads cgroup.events synchronously in the writer before the worker
-// issues StopUnit so no decision-relevant cgroupfs read runs on a worker (D-097, 0018).
+// issues StopUnit so no decision-relevant cgroupfs read runs on a worker.
 func (d *Daemon) handleCheckSliceForStop(req writerReq) writerResp {
 	sc := req.stopCheck
 	if sc.prepCleanup {
@@ -630,7 +630,7 @@ func (d *Daemon) handleCheckSliceForStop(req writerReq) writerResp {
 }
 
 // endOrDrainCgroupLeaseTx reads one granted lease's cgroupfs synchronously and either transitions it
-// to draining or ends it with its terminal observation inside tx (D-097, D-102). stopReq is the empty
+// to draining or ends it with its terminal observation inside tx. stopReq is the empty
 // slice to stop after the commit; freed reports that the lease's charge is released.
 func (d *Daemon) endOrDrainCgroupLeaseTx(
 	ctx context.Context,
@@ -664,7 +664,7 @@ func (d *Daemon) endOrDrainCgroupLeaseTx(
 }
 
 // finishDeferredSessionLease ends or drains one remaining granted lease of a closed/expired session
-// in its own writer commit so multi-lease close/expiry never reads slice B before committing slice A (D-102).
+// in its own writer commit so multi-lease close/expiry never reads slice B before committing slice A.
 // The session has already ended durably, so this runs under the daemon context, whatever happens to the
 // request that ended it, and takes the outcome that close stored on the lease (none for an expiry).
 func (d *Daemon) finishDeferredSessionLease(
@@ -728,7 +728,7 @@ func (d *Daemon) finishDeferredSessionLease(
 }
 
 // recordEnforcementFailed enters or preserves the per-lease enforcement_failed verification state,
-// emitting at most one enforcement_error alert on transition into the state and keeping the charge (D-102).
+// emitting at most one enforcement_error alert on transition into the state and keeping the charge.
 func (d *Daemon) recordEnforcementFailed(
 	ctx context.Context,
 	l store.Lease,
@@ -814,7 +814,7 @@ func (d *Daemon) recordSliceReplaced(ctx context.Context, leaseID string, now cg
 	return nil
 }
 
-// enforcementFailed records a failed or ineffective correction (D-102). A first failure counts only
+// enforcementFailed records a failed or ineffective correction. A first failure counts only
 // against the slice incarnation the writer recorded: if another one is there, the result does not
 // belong to this lease's slice yet, so the writer records the new one and asks for a new inspection.
 func (d *Daemon) enforcementFailed(ctx context.Context, l store.Lease, h leaseHint, now cgroupIdentity, errMsg string) writerResp {
@@ -845,7 +845,7 @@ func (d *Daemon) hintedLease(ctx context.Context, h leaseHint) (store.Lease, boo
 }
 
 // verifyLease decides one charged lease's enforcement from the D-Bus hint and a cgroupfs read made in
-// this writer turn. Recovery and the steady-state path share it. It never releases a charge (D-102).
+// this writer turn. Recovery and the steady-state path share it. It never releases a charge.
 func (d *Daemon) verifyLease(ctx context.Context, l store.Lease, h leaseHint) writerResp {
 	unusable := leaseResp(leaseReply{unusable: true})
 	if h.dbusErr || h.watchErr {
@@ -891,7 +891,7 @@ func (d *Daemon) verifyLease(ctx context.Context, l store.Lease, h leaseHint) wr
 	needPersistCG := cgroupIDDiffersFromLease(l, cgCheck)
 	needVerifyDB := h.verify && (!l.VerifiedEpoch.Valid || l.VerifiedEpoch.Int64 != d.ws.epoch || l.EnforcementFailed != 0)
 	// The periodic tick only observes. A replaced slice, or a failed one that now reads right, goes to a
-	// reconcile, which verifies it afresh: that later success is what clears enforcement_failed (D-102).
+	// reconcile, which verifies it afresh: that later success is what clears enforcement_failed.
 	needInvalidateReplaced := !h.verify && replaced
 	needInvalidateDB := needInvalidateReplaced && l.VerifiedEpoch.Valid
 	reply := leaseReply{needReconcile: needInvalidateReplaced || (!h.verify && l.EnforcementFailed != 0)}
@@ -1000,7 +1000,7 @@ func (d *Daemon) verifyLease(ctx context.Context, l store.Lease, h leaseHint) wr
 }
 
 // handleRecoverLease inspects one charged lease for recovery. It verifies the lease or marks it for
-// the steady-state path, and holds no release (D-102).
+// the steady-state path, and holds no release.
 func (d *Daemon) handleRecoverLease(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -1148,7 +1148,7 @@ func (d *Daemon) recordOrphan(ctx context.Context, name string, populated bool) 
 }
 
 // handleRecoverUnleased accounts for one newly found unleased slice during recovery. It is add-only:
-// recovery never deletes an orphan or its charge (D-102).
+// recovery never deletes an orphan or its charge.
 func (d *Daemon) handleRecoverUnleased(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -1181,7 +1181,7 @@ func (d *Daemon) recoveryOutcome(l store.Lease, rgen uint64, epoch int64) (accou
 }
 
 // handleCommitPhaseB commits reclaim_done once every kept lease has a recorded inspection outcome.
-// It reports only committed ends: recovery ends no lease and releases no charge (D-102).
+// It reports only committed ends: recovery ends no lease and releases no charge.
 func (d *Daemon) handleCommitPhaseB(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -1309,7 +1309,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			return err
 		}
 
-		// Read current cgroupfs synchronously in the consuming writer transaction (D-097, 0018 #5, #6).
+		// Read current cgroupfs synchronously in the consuming writer transaction (0018 #5, #6).
 		pc := checkSlicePopulationInWriter(d.opts.CgroupFS, pf.sliceName)
 		pop, popErr := pc.pop, pc.popErr
 		cgBefore, beforeErr := pc.cgBefore, pc.beforeErr
@@ -1648,7 +1648,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 }
 
 // handleFinishPrepCleanup validates cleanup completion against the hold's operation ID (never a lease/slice
-// generation) and synchronously re-reads cgroupfs before releasing or transferring the charge (D-097, 0016 #1).
+// generation) and synchronously re-reads cgroupfs before releasing or transferring the charge (0016 #1).
 func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -1958,7 +1958,7 @@ func (d *Daemon) invalidateLease(ctx context.Context, l store.Lease, needReconci
 }
 
 // releaseDrain ends one draining lease from the observation made in this writer turn, and commits
-// before any other slice is read (D-102).
+// before any other slice is read.
 func (d *Daemon) releaseDrain(ctx context.Context, leaseID, sliceName string, obs terminalObs) writerResp {
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
@@ -2020,7 +2020,7 @@ func (d *Daemon) noteDrainReplaced(ctx context.Context, l store.Lease, obs termi
 }
 
 // handleSteadyLease reads ONE charged lease's slice, decides its release or verification and commits
-// before any other slice is read (D-102).
+// before any other slice is read.
 func (d *Daemon) handleSteadyLease(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -2050,7 +2050,7 @@ func (d *Daemon) handleSteadyLease(req writerReq) writerResp {
 		case h.dbusActive && pc.pop == popEmpty:
 			obs := d.observeSliceForReleaseInWriter(h.sliceName)
 			if obs.pop == popEmpty {
-				// A failed enforcement does not hold a drain: the slice is empty (D-102).
+				// A failed enforcement does not hold a drain: the slice is empty.
 				return d.releaseDrain(req.ctx, l.ID, h.sliceName, obs)
 			}
 			if replaced, apiErr := d.noteDrainReplaced(req.ctx, l, obs); replaced {
@@ -2093,7 +2093,7 @@ func (d *Daemon) finishEndedSessionLease(ctx context.Context, l store.Lease) (bo
 }
 
 // handleSteadyUnleased reads ONE unleased slice, then releases it or updates its record and commits
-// before any other slice is read (D-102).
+// before any other slice is read.
 func (d *Daemon) handleSteadyUnleased(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -2348,7 +2348,7 @@ func (d *Daemon) handleWatcherRescanCmd(req writerReq) writerResp {
 }
 
 // handleCgroupEventsHint consumes an inotify cgroup.events hint by reading cgroupfs synchronously
-// in the writer (D-097). It is the 1 s watcher path of the steady-state release (FR-66).
+// in the writer. It is the 1 s watcher path of the steady-state release.
 func (d *Daemon) handleCgroupEventsHint(req writerReq) writerResp {
 	ok := writerResp{status: http.StatusOK}
 	if d.cfg.Mode == contractv1.ModeCgroup && d.ws.recovering {
@@ -2429,7 +2429,7 @@ func (d *Daemon) applyThrottleAlertTx(
 }
 
 // handleMemoryEventsHint consumes an inotify memory.events hint by reading memory.events synchronously
-// in the writer, bracketed with directory identity checks (D-097).
+// in the writer, bracketed with directory identity checks.
 func (d *Daemon) handleMemoryEventsHint(req writerReq) writerResp {
 	ev := req.memoryEventsEv
 	if snap := d.snap.Load(); snap != nil {

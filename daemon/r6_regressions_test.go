@@ -611,6 +611,7 @@ func (h *r6Harness) awaitLeaseState(secret, id, want string) map[string]any {
 }
 
 // R6-1: Unreadable or malformed cgroup.events fails closed on release, expiry, and reclaim.
+// INV-10
 func TestR6_1_UnreadablePopulationFailsClosed(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
@@ -894,6 +895,7 @@ func TestR6_5_StopUnitModeFailAndConsistsOf(t *testing.T) {
 
 // R6-6: Mode change while incompatible leases survive is refused without mutating DB;
 // switching slots -> cgroup with no surviving leases succeeds with reset_cause=none.
+// INV-17
 func TestR6_6_RefuseModeChangeWithSurvivingLeases(t *testing.T) {
 	t.Run("cgroup to slots refused while cgroup lease survives", func(t *testing.T) {
 		h := newR6CgroupHarness(t)

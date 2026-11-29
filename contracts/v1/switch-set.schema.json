@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/switch-set.schema.json",
   "title": "POST /v1/admin/switches request (admin socket only)",
-  "description": "Sets one runtime switch, audited: cpu_capacity_tokens (1-256), or pause_<class> (1 = pause grants of that class, 0 = resume). Writes one switches row and one switch_changed event. Every other knob is config (contracts/README.md). Reply: switch-record with source=row.",
+  "description": "Sets one runtime switch, audited: cpu_capacity_tokens (1-256), or pause_<class> (1 = pause grants of that class, 0 = resume). Writes one switches row and one switch_changed event. Every other knob is config. Reply: switch-record with source=row.",
   "type": "object",
   "additionalProperties": false,
   "required": ["key", "value", "actor", "reason_code"],

@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Operator and read commands (docs/SPEC.md FR-70–FR-75; contracts/README.md sockets). HOSTRES_ENDPOINT points
+// Operator and read commands (the spec's sockets). HOSTRES_ENDPOINT points
 // at the client socket in every test, as inside a lease: admin commands must still use admin.sock.
 
 import (
@@ -107,7 +107,7 @@ func TestCLIRevoke(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("%d lease_revoked events", len(events))
 	}
-	// FR-73: a granted lease is not revoked; the daemon's code reaches the operator.
+	// a granted lease is not revoked; the daemon's code reaches the operator.
 	if msg := c.fails(c.env(), "revoke", held); !strings.Contains(msg, "invalid_transition") {
 		t.Errorf("revoke of a granted lease: stderr %q, want the invalid_transition code", msg)
 	}

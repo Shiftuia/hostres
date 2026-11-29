@@ -17,7 +17,7 @@ const unknownMember = "x_unknown_acceptance"
 // TestUnknownMembersRejectedAtEveryDepth adds one unknown member to every object of every valid example
 // (the root, nested records, event payloads, grant env, wait_ms_by_reason, array items). Every object in
 // contracts/v1 is closed, so each mutation must be rejected.
-// Spec: brief f2-01a item 3 ("unknown fields disallowed"); NFR-11 (fail closed); contracts/README.md.
+// INV-19
 func TestUnknownMembersRejectedAtEveryDepth(t *testing.T) {
 	for _, ex := range validExamples(t, "") {
 		t.Run(ex.id(), func(t *testing.T) {
@@ -43,7 +43,6 @@ func TestUnknownMembersRejectedAtEveryDepth(t *testing.T) {
 // TestMemberNamesAreCaseSensitive renames each member of every object of every valid example to another case
 // ("class" -> "CLASS", "HOSTRES_LEASE" -> "hostres_lease"). JSON member names are case-sensitive; a decoder
 // that matches names case-insensitively (encoding/json v1 does by default) accepts what the schema rejects.
-// Spec: NFR-11 (fail closed); brief f2-01a item 3 (strict decoding).
 func TestMemberNamesAreCaseSensitive(t *testing.T) {
 	for _, ex := range validExamples(t, "") {
 		t.Run(ex.id(), func(t *testing.T) {
@@ -159,7 +158,6 @@ var enumLeaves = []struct{ dir, file, ptr string }{
 }
 
 // TestUnknownEnumValuesRejected replaces enum values with a value outside the enum.
-// Spec: NFR-11 (unknown enum values are rejected); brief f2-01a item 3; contracts/README.md (enums).
 func TestUnknownEnumValuesRejected(t *testing.T) {
 	for _, row := range enumLeaves {
 		name := row.dir + "/" + row.file + "#" + row.ptr
@@ -259,8 +257,6 @@ var formatAndBoundRows = []struct{ dir, file, ptr, value, why string }{
 
 // TestFormatAndBoundViolationsRejected checks the rules that generated Go types alone do not carry: formats
 // (uuid, date-time with offset, hostname, uri), string lengths, integer ranges and integer-ness, const values.
-// Spec: brief f2-01a item 3 ("generated types plus hand-written checks"); contracts/README.md (no regex: uuid,
-// date-time, integers, length-bounded strings); NFR-11; NFR-17 (the checks use no regex).
 func TestFormatAndBoundViolationsRejected(t *testing.T) {
 	for _, row := range formatAndBoundRows {
 		name := row.dir + "/" + row.file + "#" + row.ptr + " (" + row.why + ")"
@@ -299,7 +295,6 @@ var uuidv7Rows = []struct {
 
 // TestBrokerIdentitiesMustBeUUIDv7 checks the uuidv7 format through the registry: a UUIDv4, a wrong variant, or an
 // uppercase broker identity is rejected; a valid UUIDv7 and a UUIDv4 boot_id are accepted.
-// Spec: review 0005 R-3 (broker identities are UUIDv7; boot_id stays uuid); NFR-11; NFR-17 (checked without regex).
 func TestBrokerIdentitiesMustBeUUIDv7(t *testing.T) {
 	for _, row := range uuidv7Rows {
 		name := row.dir + "/" + row.file + "#" + row.ptr + " (" + row.why + ")"
@@ -328,7 +323,6 @@ func TestBrokerIdentitiesMustBeUUIDv7(t *testing.T) {
 
 // TestInputMustBeOneJSONObject feeds each strict decoder inputs that are not exactly one JSON object.
 // Surrounding whitespace is allowed; anything else after the value is not.
-// Spec: NFR-11 (fail closed); brief f2-01a item 3 (strict decoding); every message schema has type object.
 func TestInputMustBeOneJSONObject(t *testing.T) {
 	for _, schema := range messageSchemas(t) {
 		t.Run(schema, func(t *testing.T) {

@@ -326,7 +326,7 @@ func tombstoneCode(st contractv1.LeaseState) contractv1.ErrorCode {
 	}
 }
 
-// InheritedLease describes a lease inherited via HOSTRES_* environment variables (docs/ARCHITECTURE.md §3).
+// InheritedLease describes a lease inherited via HOSTRES_* environment variables.
 type InheritedLease struct {
 	LeaseID uuid.UUID
 	CPU     int

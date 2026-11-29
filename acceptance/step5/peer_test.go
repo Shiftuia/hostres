@@ -1,6 +1,6 @@
 package acceptance_test
 
-// bind_peer=true (docs/SPEC.md FR-5, FR-60, FR-63; D-070 ends here). The daemon takes the peer from the socket,
+// bind_peer=true. The daemon takes the peer from the socket,
 // reads its start ticks from ProcFS and watches it through the PidWatcher port.
 
 import (
@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// exitPeer ends the test process as the daemon's PidWatcher sees it and moves the clock by FR-5's 1 s bound.
+// exitPeer ends the test process as the daemon's PidWatcher sees it and moves the clock by the 1 s peer-exit bound.
 func (h *harness) exitPeer() {
 	h.pids.exit(selfPID)
 	h.clk.Advance(time.Second)
@@ -161,13 +161,13 @@ func TestPeerExitCgroup(t *testing.T) {
 	h.awaitSession(bound, "expired/peer_exited")
 	h.awaitLeaseState(empty, "expired/session_expired")
 	h.awaitLeaseState(waiting, "cancelled/session_expired")
-	h.awaitLeaseState(busy, "draining/session_expired") // populated: charged until the slice empties (FR-17)
+	h.awaitLeaseState(busy, "draining/session_expired") // populated: charged until the slice empties
 	h.host.unitExits(leaseSlice("work", busy), "payload.service")
 	h.awaitLeaseState(busy, "expired/session_expired")
 	h.wantOneExpiry(bound, "peer_exited")
 }
 
-// Peer binding does not replace the TTL, and the first reason is final (FR-4).
+// Peer binding does not replace the TTL, and the first reason is final.
 func TestPeerBindingAndTTL(t *testing.T) {
 	t.Run("TTL first", func(t *testing.T) {
 		h := newHarness(t, slotsMode())
@@ -198,7 +198,7 @@ func TestPeerBindingAndTTL(t *testing.T) {
 	})
 }
 
-// FR-5, FR-60: startup reopens the pidfd from pid and start ticks.
+// startup reopens the pidfd from pid and start ticks.
 func TestPeerBoundRestart(t *testing.T) {
 	t.Run("live peer keeps its session and is watched again", func(t *testing.T) {
 		h := newHarness(t, slotsMode())
@@ -233,7 +233,7 @@ func TestPeerBoundRestart(t *testing.T) {
 	})
 }
 
-// FR-63: peer expiry waits for phase B, both for a peer verified in phase A and exiting afterwards.
+// peer expiry waits for phase B, both for a peer verified in phase A and exiting afterwards.
 func TestPeerExitDuringRecovery(t *testing.T) {
 	h := newHarness(t, cgroupMode())
 	s := h.open("adhoc", 600, true)

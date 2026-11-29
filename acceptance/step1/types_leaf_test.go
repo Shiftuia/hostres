@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Amendment 3i-a: the validator-free models leaf contractv1/types. faro's pure core (NFR-6) maps hostres $ids to
+// Amendment 3i-a: the validator-free models leaf contractv1/types. faro's pure core maps hostres $ids to
 // hostres Go types, so it must be able to import the models without the validator, which pulls in os, io/fs,
 // net/url, regexp and jsonschema. The leaf declares the generated models only; contractv1 keeps its public API as
 // type aliases of the leaf types, plus the registry, the decoders and the formats.
@@ -33,8 +33,7 @@ var typesLeafNeverStd = []string{
 
 // TestTypesLeafDepsAreExactlyLeaves: `go list -deps ./contractv1/types` (non-test, std included) is exactly
 // contractv1/enum and contractv1/types, on this host and for darwin/arm64 (plain-slot mode), so no build-tagged
-// file can bring in more. Spec: brief f2-03i-a (binding decision: models only); NFR-6 (faro's core stays pure);
-// NFR-15; NFR-17.
+// file can bring in more.
 func TestTypesLeafDepsAreExactlyLeaves(t *testing.T) {
 	for _, p := range typesLeafStd {
 		for _, never := range typesLeafNeverStd {
@@ -87,7 +86,6 @@ func TestTypesLeafDepsAreExactlyLeaves(t *testing.T) {
 // alias (`type X = types.X`), so callers of contractv1 keep compiling and both names are one type. Timestamp is a
 // plain string type in the leaf, and wire-time parsing is the free function contractv1.ParseTimestamp (one
 // parameter, two results), because contractv1 cannot add methods to an alias of a leaf type.
-// Spec: brief f2-03i ("contractv1 keeps its whole public API"); brief f2-03i-a (Timestamp, ParseTimestamp).
 func TestContractAliasesTypesLeaf(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(typesDir))); err != nil {
 		t.Fatalf("no package %s: %v", typesDir, err)

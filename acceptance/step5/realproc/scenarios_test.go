@@ -3,7 +3,7 @@
 package realproc_test
 
 // S-16 step 5 on the real host: S-2a, S-2b and S-15 step 3 with real systemd, S-1 step 3 with hostres run, then
-// hostres run, peer binding and the NFR-7 latency bound. "hostres.service installed, health ok" is step 5b.
+// hostres run, peer binding and the 1 s grant latency bound. "hostres.service installed, health ok" is step 5b.
 
 import (
 	"errors"
@@ -67,7 +67,7 @@ func TestRealS2b(t *testing.T) {
 	if code, out := u.wait(t); code != 0 {
 		t.Fatalf("payload unit: exit %d\n%s", code, out)
 	}
-	// The slice emptied no later than now; FR-66 gives 1 s, the extra second covers a loaded host.
+	// The slice emptied no later than now; slice-empty detection has 1 s, the extra second covers a loaded host.
 	h.eventually(2*time.Second, "L expired once empty", func() bool { return h.state(l.id) == "expired/session_expired" })
 	h.eventually(wait, "M granted", func() bool { return h.state(m.id) == "granted" })
 	done := h.ok("GET", "/v1/leases/"+l.id, f.secret, nil)
@@ -171,7 +171,7 @@ func (h *harness) lastLease() lease {
 	return l
 }
 
-// TestRealRun: FR-45 with the real systemd-run: placement, environment, argv, stdin and exit status.
+// TestRealRun: hostres run with the real systemd-run: placement, environment, argv, stdin and exit status.
 func TestRealRun(t *testing.T) {
 	h := newHarness(t)
 	script := `printf '[%s]\n' "$1"; cat /proc/self/cgroup; echo "lease=$HOSTRES_LEASE threads=$OMP_NUM_THREADS"; cat; exit 7`
@@ -221,7 +221,7 @@ func TestRealRunScope(t *testing.T) {
 	}
 }
 
-// TestRealPeerExit: FR-5 with a real pidfd. A killed hostres run ends its session within 1 s; its unit keeps
+// TestRealPeerExit: peer binding with a real pidfd. A killed hostres run ends its session within 1 s; its unit keeps
 // running and the lease drains until it exits.
 func TestRealPeerExit(t *testing.T) {
 	h := newHarness(t)
@@ -316,7 +316,7 @@ func TestRealRunSignals(t *testing.T) {
 	}
 }
 
-// TestRealGrantLatency: NFR-7, fitting enqueue to granted reply under 1 s with real systemd.
+// TestRealGrantLatency: fitting enqueue to granted reply under 1 s with real systemd.
 func TestRealGrantLatency(t *testing.T) {
 	h := newHarness(t)
 	s := h.open("adhoc", 600)

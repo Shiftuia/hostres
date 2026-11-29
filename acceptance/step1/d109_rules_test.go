@@ -1,7 +1,7 @@
 package acceptance_test
 
-// D-109 contract rules read from repository files: tenant is a bounded free string whose bound equals the DDL
-// CHECK (NFR-18 string-bound parity), and the clock_rebased event and clock_monotonic check are gone.
+// Tenant and clock contract rules read from repository files: tenant is a bounded free string whose bound equals the DDL
+// CHECK, and the clock_rebased event and clock_monotonic check are gone.
 
 import (
 	"fmt"
@@ -31,7 +31,7 @@ func bytesBetween(sql, column string) (lo, hi int, found bool) {
 
 // TestTenantBoundsEqualDDLChecks: the schema's minLength 1 and maxLength 64 (characters) and the DDL CHECK on
 // sessions.tenant and leases.tenant (bytes, 4 bytes per character at most: 1..256) are the same bound, and
-// tenant has no enum in the schema or the DDL. Spec: NFR-18 (string-bound parity); D-109; FR-2.
+// tenant has no enum in the schema or the DDL.
 func TestTenantBoundsEqualDDLChecks(t *testing.T) {
 	tenant := object(dig(loadSchemas(t)[commonSchema], "$defs", "tenant"))
 	if tenant == nil {
@@ -70,7 +70,7 @@ func TestTenantBoundsEqualDDLChecks(t *testing.T) {
 }
 
 // TestNoClockRebasedAnywhere: no event kind clock_rebased in the schemas, metrics.alerts or the DDL, and no
-// clock_monotonic health check. writer_stall stays. Spec: FR-7; FR-91; NFR-18; D-109.
+// clock_monotonic health check. writer_stall stays.
 func TestNoClockRebasedAnywhere(t *testing.T) {
 	schemas := loadSchemas(t)
 	kinds, _ := stringList(dig(schemas["event.schema.json"], "$defs", "kind", "enum"))

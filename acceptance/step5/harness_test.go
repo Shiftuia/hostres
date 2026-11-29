@@ -1,7 +1,7 @@
 package acceptance_test
 
 // One daemon in-process on unix sockets, with the fake clock and fake host, and a store the test opens itself.
-// Every request sent and reply received is validated against contracts/v1 (NFR-3). No regex (NFR-17).
+// Every request sent and reply received is validated against contracts/v1. No regex.
 
 import (
 	"bufio"

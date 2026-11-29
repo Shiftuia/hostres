@@ -1,6 +1,6 @@
 package acceptance_test
 
-// FR-92: `hostres daemon` writes one JSON object per line to stderr (log/slog) with ts, level and msg: a start line,
+// `hostres daemon` writes one JSON object per line to stderr (log/slog) with ts, level and msg: a start line,
 // then one line per committed event carrying its epoch, seq and the ids that apply.
 
 import (

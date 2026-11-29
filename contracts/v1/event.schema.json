@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/event.schema.json",
   "title": "Event (one SSE message of GET /v1/events?since=<seq>; one row of the events table)",
-  "description": "Append-only. The SSE id field equals seq. A client resumes with since=<seq>&instance=<instance_id> of the last event it imported; a DB that does not hold that event from that instance (restored from backup, or another DB) answers 410 cursor_unknown, and the client re-reads from since=0. event_id is the identity, and (host_id, event_id) is the idempotency key for an importer. The payload shape and the severity are fixed by kind (docs/ARCHITECTURE.md §8). A client ignores a kind it does not know unless its severity is warning or alert, which it forwards as a generic alert. A lease transition event is a trigger, not a projection: it carries no lease rev or confirmed_at, and a client that keeps a lease projection reads GET /v1/leases/{id} (which has both) and applies it by rev.",
+  "description": "Append-only. The SSE id field equals seq. A client resumes with since=<seq>&instance=<instance_id> of the last event it imported; a DB that does not hold that event from that instance (restored from backup, or another DB) answers 410 cursor_unknown, and the client re-reads from since=0. event_id is the identity, and (host_id, event_id) is the idempotency key for an importer. The payload shape and the severity are fixed by kind. A client ignores a kind it does not know unless its severity is warning or alert, which it forwards as a generic alert. A lease transition event is a trigger, not a projection: it carries no lease rev or confirmed_at, and a client that keeps a lease projection reads GET /v1/leases/{id} (which has both) and applies it by rev.",
   "type": "object",
   "additionalProperties": false,
   "required": ["seq", "event_id", "at", "instance_id", "host_id", "kind", "severity", "payload"],
@@ -88,7 +88,7 @@
         "outcome": { "$ref": "common.schema.json#/$defs/outcome" },
         "waited_ms": { "description": "On every transition to a state other than queued, whatever caused it; the same values as the lease view.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
-        "usage": { "description": "Required exactly on a transition from a holding state (granted, draining) to a terminal one (released, expired, revoked): the usage_receipts row committed with it, the same object as the lease view's usage (a reset receipt when the slice was gone, docs/ARCHITECTURE.md §7).", "$ref": "usage-summary.schema.json" }
+        "usage": { "description": "Required exactly on a transition from a holding state (granted, draining) to a terminal one (released, expired, revoked): the usage_receipts row committed with it, the same object as the lease view's usage (a reset receipt when the slice was gone).", "$ref": "usage-summary.schema.json" }
       },
       "allOf": [
         { "if": { "properties": { "to_state": { "const": "queued" } } }, "else": { "required": ["waited_ms", "wait_ms_by_reason"] } },
@@ -106,7 +106,7 @@
       }
     },
     "confirm_denied_payload": {
-      "description": "hostres exec asked to start a payload under a lease that is no longer granted, or from a process outside the lease slice; the payload did not start (docs/ARCHITECTURE.md §6).",
+      "description": "hostres exec asked to start a payload under a lease that is no longer granted, or from a process outside the lease slice; the payload did not start.",
       "type": "object",
       "additionalProperties": false,
       "required": ["cause", "lease_state", "peer_pid"],
