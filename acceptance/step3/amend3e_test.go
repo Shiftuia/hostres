@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Amendment 3e (docs/archive/plan/f2-03e-acceptance-amend.md), from code review 0008:
+// Amendment 3e, from code review 0008:
 //   - R4-9: heartbeat-response carries a required ttl_s equal to the session's negotiated TTL, so a client that
 //     resumes from only (id, secret) heartbeats at the cadence of that TTL and never lets the session expire;
 //   - R4-8: the client retries a transport error after delivery only where the operation replays (release), and

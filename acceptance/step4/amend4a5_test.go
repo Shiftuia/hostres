@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Amendments 4a5 (review 0011, docs/archive/plan/f2-04e-fix.md) and 4a7 (review 0012, D-093, docs/archive/plan/f2-04f-crash-only.md).
+// Amendments 4a5 (review 0011) and 4a7 (review 0012, D-093).
 //   - T-1: in 3f (prep_test.go), the cleanup hold charges capacity; it is not a global EnforcementDown.
 //   - T-2: a cleanup that cannot stop the slice (populated, unreadable, StopUnit failing). R7-2: release the
 //     hold, report orphan_slice, keep the capacity charged, and alert while the cleanup keeps failing.
@@ -200,7 +200,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 //
 // Covers every scenario of the old rollback tests: preparation in flight, cleanup in flight, a populated orphan,
 // an unreadable orphan, repeated StopUnit failures with an alert pending, and try-once with a hold.
-// Spec: D-093, docs/archive/plan/f2-04f-crash-only.md, docs/archive/reviews/0012-f2-step4-verify-sol.md findings 2–5; README rule 20.
+// Spec: D-093, review 0012 findings 2–5; README rule 20.
 func TestCrashOnlyFailedCommit(t *testing.T) {
 	t.Run("preparation in flight", func(t *testing.T) {
 		t.Parallel()
@@ -478,7 +478,7 @@ func (h *harness) makeChargedOrphan(s sess, requestID string, cpu int, gpu strin
 // TestOrphanKeepsCapacityCharge: pins review 0012 blocker 1. A failed GPU+CPU preparation whose slice becomes a
 // populated orphan keeps its declared capacity charge across a same-boot restart AND across failed StopUnit
 // retries in live reconcile until cleanup confirms the slice is gone.
-// Spec: docs/archive/reviews/0012-f2-step4-verify-sol.md blocker 1, docs/archive/plan/f2-04f-crash-only.md; README pinned rule 19.
+// Spec: review 0012 blocker 1, D-093; README pinned rule 19.
 func TestOrphanKeepsCapacityCharge(t *testing.T) {
 	t.Run("after a same-boot restart", func(t *testing.T) {
 		h := newHarness(t)

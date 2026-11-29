@@ -66,7 +66,7 @@ Pin the `v1/` files at one commit and validate against them directly; do not mir
 | direction | schemas | rule |
 |---|---|---|
 | sent | `session-open`, `heartbeat-request`, `session-close`, `lease-request`, `release-request` (admin tools also `switch-set`, `revoke-request`) | validate every outbound body with the pinned file before sending (fail closed) |
-| received | `session`, `heartbeat-response`, `lease`, `release-receipt`, `event`, `error`, `health`, `metrics`, `status` | tests validate every fixture in `examples/` strictly; at runtime decode leniently (unknown fields ignored, unknown daemon-sent enum values → `unknown`) |
+| received | `session`, `heartbeat-response`, `lease`, `release-receipt`, `event`, `error`, `health`, `metrics`, `status` | tests validate every fixture in `examples/` strictly; at runtime decode leniently (unknown fields ignored, an unknown wait `reason` → `unknown`) |
 
 Shapes a client must handle (each has an example):
 - **Lease view per state:** `queued` (`variants-queued`), `granted` cgroup (`cgroup-granted-confirmed`) and slots (`slots-mode-granted`: `slice`, `cpu_weight`, memory limits `null`, no `HOSTRES_SLICE`), `draining` (`faro-draining-session-lost`), `released` (`render-released`), `expired` (`expired-after-drain`), `cancelled` by the client (`cancelled-by-client`) and by session expiry (`cancelled-session-expired`), `timed_out` (`try-once-timed-out`), `rejected` (`rejected-infeasible`), `revoked` (`revoked-draining`). Optional fields are fixed by state in `lease.schema.json`: `wait` only in `queued`/`timed_out`; `waited_ms` and `wait_ms_by_reason` in every state but `queued`; `grant` only in `granted`/`draining`; `confirmed_at` only after a confirm; `usage` exactly in `released`/`expired` and in `revoked` after a grant.
@@ -84,7 +84,7 @@ A grant preparation failure leaves the request `queued` with wait reason `enforc
   - a new optional request field, which the daemon defaults when it is absent;
   - a new response field, a new event kind, a new state that only clients opting in through a new request field can see;
   - a new value in an enum the daemon *sends* (`wait_reason`, `error_code`, event `kind`, `end_reason`).
-  Clients decode leniently: they ignore unknown fields and map an unknown enum value to their generic handling ("waiting, reason unknown", "error, do not retry"). Generated Go types keep `exhaustive` switches over the known set plus an `Unknown` case. Deferred features follow these compatibility rules.
+  Clients decode leniently: they ignore unknown fields and handle an unknown enum value generically ("waiting, reason unknown", "error, do not retry"). The Go client rewrites only an unknown wait `reason` to `unknown`; other enums keep the daemon's string, and the generated types have no `Unknown` constant. Deferred features follow these compatibility rules.
 - **Major (`v2/`):** removing or renaming a field, a new required request field, a new value in an enum the client *sends* (`class`, `tenant`, `gpu`), or a change of meaning. The daemon serves `/v1` and `/v2` side by side for at least one client release. A client whose major version the daemon does not serve gets `unsupported_version`; faro then shows `/health` red and takes no new leases.
 - Requests are strict: `additionalProperties: false`, so the daemon rejects fields it does not know (fail closed). Clients send only fields of the minor version they pin.
 - Every client pins the contract version in its tests: faro (Go module version), the Python client (vendored copy of `v1/` plus its tests).

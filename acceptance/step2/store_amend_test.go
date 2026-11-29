@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Amendment 2c (brief docs/archive/plan/f2-02c-acceptance-amend.md): store cases from code review 0007 (R3-3, R3-8, R3-9).
+// Amendment 2c : store cases from code review 0007 (R3-3, R3-8, R3-9).
 
 import (
 	"context"

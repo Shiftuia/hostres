@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Regression scenarios for review 0014 and docs/archive/plan/f2-04h-fix.md, Part 1.
+// Regression scenarios for review 0014.
 
 import (
 	"net/http"

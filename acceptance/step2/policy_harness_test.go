@@ -670,7 +670,7 @@ func reasonNames(rs []policy.Reason) []contractv1.WaitReason {
 	return out
 }
 
-// queueOrder sorts leases by class rank, then seq (docs/SPEC.md FR-30; FR-30).
+// queueOrder sorts leases by class rank, then seq (docs/SPEC.md FR-30).
 func queueOrder(qs []policy.Queued) []policy.Queued {
 	out := slices.Clone(qs)
 	slices.SortFunc(out, func(a, b policy.Queued) int {

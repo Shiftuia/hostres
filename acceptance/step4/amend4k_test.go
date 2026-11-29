@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Regression scenarios for review 0018 and docs/archive/plan/f2-04k-fix.md, Part 1.
+// Regression scenarios for review 0018.
 
 import (
 	"fmt"

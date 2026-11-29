@@ -185,17 +185,6 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestPhaseBCorrectsKernelLimitMismatchOnce`, `TestPersistentKernelLimitMismatchIsAlertedAfterOneCorrection` | amend4l_test.go | review 0019 kernel-limit mismatch; pinned rule 28 |
 | `TestConfirmRejectsTheExactSlicePath` | amend4l_test.go | review 0019 slice placement; pinned rule 7 |
 
-#
-## Tests that fail until the 4f implementation follows (amendment 4a7)
-| test | fails because |
-|---|---|
-| `TestS4FailedGrantCommit` | D-093: failed grant commit does not exit `Daemon.Run` fatally; it keeps serving and rolls back / stops the slice (rule 20) |
-| `TestS11TerminalEventsCarryUsage/granted_→_released…`, `…/draining_→_released…`, `…/draining_→_revoked…` | D-093: failed terminal commits do not exit `Daemon.Run` fatally (rule 20) |
-| `TestCrashOnlyFailedCommit` (all 6 subtests: `preparation_in_flight`, `cleanup_in_flight`, `populated_orphan`, `unreadable_orphan`, `repeated_StopUnit_failures_with_an_alert_pending`, `try-once_with_a_hold`) | D-093: failed writer commits do not exit `Daemon.Run` fatally (rule 20) |
-| `TestOrphanKeepsCapacityCharge/after_a_same-boot_restart` | review 0012 blocker 1: phase B copies orphan charges only from the empty in-memory map, dropping the orphan's charge (rule 19) |
-| `TestOrphanKeepsCapacityCharge/while_empty_orphan_StopUnit_fails_during_live_reconcile` | review 0012 blocker 1: live reconcile omits an empty orphan whose `StopUnit` fails, dropping its charge while the slice still exists (rule 19) |
-| `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | review 0012 finding 6: periodic reinspection ends the draining lease before applying the sampled throttle alert, discarding `lease_mem_throttled` (rule 21) |
-
 ## docs/SPEC.md S-16 step 4 → tests (AC-2)
 | docs/SPEC.md S-16 step 4 item | tests |
 |---|---|

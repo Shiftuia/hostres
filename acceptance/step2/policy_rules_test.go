@@ -134,7 +134,7 @@ func TestRankAndWeights(t *testing.T) {
 }
 
 // TestQueueOrderClassThenSeq: decisions list queued leases in class rank order, then seq, whatever the snapshot's
-// slice order; inside a class the first to fit is granted first. Spec: docs/SPEC.md FR-30; FR-30; NFR-6 (total order).
+// slice order; inside a class the first to fit is granted first. Spec: docs/SPEC.md FR-30; NFR-6 (total order).
 func TestQueueOrderClassThenSeq(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("H", need(work, faro, 12, 0, false), nil)
