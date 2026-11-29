@@ -68,6 +68,13 @@ type Lease struct {
 	CpuWeight              sql.NullInt64
 	MemHighMib             sql.NullInt64
 	MemMaxMib              sql.NullInt64
+	CountersLost           int64
+	EnforcementFailed      int64
+	CgroupDev              sql.NullInt64
+	CgroupIno              sql.NullInt64
+	MemHighBaseline        sql.NullInt64
+	MemMaxBaseline         sql.NullInt64
+	RetryAtBootMs          sql.NullInt64
 	ZombieAlertedAtMs      sql.NullInt64
 	HoldOverdueAlertedAtMs sql.NullInt64
 	WaitLongAlertedAtMs    sql.NullInt64
@@ -78,6 +85,14 @@ type LeaseWait struct {
 	LeaseID string
 	Reason  string
 	WaitMs  int64
+}
+
+type OrphanSlice struct {
+	Unit          string
+	LeaseID       sql.NullString
+	FirstSeenAtMs int64
+	Populated     int64
+	Charged       int64
 }
 
 type Session struct {
@@ -91,11 +106,18 @@ type Session struct {
 	PeerStartTicks    sql.NullInt64
 	State             string
 	EndReason         sql.NullString
+	PendingEndReason  sql.NullString
 	OpenedEpoch       int64
 	OpenedAtMs        int64
 	LastHeartbeatAtMs int64
 	ExpiresAtMs       int64
 	EndedAtMs         sql.NullInt64
+}
+
+type SlicePreparation struct {
+	Unit          string
+	LeaseID       string
+	StartedBootMs int64
 }
 
 type Switch struct {

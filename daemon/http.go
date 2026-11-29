@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,15 +29,33 @@ type ctxKey int
 const peerCredKey ctxKey = 1
 
 func (d *Daemon) newHTTPServer(isAdmin bool) *http.Server {
+	var pinMu sync.Mutex
+	connPins := make(map[net.Conn]*peerPin)
 	return &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d.serveHTTP(w, r, isAdmin)
 		}),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			if cred, ok := extractPeerCred(c); ok {
+			if cred, ok := extractPeerCred(c, !d.disablePeerPidfd); ok {
+				if cred.pin != nil {
+					pinMu.Lock()
+					connPins[c] = cred.pin
+					pinMu.Unlock()
+				}
 				return context.WithValue(ctx, peerCredKey, cred)
 			}
 			return ctx
+		},
+		ConnState: func(c net.Conn, st http.ConnState) {
+			if st == http.StateClosed || st == http.StateHijacked {
+				pinMu.Lock()
+				pin := connPins[c]
+				delete(connPins, c)
+				pinMu.Unlock()
+				if pin != nil {
+					pin.Close()
+				}
+			}
 		},
 		ReadHeaderTimeout: d.getHTTPReadHeaderTimeout(),
 		ReadTimeout:       d.getHTTPReadTimeout(),
@@ -214,7 +233,8 @@ func (d *Daemon) readMemForCmd() (memSnapshot, *apiError) {
 }
 
 // syncDueWorkForRead avoids touching the writer on normal reads when nothing is due on the immutable snapshot,
-// while honoring pinned acceptance rule 1 (deaf-clock deadlines / backward wall steps) when work is already due (R4-6).
+// while honoring pinned acceptance rule 1 (deaf-clock deadlines / backward wall steps) and step-4 pinned rule 4
+// (cgroup watcher events delivered before a call are handled before that call is answered).
 func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError) {
 	mem, apiErr := d.readMemForCmd()
 	if apiErr != nil {
@@ -223,17 +243,41 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	if d.hasPanicFailure() {
 		return mem, nil
 	}
+	// Step-4 pinned rule 4: drain any watcher events through the host-event worker first (outside writer, R6-14).
+	if d.cfg.Mode == contractv1.ModeCgroup && d.opts.Watcher != nil {
+		if err := d.syncHostEvents(ctx); err != nil {
+			return memSnapshot{}, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}
+		}
+	}
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	nowWallMs := d.opts.Clock.Wall().UnixMilli()
+	// Step-4 pinned rule 12: run a due GPU scan outside the writer before answering read views on a deaf clock.
+	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasGPU &&
+		snap.nextGPUScanBootMs > 0 && nowBootMs >= snap.nextGPUScanBootMs {
+		gen := d.gpuScanGenSeq.Add(1)
+		samples, gerr := scanGPUHolders(d.opts.ProcFS)
+		res := d.sendWriter(ctx, writerReq{
+			kind: cmdGPUScanResult,
+			gpuScanRes: gpuScanResultPayload{
+				gen:     gen,
+				samples: samples,
+				err:     gerr,
+			},
+		})
+		if res.apiErr != nil {
+			return memSnapshot{}, res.apiErr
+		}
+		snap = d.snap.Load()
+	}
 	if snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs) {
 		return mem, nil
 	}
-	// Respect the writer's due-work retry backoff so reads do not hammer a failing store.
+	// Respect the writer's due-work retry backoff.
 	if retryAt := d.retryAtBootMs.Load(); retryAt > 0 && nowBootMs < retryAt {
 		return mem, nil
 	}
-	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork, mem: mem})
+	res := d.sendWriter(ctx, writerReq{kind: cmdSyncDueWork})
 	if res.apiErr != nil {
 		return memSnapshot{}, res.apiErr
 	}
@@ -426,15 +470,9 @@ func (d *Daemon) httpOpenSession(w http.ResponseWriter, r *http.Request) {
 		expectedTokHash = tokHash
 	}
 
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	cred, _ := peerCredFromRequest(r)
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:              cmdOpenSession,
-		mem:               mem,
 		sessionOpen:       req,
 		expectedTokenHash: expectedTokHash,
 		peerPID:           cred.pid,
@@ -451,14 +489,8 @@ func (d *Daemon) httpHeartbeat(w http.ResponseWriter, r *http.Request, sid strin
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:      cmdHeartbeat,
-		mem:       mem,
 		sessionID: sid,
 		secret:    bearerSecret(r),
 	})
@@ -469,20 +501,62 @@ func (d *Daemon) httpHeartbeat(w http.ResponseWriter, r *http.Request, sid strin
 	writeJSON(w, res.status, res.body)
 }
 
+// waitForPhaseB defers terminal-transition HTTP requests (release, session close, revoke)
+// outside the writer until cgroup phase B has committed, so every terminal transition acts on
+// reconciled slice identity, counter continuity, and throttle state (review 0014, ADR-0005).
+func (d *Daemon) waitForPhaseB(w http.ResponseWriter, ctx context.Context) *apiError {
+	if d.cfg.Mode != contractv1.ModeCgroup {
+		return nil
+	}
+	if snap := d.snap.Load(); snap != nil && !snap.recovering {
+		return nil
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	for {
+		ch := d.subscribe()
+		snap := d.snap.Load()
+		if snap != nil && !snap.recovering {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-d.stopCh:
+			return &apiError{
+				status:      http.StatusServiceUnavailable,
+				code:        contractv1.ErrorCodeDaemonRecovering,
+				message:     "daemon stopping",
+				retryAfterS: 1,
+			}
+		case <-ctx.Done():
+			if d.isStopping() {
+				return &apiError{
+					status:      http.StatusServiceUnavailable,
+					code:        contractv1.ErrorCodeDaemonRecovering,
+					message:     "daemon stopping",
+					retryAfterS: 1,
+				}
+			}
+			return &apiError{
+				status:  http.StatusInternalServerError,
+				code:    contractv1.ErrorCodeInternal,
+				message: "request canceled",
+			}
+		}
+	}
+}
+
 func (d *Daemon) httpCloseSession(w http.ResponseWriter, r *http.Request, sid string) {
 	val, err := contractv1.DecodeReader("session-close.schema.json", r.Body)
 	if err != nil {
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
+	if apiErr := d.waitForPhaseB(w, r.Context()); apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
 	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:         cmdCloseSession,
-		mem:          mem,
 		sessionID:    sid,
 		secret:       bearerSecret(r),
 		sessionClose: *val.(*contractv1.SessionClose),
@@ -545,6 +619,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 
 	snap := d.snap.Load()
 	hasGPU := snap != nil && snap.hasGPU
+	cgIn := snap.cgroupInput()
 	nowWall := d.opts.Clock.Wall()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
@@ -563,7 +638,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		if err != nil {
 			return err
 		}
-		view, err = d.buildLeaseViewTx(r.Context(), tx, row, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil)
+		view, err = d.buildLeaseViewTx(r.Context(), tx, row, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil, cgIn)
 		return err
 	})
 	if err != nil {
@@ -587,14 +662,8 @@ func (d *Daemon) httpSubmitLease(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:         cmdSubmitLease,
-		mem:          mem,
 		secret:       bearerSecret(r),
 		leaseRequest: *val.(*contractv1.LeaseRequest),
 	})
@@ -658,6 +727,7 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		}
 		snap := d.snap.Load()
 		hasGPU := snap != nil && snap.hasGPU
+		cgIn := snap.cgroupInput()
 		nowWall := d.opts.Clock.Wall()
 		nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
@@ -677,7 +747,7 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 				readErr = &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeNotOwner, message: "lease belongs to another session"}
 				return nil
 			}
-			view, err = d.buildLeaseViewTx(r.Context(), tx, l, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil)
+			view, err = d.buildLeaseViewTx(r.Context(), tx, l, sessRow.Holder, mem, hasGPU, nowBootMs, nowWall, nil, nil, nil, nil, cgIn)
 			return err
 		})
 		if err != nil {
@@ -756,14 +826,12 @@ func (d *Daemon) httpReleaseLease(w http.ResponseWriter, r *http.Request, id str
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
+	if apiErr := d.waitForPhaseB(w, r.Context()); apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
 	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:       cmdReleaseLease,
-		mem:        mem,
 		secret:     bearerSecret(r),
 		leaseID:    id,
 		releaseReq: *val.(*contractv1.ReleaseRequest),
@@ -780,17 +848,12 @@ func (d *Daemon) httpConfirmLease(w http.ResponseWriter, r *http.Request, id str
 		writeAPIError(w, apiErr)
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	cred, _ := peerCredFromRequest(r)
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:    cmdConfirmLease,
-		mem:     mem,
 		leaseID: id,
 		peerPID: cred.pid,
+		peerPin: cred.pin,
 	})
 	if res.apiErr != nil {
 		writeAPIError(w, res.apiErr)
@@ -805,14 +868,8 @@ func (d *Daemon) httpSetSwitch(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
-		writeAPIError(w, apiErr)
-		return
-	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:      cmdSetSwitch,
-		mem:       mem,
 		switchSet: *val.(*contractv1.SwitchSet),
 	})
 	if res.apiErr != nil {
@@ -828,14 +885,12 @@ func (d *Daemon) httpRevokeLease(w http.ResponseWriter, r *http.Request, id stri
 		writeAPIError(w, invalidRequestFromDecode(err))
 		return
 	}
-	mem, apiErr := d.readMemForCmd()
-	if apiErr != nil {
+	if apiErr := d.waitForPhaseB(w, r.Context()); apiErr != nil {
 		writeAPIError(w, apiErr)
 		return
 	}
 	res := d.sendWriter(r.Context(), writerReq{
 		kind:      cmdRevokeLease,
-		mem:       mem,
 		leaseID:   id,
 		revokeReq: *val.(*contractv1.RevokeRequest),
 	})
@@ -856,7 +911,11 @@ func (d *Daemon) httpStatus(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, apiErr)
 		return
 	}
-	st, err := d.buildStatus(r.Context(), mem)
+	var psi *hostPSI
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		psi = readHostPSI(d.opts.ProcFS)
+	}
+	st, err := d.buildStatus(r.Context(), mem, psi)
 	if err != nil {
 		if errors.Is(err, errProjectionUnavailable) {
 			// R4-7: after a recovered panic, an uncomputable status answers 503 internal/failing, never a schema-invalid 200.

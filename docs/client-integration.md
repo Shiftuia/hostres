@@ -21,7 +21,7 @@ How faro, video-studio and the variants engine obtain and hold hostres leases. F
 
 | code | `hostres run` | `hostres exec` | cmd started? | lease after | faro (`ExecMainStatus`) |
 |---|---|---|---|---|---|
-| 2 | bad flags or env | bad argv, `HOSTRES_LEASE` missing or not a UUID | no | unchanged | `spawn_error` (a bug; no retry) |
+| 2 | bad flags or env (including malformed `HOSTRES_LEASE`) | bad argv, `HOSTRES_LEASE` missing/malformed/duplicated, or pre-exec spawn failure (`PATH` lookup / `execve` error after confirm) | no | unchanged (or `confirmed_at` set if spawn failed after confirm) | `spawn_error` (a bug; no retry) |
 | 65 | `lease_rejected`, or request above the inherited lease | — | no | `rejected` or none | — (faro never nests) |
 | 69 | daemon unreachable at acquire | daemon unreachable, or `503` for > 30 s, at confirm | no | still `granted`, never confirmed | `spawn_error`, **not** `lost`: release `abandoned` (or retry the start) |
 | 75 | wait timed out | — | no | `timed_out` | — (faro sends `wait_timeout_s=null`) |

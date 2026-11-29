@@ -631,3 +631,30 @@ func TestClientCancelConservesWait(t *testing.T) {
 	w.cancel("L")
 	wantFolded(t, "L", w.endOf("L").folded, map[contractv1.WaitReason]int64{cpuC: 2_500, contractv1.WaitReasonClassPaused: 4_500})
 }
+
+// D-079 applies both to the grant walk and to the wait reasons it publishes.
+func TestTenantLimitedInteractiveRequestReservesNothing(t *testing.T) {
+	for _, mode := range []contractv1.Mode{contractv1.ModeSlots, contractv1.ModeCgroup} {
+		t.Run(string(mode), func(t *testing.T) {
+			w := newWorld(t, mode)
+			w.hold("holder", need(interactive, variants, 2, 0, false), nil)
+			w.enqueue("limited", need(interactive, variants, 4, 512, true), nil, nil)
+			w.enqueue("too-large", need(work, faro, 11, 0, false), nil, nil)
+			w.enqueue("fits", need(bg, adhoc, 0, 512, true), nil, nil)
+			d := w.pass()
+			if mode == contractv1.ModeSlots && !w.isCharged("fits") || mode == contractv1.ModeCgroup && d.Prepare != "fits" {
+				t.Errorf("fitting lower class lease missed admission: granted %v, prepare %q", grantedIDs(d), d.Prepare)
+			}
+			if _, ok := hasReason(w.waitOf("limited").Reasons, contractv1.WaitReasonInteractiveTenantLimit); !ok {
+				t.Error("interactive contender is missing its tenant-limit reason")
+			}
+			rs := w.waitOf("too-large").Reasons
+			if _, ok := hasReason(rs, contractv1.WaitReasonReservedForEarlier); ok {
+				t.Errorf("published a reservation for the tenant-limited request: %s", showAll(rs))
+			}
+			if _, ok := hasReason(rs, contractv1.WaitReasonCPUCapacity); !ok {
+				t.Errorf("missing CPU capacity reason: %s", showAll(rs))
+			}
+		})
+	}
+}

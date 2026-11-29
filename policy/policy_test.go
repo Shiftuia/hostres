@@ -187,3 +187,47 @@ func TestAbsentGPUWithSurvivingHolderReportsNoBlockersOrETA(t *testing.T) {
 		t.Fatalf("EtaMs = %d, want nil when GPU is absent", *r.EtaMs)
 	}
 }
+
+// TestPrepHoldBlocksNewPrepWithoutGlobalEnforcementDown pins R7-2 / step-4 rule 18:
+// a cleanup hold charges capacity and blocks other preparations with grant_preparing
+// without acting as EnforcementDown, while still honoring safe first-fit reservations.
+func TestPrepHoldBlocksNewPrepWithoutGlobalEnforcementDown(t *testing.T) {
+	s := policy.Snapshot{
+		Mode:                    contractv1.ModeCgroup,
+		CPUCapacity:             12,
+		MemBudgetMiB:            32_000,
+		MemAvailableMiB:         32_000,
+		MemLiveFloorMiB:         2_048,
+		HasGPU:                  true,
+		InteractiveMaxPerTenant: 1,
+		Paused:                  map[contractv1.Class]bool{},
+		PrepHold:                &policy.Preparation{LeaseID: "L", StartedMs: 0},
+		Charged: []policy.Charged{
+			{ID: "W", Seq: 1, Need: policy.Need{Class: contractv1.ClassWork, Tenant: contractv1.TenantFaro, CPU: 6}},
+			{ID: "L", Seq: 2, Need: policy.Need{Class: contractv1.ClassWork, Tenant: contractv1.TenantVariants, CPU: 4}},
+		},
+		Queued: []policy.Queued{
+			{ID: "N2", Seq: 3, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassProd, Tenant: contractv1.TenantVideoStudio, CPU: 1}},
+			{ID: "N", Seq: 4, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassProd, Tenant: contractv1.TenantVideoStudio, CPU: 4}},
+			{ID: "L", Seq: 2, MarkMs: 1_000, Need: policy.Need{Class: contractv1.ClassWork, Tenant: contractv1.TenantVariants, CPU: 4}, RetryAtMs: 5_000},
+		},
+	}
+
+	d := policy.Pass(s, 1_000)
+	if d.Prepare != "" {
+		t.Fatalf("Prepare = %q, want empty while PrepHold is active", d.Prepare)
+	}
+	waitByID := make(map[string][]policy.Reason, len(d.Waits))
+	for _, w := range d.Waits {
+		waitByID[w.LeaseID] = w.Reasons
+	}
+	if rs := waitByID["N2"]; len(rs) != 1 || rs[0].Reason != contractv1.WaitReasonGrantPreparing || len(rs[0].BlockedBy) != 1 || rs[0].BlockedBy[0] != "L" {
+		t.Fatalf("N2 reasons = %+v, want grant_preparing blocked_by [L]", rs)
+	}
+	if rs := waitByID["N"]; len(rs) == 0 || rs[0].Reason != contractv1.WaitReasonCPUCapacity || rs[0].ShortBy == nil || *rs[0].ShortBy != 2 {
+		t.Fatalf("N reasons = %+v, want cpu_capacity short_by 2", rs)
+	}
+	if rs := waitByID["L"]; len(rs) == 0 || rs[0].Reason != contractv1.WaitReasonEnforcementUnavailable {
+		t.Fatalf("L reasons = %+v, want enforcement_unavailable primary", rs)
+	}
+}

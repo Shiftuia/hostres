@@ -69,6 +69,7 @@ type Snapshot struct {
 	EnforcementDown         bool
 	GPULockDelayUntilMs     int64
 	Preparing               *Preparation
+	PrepHold                *Preparation
 	Charged                 []Charged
 	Queued                  []Queued
 }

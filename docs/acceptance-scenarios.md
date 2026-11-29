@@ -48,11 +48,12 @@ Variants:
 - **3d.** V releases L during the wait. **Expect:** `cancelled(client_cancel)` is committed at once. At inspection the recheck fails, so the empty slice is stopped and no `lease_granted` is emitted.
 - **3e.** The slice of a still-queued L exists from an earlier failed attempt. **Expect:** the next preparation gets `UnitExists`, inspects the slice, adopts it and commits the grant. The 10-min live reconcile skips a slice whose lease is being prepared, and stops it once its lease is no longer `queued`.
 
-## S-4 · Failed DB commit, no restart (X-6; FR-67, FR-91)
-1. The fake `Store` fails the next commit.
-2. L is picked and its slice is created correctly. The grant commit then fails. **Expect:** L stays `queued` (in the DB and in the API view); health is `failing` (`db_writable`); the fake `Systemd` records a `StopUnit` of L's slice; the caller gets `internal`.
-3. The `Store` recovers. **Expect:** health is `ok`; the next pass picks L, prepares it afresh and grants it. The daemon pid and `epoch` are unchanged.
-4. **Variant:** the `StopUnit` in step 2 fails too. **Expect:** the next preparation adopts the leftover slice (S-3e). If L is cancelled first, the live reconcile stops the empty slice.
+## S-4 · Failed grant commit and restart (D-093, FR-67)
+
+1. Hold L's preparation after its slice is created. Arm the commit failure and let the preparation finish.
+2. The caller gets `internal` or a closed connection. L remains `queued` in SQLite. The daemon issues no further grant, preparation or stop, and `Run` returns the fatal error.
+3. Restart on the same database and boot. Phase B stops the empty leftover slice, then scheduling prepares and grants L in the new epoch.
+4. If the leftover slice is populated or unreadable, phase B reports it as an orphan and recovers its declared charge before scheduling.
 
 ## S-5 · Cancel by session + request id (X-2; FR-15, FR-24)
 - **5a · queued, the submit reply was lost.** Faro submits R (`request_id` = start command id), and the reply is lost. To cancel, faro replays R. **Expect:** 200, lease L `queued`. Faro then releases L with `abandoned`. **Expect:** `cancelled(client_cancel)`. Repeating both calls returns the `cancelled` view and a receipt with `replay=true`. A delayed copy of the original submit then arrives. **Expect:** 200, the `cancelled` view, and no new lease row.

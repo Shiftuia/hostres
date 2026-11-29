@@ -74,7 +74,7 @@ Terms: *charged* = `granted` or `draining`. *C* = `cpu_capacity_tokens`. *B* = M
 - **FR-64** A second daemon on the same state directory exits non-zero without writing.
 - **FR-65** Every state change is committed to SQLite before the reply or event that reports it.
 - **FR-66** Slice emptiness is detected from `cgroup.events` `populated` changes within 1 s.
-- **FR-67** A failed grant commit without a restart leaves the lease `queued`, stops the prepared empty slice and sets health `failing`; a later preparation of that lease adopts a slice that is still there (S-4).
+- **FR-67** A failed writer commit stops admission and makes the daemon exit with an error. After a failed grant commit, the replacement daemon reconciles the committed lease and surviving slice before scheduling (D-093, S-4).
 - **FR-68** After any failed preparation or commit, and every 10 min, the reclaim slice rule (FR-62) runs live, never on the slice being prepared.
 
 ### Switches, config, operator, security

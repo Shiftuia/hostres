@@ -55,6 +55,7 @@ type Options struct {
 }
 func New(Config, Options) (*Daemon, error) // validates the config (ranges of contracts/README.md); no IO
 func (*Daemon) Start(ctx context.Context) error
+func (*Daemon) Run(ctx context.Context) error
 func (*Daemon) Stop(ctx context.Context) error
 ```
 More fields may be added for later steps (PeerCred, PidWatcher, Systemd, CgroupFS). Their zero values must keep slots mode working as specified here.
@@ -132,8 +133,8 @@ These are rules the ADR leaves open; the tests fix them as follows.
    - queued leases end `cancelled(session_closed)`;
    - granted leases end `released(session_closed)`, with the close outcome as the lease `outcome`;
    - a repeated close answers 200 with the closed view and no secret.
-7. **Health.**
-   - After a failed commit, health is `failing` with `db_writable` failed until the next commit succeeds.
+7. **Health and crash-only on failed commits (D-093, amendment 4a8).**
+   - After a failed writer commit, the daemon stops crash-only: `Daemon.Run` returns a non-nil fatal error, the daemon stops serving (requests receive 503 `daemon stopping` or a closed connection), and nothing is granted after the failure. A fresh daemon on the same database recovers the committed state with `status` `ok` and `db_writable` `ok`.
    - On a fresh slots daemon with these fakes, no check is `failed` and the status is `ok`.
    - After a wall/boot divergence over 2 s, `clock_monotonic` is `failed`, and one `clock_rebased` is committed at the latest by the next call.
 8. **Long-poll.** `wait_s` runs on the daemon's boot clock.
@@ -240,3 +241,12 @@ Brief: `plan/f2-03h-deterministic-tests.md`. Only `acceptance/step3/` changed. T
 | `TestLongPollOnRev` | `Sleep(100ms)` to "park"; `Advance` racing the poll's arrival | `awaitTimer` before the release and before `Advance` |
 | `TestTimeDrivenWorkRunsWithoutACall` | 5 s deadline after `Advance` | `livenessLimit` |
 | `holdPhaseA` | `eventually` with 5 s | `eventually` with `livenessLimit` |
+
+## Amendment 4a8 (crash-only on failed writer commits, D-093)
+Brief: `plan/f2-04a8.md`. Only `acceptance/step3/` changed.
+- Under D-093 (`f2-04f`), a failed writer commit stops the daemon crash-only (`Daemon.Run` returns a non-nil fatal error, and subsequent calls get 503 `daemon stopping` or a closed connection) rather than setting `health.status = failing` and continuing to serve.
+- `harness.start()` now drives `Daemon.Run` (matching `acceptance/step4`), with `awaitFatal`, `assertNotServing`, `assertNoGrantsAfter`, and `restartAfterCrash`.
+- Updated to crash-only shape (daemon stops, nothing granted or visible after failure, fresh daemon on the same DB recovers state and succeeds on retry, keeping all other assertions):
+  - `TestEveryErrorCodeIsReachable/internal` (`api_test.go`);
+  - `TestEveryMutationGoesThroughTheWriter` (`api_test.go`, all 9 mutating calls);
+  - `TestS11TerminalEventsCarryUsage/granted → released(client_release)…` and `…/granted → released(session_closed)…` (`scenarios_test.go`).

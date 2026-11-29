@@ -13,12 +13,11 @@ Updated on every merge to `main`. Last update: 2026-11-27, `main` at 8a0afeb. Ph
 Run counts: `plan/f2-NN*` briefs per step (fix logs excluded) plus review files; step 4 is counted on `origin/f2-step4`.
 
 ## Now
-- **Step 4 is in review on `f2-step4`** (14 commits ahead of `main`). Done there: tests 4a and 4a2 (full §16 row 4), implementation 4b (9b11f01), Codex review 0010 (R6-1…R6-24), fixes 4c (b4b3e04), test amendments 4a3 (9bf67fb) and 4a4 (9fba172, one 10 s preparation deadline).
-- The branch head is the 4d brief (48ccb7a: follow amendment 4a4, no-op reconcile commits nothing, try-once failure ends `timed_out`, real adapter honours ctx). It has no implementation commit yet.
+- **Step 4 merged to `main` (2026-11-29).** Slots daemon with writer-owned cgroupfs/meminfo reads (D-097), recovery that never releases — only the steady-state per-slice path releases charges (D-102/D-103), `enforcement_failed` per lease (D-104), write commits immune to client disconnect (D-105). Final verification: `docs/reviews/0023-f2-step4n-verify.md` (accept). `make check` ~2 min.
+- Known limits (accepted): a release racing resumption after a mid-close crash can record `client_release` instead of the stored close outcome; an orphan that empties after the first steady-state pass waits for the 10-minute reconcile (D-103).
 - faro gates on this step: faro step 8 (`hostres exec` units).
 
 ## Next
-1. 4d implementation, then a fix verification of 4c/4d by a different model family, then merge `f2-step4` into `main`.
-2. FR-32 change (D-079, Dima 2026-11-27): edit FR-32 and ADR §5, Opus amends the step-2 tests, Neon implements.
-3. Step 5: CLI `run` and admin, `bind_peer=true` (D-070), the `writer_stall` seam (D-077), `realproc` tests, install of `hostres.service` through automation Ansible with Dima's approval (D-019), the no-client pilot. Its end is Ф2 exit, review point "stop/continue #1".
-4. Not scheduled yet: MemAvailable lag in admission (D-076).
+1. Docs cleanup (same procedure as faro: SPEC / ARCHITECTURE / INVARIANTS / decisions / AGENTS, archive with headers); inventory in `~/agent-workspace/plans/shuffler-reset/docs-inventory.md`.
+2. FR-32 change (D-079, Dima 2026-11-27): edit FR-32 and the ADR, amend the step-2 tests, implement.
+3. Step 5: CLI `run` and admin, `bind_peer=true` (D-070), pidfd and the `writer_stall` seam (D-077, moved from 4j), `realproc` tests, install of `hostres.service` through automation Ansible with Dima's approval (D-019), the no-client pilot. Its end is Ф2 exit, review point "stop/continue #1".

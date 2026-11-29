@@ -544,17 +544,23 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		h.clk.Advance(5 * time.Second)
 		snap := h.snapshotTables()
+		beforeFail := h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
 		wantErr(t, h.release(f, L, "success"), "internal")
+		h.awaitFatal()
+		h.assertNotServing()
 		if h.snapshotTables() != snap {
 			t.Fatal("a failed release commit left state, a receipt or an event visible")
 		}
-		if hl := h.health(); hl["status"] != "failing" || healthCheck(t, hl, "db_writable") != "failed" {
-			t.Fatalf("health after a failed commit: %s (FR-91)", dump(hl))
+		h.assertNoGrantsAfter(beforeFail)
+		h.restartAfterCrash(0) // fresh daemon on the same DB; 0 downtime preserves the 5 s hold time
+		if hl := h.health(); hl["status"] != "ok" || healthCheck(t, hl, "db_writable") != "ok" {
+			t.Fatalf("health on fresh daemon: %s, want ok", dump(hl))
 		}
+		wantState(t, h.getLease(f, L), "granted", "")
 		rel := h.release(f, L, "success")
 		if rel.status != 200 || rel.obj["replay"] != false || rel.obj["state"] != "released" {
-			t.Fatalf("release after the store recovered: %v", rel)
+			t.Fatalf("release on fresh daemon: %v", rel)
 		}
 		if h.health()["status"] != "ok" {
 			t.Fatal("health not ok after a successful commit")
@@ -573,11 +579,20 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		f := h.open("faro", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 		snap := h.snapshotTables()
+		beforeFail := h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
 		wantErr(t, h.closeSession(f, "failure"), "internal")
+		h.awaitFatal()
+		h.assertNotServing()
 		if h.snapshotTables() != snap {
 			t.Fatal("a failed session close left state visible")
 		}
+		h.assertNoGrantsAfter(beforeFail)
+		h.restartAfterCrash(time.Second)
+		if hl := h.health(); hl["status"] != "ok" || healthCheck(t, hl, "db_writable") != "ok" {
+			t.Fatalf("health on fresh daemon: %s, want ok", dump(hl))
+		}
+		wantState(t, h.getLease(f, L), "granted", "")
 		c := h.closeSession(f, "failure")
 		ok2xx(t, c, "close")
 		if c.obj["state"] != "closed" || c.obj["end_reason"] != "client_close" || has(c.obj, "secret") {

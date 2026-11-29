@@ -65,20 +65,22 @@ var statusOfCode = map[string]int{
 }
 
 type harness struct {
-	t        *testing.T
-	clk      *fakeClock
-	cfg      daemon.Config
-	stateDir string
-	sockDir  string
-	dbPath   string
-	bootID   string
-	gpu      bool
-	gate     *gateFS // set by holdPhaseA: the next start blocks on its boot id read
-	phaseA   chan error
-	pending  *daemon.Daemon // started by holdPhaseA, Start not yet returned
-	st       *store.Store
-	d        *daemon.Daemon
-	cli, adm *http.Client
+	t         *testing.T
+	clk       *fakeClock
+	cfg       daemon.Config
+	stateDir  string
+	sockDir   string
+	dbPath    string
+	bootID    string
+	gpu       bool
+	gate      *gateFS // set by holdPhaseA: the next start blocks on its boot id read
+	phaseA    chan error
+	pending   *daemon.Daemon // started by holdPhaseA, Start not yet returned
+	st        *store.Store
+	d         *daemon.Daemon
+	runCancel context.CancelFunc
+	runDone   chan runResult
+	cli, adm  *http.Client
 }
 
 // shortDir makes a directory for the sockets with a path well under the 108-byte sun_path limit.
@@ -183,17 +185,135 @@ func (h *harness) tryStart() error {
 	return nil
 }
 
+type runResult struct{ err error }
+
+// statusReady probes GET /v1/status directly; HTTP 200 means reclaim phase A has committed.
+func (h *harness) statusReady() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://hostres/v1/status", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set(contractHeader, contractValue)
+	resp, err := h.cli.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// start starts the daemon through Daemon.Run and waits until reclaim phase A has committed.
 func (h *harness) start() {
 	h.t.Helper()
-	if err := h.tryStart(); err != nil {
-		h.t.Fatalf("daemon Start: %v", err)
+	if h.st == nil {
+		h.openStore()
 	}
+	d, err := daemon.New(h.cfg, h.options())
+	if err != nil {
+		h.t.Fatalf("daemon.New: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan runResult, 1)
+	go func() {
+		done <- runResult{err: d.Run(runCtx)}
+	}()
+	deadline := time.Now().Add(callTimeout)
+	for {
+		select {
+		case res := <-done:
+			cancel()
+			h.t.Fatalf("daemon Run exited during start: %v", res.err)
+		default:
+		}
+		if h.statusReady() {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			h.t.Fatalf("daemon Run did not become ready within %v", callTimeout)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.d, h.runCancel, h.runDone = d, cancel, done
+}
+
+// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only, D-093).
+// The store remains open for read-only DB inspection until h.stop() or h.restartAfterCrash().
+func (h *harness) awaitFatal() {
+	h.t.Helper()
+	if h.runDone == nil {
+		h.t.Fatal("awaitFatal called without a daemon started via Run")
+	}
+	select {
+	case res := <-h.runDone:
+		h.runCancel()
+		h.runCancel, h.runDone, h.d = nil, nil, nil
+		if res.err == nil {
+			h.t.Fatal("Daemon.Run returned nil after a failed writer commit, want a non-nil fatal error (D-093)")
+		}
+	case <-time.After(livenessLimit):
+		h.t.Fatalf("Daemon.Run did not exit with a fatal error within %v after a failed writer commit (D-093)", livenessLimit)
+	}
+}
+
+// assertNotServing checks that the crashed daemon stopped serving on its client socket.
+func (h *harness) assertNotServing() {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://hostres/v1/health", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set(contractHeader, contractValue)
+	resp, err := h.cli.Do(req)
+	if err == nil {
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		h.t.Fatalf("crashed daemon still serving GET /v1/health: HTTP %d %s", resp.StatusCode, raw)
+	}
+}
+
+// assertNoGrantsAfter verifies that no lease_granted event was committed after beforeFail (crash-only, D-093).
+func (h *harness) assertNoGrantsAfter(beforeFail int64) {
+	h.t.Helper()
+	if n := h.dbInt("SELECT count(*) FROM events WHERE seq > ? AND kind = 'lease_granted'", beforeFail); n != 0 {
+		h.t.Fatalf("%d lease_granted event(s) committed after failed writer commit", n)
+	}
+}
+
+// restartAfterCrash closes the old store handle, advances the clock by downtime (same boot), and starts a fresh
+// daemon on the same database file.
+func (h *harness) restartAfterCrash(downtime time.Duration) {
+	h.t.Helper()
+	h.stop()
+	h.clk.Advance(downtime)
+	h.start()
 }
 
 // stop stops the daemon (a kill, as far as state goes: Stop commits nothing) and closes the store.
 func (h *harness) stop() {
 	h.t.Helper()
-	if h.d != nil {
+	if h.runCancel != nil {
+		h.runCancel()
+		if h.runDone != nil {
+			select {
+			case res := <-h.runDone:
+				if res.err != nil && !errors.Is(res.err, context.Canceled) {
+					h.t.Fatalf("daemon Run on stop: %v", res.err)
+				}
+			case <-time.After(callTimeout):
+				h.t.Fatalf("daemon Run did not stop within %v", callTimeout)
+			}
+			h.runDone = nil
+		}
+		h.runCancel = nil
+		h.d = nil
+	} else if h.d != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		err := h.d.Stop(ctx)
 		cancel()
@@ -224,7 +344,18 @@ func (h *harness) shutdown() {
 		}
 		h.pending = nil
 	}
-	if h.d != nil {
+	if h.runCancel != nil {
+		h.runCancel()
+		if h.runDone != nil {
+			select {
+			case <-h.runDone:
+			case <-time.After(callTimeout):
+			}
+			h.runDone = nil
+		}
+		h.runCancel = nil
+		h.d = nil
+	} else if h.d != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		_ = h.d.Stop(ctx)
 		cancel()

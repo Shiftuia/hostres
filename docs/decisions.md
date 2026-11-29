@@ -6,7 +6,59 @@ Paths: ADR = `docs/adr/`, OQ = [open-questions.md](open-questions.md), plan = `p
 
 Rule: every new decision gets a D-NNN entry here in the same commit that applies it.
 
-## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
+## Ф2 step 4 (merged to `main` 2026-11-29)
+
+### D-105 A client disconnect never restarts the daemon
+- Date: 2026-11-29 · Decided by: orchestrator (`plan/f2-04n-fix.md`, 4n-2), applied by Claude Sonnet
+- Decision:
+  - Every writer transaction begins, and so commits, under `context.WithoutCancel` of the caller's context. Statements keep the caller's context: a request canceled before its last statement fails and rolls back; one canceled later commits, and only the reply is lost.
+  - A real commit failure stays fatal (D-093).
+  - Known limit: after a crash mid-close, a client can still release a not-yet-resumed lease of its closed session; it ends `client_release` with the new outcome.
+- Why: a commit under a canceled request context returned the context error, which D-093 treats as a failed commit, so one client could restart the daemon.
+- Source: `plan/f2-04n-fix.md`, `plan/f2-04n-fix-log.md`
+- Status: active
+
+### D-104 Unread correction is a lease failure; a close persists its outcome
+- Date: 2026-11-29 · Decided by: Claude Sonnet (implementing `plan/f2-04n-fix.md`, fixes taken from review 0022); defaults, Dima can change them
+- Decision:
+  - `SetUnitProperties` accepted but the following read fails (other than a lost manager, which stays host-wide): the writer gets it as that lease's failed correction and sets `enforcement_failed` (D-102), whatever the kernel files say then. A later verification clears it.
+  - A multi-lease close writes the requested outcome onto each lease it defers, in the transaction that commits `session_closed` (`leases.outcome`, no schema change). A granted lease view can carry it until the lease ends.
+  - Deferred and resumed lease ends run under the daemon context and take the outcome stored on the lease.
+- Why: a dropped correction result made every recovery retry correct again and held `reclaim_done` closed; an outcome kept only in the request was lost on a crash or disconnect between the per-slice commits.
+- Source: [review 0022](reviews/0022-f2-step4m-verify.md), `plan/f2-04n-fix.md`
+- Status: active
+
+### D-103 How D-102 is applied
+- Date: 2026-11-28 · Decided by: Claude Sonnet (implementing `plan/f2-04m-part2.md`); defaults, Dima can change them
+- Decision:
+  - Recovery and the steady state share one verification path, which holds no release. Only steady-state handlers (and release, revoke, close and expiry after `reclaim_done`) end a lease or free a charge.
+  - An unresolved preparation is restored as the cleanup hold it is. Its `StopUnit` retries (5 s, then the alert) start after `reclaim_done`. More than one unresolved row fails the start.
+  - `enforcement_failed` is an internal `leases` flag, with no contract change. It clears when a later inspection (10 s tick, overflow, restart) reads correct properties and kernel limits. The daemon asks for no second correction, and there is no operator-clear operation yet: the operator fixes the limits or revokes the lease.
+  - A first correction failure counts only against the slice incarnation the writer recorded. If another one is there, the writer records it (`counters_lost`) and inspects again.
+  - The first steady-state pass inspects every charged lease and every recorded orphan. Leases then stay on the 10 s tick and the 1 s watcher path; an orphan that empties later waits for the 10-minute live reconcile, as before D-102. The ten-second target holds for what is eligible during one healthy pass (D-Bus answering, no crash).
+- Why: recovery cannot free a charge if it has no code that does; the existing cleanup hold already charges, excludes and retries a preparation; a contract operation needs the contract first (D-007).
+- Source: `plan/f2-04m-design.md`, `docs/reviews/0021-f2-step4m-design-review.md`
+- Status: active
+
+### D-102 Recovery never releases; only the steady-state per-slice path releases charges
+- Date: 2026-11-28 · Decided by: Dima (review 0020; same class in two consecutive rounds, so D-099 forces a design change)
+- Decision:
+  - On restart the writer restores every charge from the store and releases none. Recovery does not end leases, drop GPU or memory charges, or delete orphan charges, whatever it observes. It may only mark leases for reinspection.
+  - Releases (drain end, orphan charge removal, GPU free) happen only in the steady-state writer path, which reads one slice, decides and commits in the same turn, then moves to the next. The first steady-state pass starts right after recovery commits and covers every marked lease.
+  - `confirm` (HTTP 200) rereads the slice's identity and effective limits in the writer turn that answers.
+  - A failed or ineffective limit correction, whether D-Bus returns an error or the kernel limits still differ after one correction, puts that lease into one explicit state, `enforcement_failed`: an alert is raised, the charge is kept, and admission is refused for that lease only, until an operator clear or a later successful correction. There is no silent retry loop.
+- Why: rounds 0016–0020 kept finding read-here/apply-there races inside recovery, because recovery both observed many slices and released charges in one decision. Removing release from recovery removes that class by construction. Cost: after a restart a freed resource can stay charged for up to one steady-state pass (≤10 s). This supersedes the release parts of D-101.
+- Status: active.
+
+### D-101 Recovery is one pass without drain batching; per-turn work bound applies to steady state only
+- Date: 2026-11-28 · Decided by: Dima (`plan/f2-04l-part2.md`, review 0019)
+- Decision:
+  - Phase B final recovery is one writer pass with no `readyDrains` batch and no `moreDrains` cap: after committing `reclaim_done`, each deferred drain is read, decided, and committed before reading the next slice.
+  - Drops the requirement for paged directory reads and bounded final scans in recovery; recovery is unbounded per turn and O(leases), while steady-state turns (periodic reinspection and live reconciliation) remain bounded.
+- Why: review 0019 ranks 1–3 all lived at recovery batch boundaries; at hostres scale (≤ 50 leases, ~6 ms p99 per read), full recovery finishes under 0.5 s and deleting batching closes ranks 2–3 by construction with less code.
+- Amends: D-097 (work-per-turn bound scoped to steady-state turns).
+- Source: `plan/f2-04l-part2.md`, `docs/reviews/0019-f2-step4k-verify.md`
+- Status: active
 
 ### D-100 Simplest fix first; at most two review rounds per step
 - Date: 2026-11-28 · Decided by: Dima
@@ -28,7 +80,50 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 - Source: chat with Dima, 2026-11-28
 - Status: active
 
+### D-097 Writer reads cgroupfs itself; D-Bus results are hints
+- Date: 2026-11-28 · Decided by: Dima (option B of `docs/reviews/0017-f2-step4-design-options.md`)
+- Decision:
+  - Every cgroupfs read the writer acts on happens synchronously inside the writer turn that consumes it: `cgroup.events`, `memory.events`, usage counters, directory identity (stat), and lease-dir listing.
+  - Only D-Bus calls stay asynchronous: StartTransientUnit, StopUnit, ListUnits and GetUnitProperties. Their results are hints. Before acting on one, the writer re-reads cgroupfs.
+  - Watcher notifications are hints too.
+  - The per-slice generation fence for cgroupfs observations is removed. A fence remains only where D-Bus operations are owned by a specific operation.
+  - Work per writer turn is bounded: periodic and recovery inspection is batched across turns, and the recovery gate stays closed across them.
+  - End-to-end grant p99 under concurrent close and rescan is measured and recorded.
+- Why: four fix rounds (4f–4i, reviews 0012–0016) each closed reported interleavings of async reads against writer mutations, and each next review found new ones. Reading in the writer removes the class by construction. The measured cost is 6.46 ms p99 per batch against NFR-7's 1 s real-systemd budget, and the change is expected to delete more code than it adds.
+- Supersedes: the async-observation parts of D-086 and D-096, and of ADR-0005 where they conflict.
+- Source: chat with Dima, 2026-11-28; review 0017
+- Status: active
 
+### D-098 Stopping rule and roles (mirrors faro D-112)
+- Date: 2026-11-28 · Decided by: Dima
+- Decision:
+  - (1) If a fix round is followed by a verification that finds only `exotic` findings with no silent corruption, the findings go to the register and the step merges.
+  - (2) Critical steps merge after a Codex `accept`, or after Dima's explicit acceptance.
+  - (3) Codex writes the tests and reviews; Gemini writes the code. Codex never reviews code that Codex wrote.
+- Supersedes: the implementer role in D-092.
+- Status: active
+
+
+### D-096 Unified durable generation fence, final elapsed deadlines, fenced terminal throttle alerts, and full-lifecycle prep charges
+- Date: 2026-11-28 · Decided by: Gemini 4 Neon (implementing `plan/f2-04i-fix.md`)
+- Decision: (1) Every slice (`slice_generations(unit, gen)`) and every session (`sessions.gen`) carries a durable `gen` incremented by the writer on every mutation (including cgroup confirms, prep pick/finish/cleanup, orphan updates, and lease/session state changes), replacing the ad-hoc `confirmGen`. Every asynchronous observation or worker result captures `gen` before its first read; the writer applies it only if `gen` is unchanged and otherwise discards and re-requests it. (2) Elapsed session deadlines are final: the writer evaluates elapsed deadlines before applying any heartbeat or lease submit, even while D-095 recovery defers committing the session expiry (returning `410 session_ended` / `ttl_elapsed` without modifying `expires_at_ms`), while queue wait timeouts (`timed_out`) continue to follow FR-14 during recovery because queued leases hold no reconciled slice state. (3) Every terminal cgroup receipt brackets its reads with before/after cgroup identity stats under the fence and emits any unrecorded `memory.events` throttle warning against the durable baseline in the same transaction as the receipt and terminal event. (4) In-flight preparations carry their declared resource need (`activePrep`) from the moment `slice_preparations` is inserted through cancellation and cleanup until a durable commit releases or transfers the charge.
+- Why: review 0015 showed that separate per-race guards (`confirmGen`, recovery expiry skip, non-terminal alert handler, queue-only prep charge lookup) left counterexamples across interleavings; one durable generation fence and invariant-level rules close the whole class.
+- Source: `plan/f2-04i-fix.md`, `docs/reviews/0015-f2-step4h-review.md`, [ADR-0005](adr/0005-daemon.md)
+- Status: partially superseded by D-097 (generation fence replaced by writer-owned reads and operation tokens; final elapsed deadlines, atomic terminal throttle alerts, and full-lifecycle prep charges remain active)
+
+### D-095 Recovery gate: defer terminal transitions until phase B commits
+- Date: 2026-11-28 · Decided by: Gemini 4 Neon (implementing `plan/f2-04h-fix.md`)
+- Decision: in cgroup mode, nothing reaches a terminal lease or session transition before phase B commits `reclaim_done`. Release, revoke, and session close HTTP handlers defer outside the writer until phase B commits (waking on the post-commit broadcast; returning `503 daemon_recovering` if the daemon stops while waiting, or canceling if the client context ends; writer handlers also fail closed with `503 daemon_recovering` if invoked directly during recovery). Session TTL expiry and inotify drain-end notifications wait until phase B commits. Phase A's own expiry of dead peer-bound sessions honours persisted `counters_lost`, checks cgroup identity replacement, and applies throttle growth against persisted baselines.
+- Why: review 0014 majors 1–2 showed that terminal transitions running before phase B could discard a downtime throttle warning or certify replacement slice counters. Deferring outside the writer keeps the writer non-blocking, avoids spurious 503 churn on client release/close during brief D-Bus recovery, and ensures every terminal transition acts on reconciled state. Rejected: answering `503 daemon_recovering` on HTTP release/revoke/close (the other option in `plan/f2-04h-fix.md`).
+- Source: `plan/f2-04h-fix.md` item 1, `docs/reviews/0014-f2-step4g-review.md`, [ADR-0005 §8](adr/0005-daemon.md)
+- Status: active
+
+### D-094 Pre-deploy schema stays in `0001_init.sql`; forward migrations mandatory from first deploy
+- Date: 2026-11-28 · Decided by: orchestrator
+- Decision: because hostres has never been deployed and no version-1 database exists in production, schema edits stay in `db/migrations/0001_init.sql` until the first deploy (Ф2 step 5). From the first deploy onward, `0001_init.sql` is frozen and every schema change must ship as a numbered forward migration with a startup upgrade test.
+- Why: review 0014 major 3 flagged editing `0001_init.sql` in place; maintaining throwaway migrations before any real database exists adds churn without protecting real state.
+- Source: `plan/f2-04h-fix.md` item 4, `docs/reviews/0014-f2-step4g-review.md` major 3
+- Status: active
 ### D-093 Fix by consequence, not by rarity; exotic failures get one generic fail-closed path and go to a register
 - Date: 2026-11-27 · Decided by: Dima + orchestrator
 - Decision: (1) **Silent corruption is always fixed**, however rare: a wrong grant, lost accounting, a task stuck with nobody seeing it. (2) **Exotic environment failures** (disk full, I/O errors, a failed database commit, clock jumps) get one generic treatment: crash-only, then restart and recover from the database. There is no bespoke recovery per case. For hostres this means crash-only on a failed SQLite commit: the writer does not roll back in memory; the daemon exits non-zero, systemd restarts it (`hostres.service`, step 5) and startup reconcile rebuilds state from the database. In-process rollback code is removed. (3) **Odd inputs our own tools never produce** (NUL in text, precision beyond what core compares, oversized multibyte paths) are rejected at the boundary by one general validation. (4) Reviewers tag every finding `realistic` or `exotic`. Exotic findings are fixed only if they cause silent corruption; otherwise they are closed by (2)/(3) or accepted. (5) **Every exotic failure we know of is recorded** in `docs/exotic-failures.md`, whether it was found in review, planning or tests. Each entry gives the failure, the current handling, the consequence, the source, and what doing it properly would take, so that it can be picked up later.
@@ -138,8 +233,8 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 - Date: 2026-11-27 · Decided by: Dima
 - Decision: a queued `interactive` request that waits `interactive_tenant_limit` does not reserve resources; FR-32 and ADR §5 change, Opus amends the step-2 tests, Neon implements.
 - Why: a reservation makes sense only for a request that gets the resources as soon as they free; a second variants job that cannot start would block every lower class. Rejected: FR-32 as written.
-- Source: MORNING "Решено Димой 27.11", PLAN decision log 27.11, [PROJECT_SPEC FR-32](PROJECT_SPEC.md)
-- Status: pending implementation (separate step after step 4 merges)
+- Source: MORNING "Решено Димой 27.11", PLAN decision log 27.11, [PROJECT_SPEC FR-32](PROJECT_SPEC.md), `plan/f2-04j-writer-reads.md`
+- Status: active (implemented in step 4j)
 
 ### D-078 Validator-free models leaf `contractv1/types`
 - Date: 2026-11-27 · Decided by: orchestrator
@@ -159,8 +254,8 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 - Date: 2026-11-27 · Decided by: orchestrator (proposed default, not objected to)
 - Decision: admit on min(B − Σ declared, MemAvailable − memory granted in the last N s), so two passes in a row cannot grant below `mem_live_floor_mib`.
 - Why: H-4 reduces `avail` only inside one pass (step-2a open point 2).
-- Source: MORNING, `acceptance/step2/REPORT.md` open point 2, [ADR-0001 §5.2](adr/0001-hostres-architecture.md)
-- Status: pending implementation (not found in `daemon/` or `policy/`)
+- Source: MORNING, `acceptance/step2/REPORT.md` open point 2, [ADR-0001 §5.2](adr/0001-hostres-architecture.md), `plan/f2-04j-writer-reads.md`
+- Status: active (implemented in step 4j with 10 s lag window)
 
 ### D-075 Acceptance tests run on deterministic time only
 - Date: 2026-11-27 · Decided by: orchestrator

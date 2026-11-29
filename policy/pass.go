@@ -212,6 +212,12 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			}
 		}
 	}
+	holdPrepID := ""
+	var holdPrepStartedMs int64
+	if prePrepID == "" && s.PrepHold != nil {
+		holdPrepID = s.PrepHold.LeaseID
+		holdPrepStartedMs = s.PrepHold.StartedMs
+	}
 
 	state := newAllocState(s, charged, prePrepQueued)
 
@@ -238,13 +244,19 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 		}
 	}
 	if len(timedOut) > 0 {
+		preBlockID := prePrepID
+		preBlockStartedMs := prePrepStartedMs
+		if preBlockID == "" {
+			preBlockID = holdPrepID
+			preBlockStartedMs = holdPrepStartedMs
+		}
 		var preRes [kindCount][]seqID
 		for _, q := range order {
 			if q.ID == prePrepID {
 				continue
 			}
 			if timedOut[q.ID] {
-				rs := buildReasons(s, nowMs, state, prePrepID, prePrepStartedMs, preRes, q)
+				rs := buildReasons(s, nowMs, state, prePrepID, preBlockID, preBlockStartedMs, preRes, q)
 				if len(rs) == 0 {
 					rs = fallbackReasons(q.Published)
 				}
@@ -286,7 +298,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 				granted[q.ID] = true
 				state.addGranted(q, nowMs)
 			case enum.ModeCgroup:
-				if pickedID == "" {
+				if pickedID == "" && holdPrepID == "" {
 					pickedID = q.ID
 					pickedStartedMs = nowMs
 					state.addPreparing(q)
@@ -301,7 +313,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			timedOut[q.ID] = true
 			continue
 		}
-		if !paused {
+		if !paused && !tenantLim {
 			if q.Need.Class == enum.ClassInteractive {
 				reserveAllKinds(&walkReserved, q.Need)
 			} else {
@@ -322,8 +334,14 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 	// timeouts (R3-12: reservations flow only forward, so skipping a timed-out entry's reservation
 	// keeps one pass linear and idempotent), and next timer wakeups in queue order.
 	var d Decisions
-	if s.Mode == enum.ModeCgroup && prePrepID == "" && pickedID != "" {
+	if s.Mode == enum.ModeCgroup && prePrepID == "" && holdPrepID == "" && pickedID != "" {
 		d.Prepare = pickedID
+	}
+	blockPrepID := pickedID
+	blockPrepStartedMs := pickedStartedMs
+	if blockPrepID == "" {
+		blockPrepID = holdPrepID
+		blockPrepStartedMs = holdPrepStartedMs
 	}
 
 	var nextMs int64
@@ -345,7 +363,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 		if timedOut[q.ID] {
 			rs, ok := keptWait[q.ID]
 			if !ok {
-				rs = buildReasons(s, nowMs, state, pickedID, pickedStartedMs, postRes, q)
+				rs = buildReasons(s, nowMs, state, pickedID, blockPrepID, blockPrepStartedMs, postRes, q)
 				if len(rs) == 0 {
 					rs = fallbackReasons(q.Published)
 				}
@@ -368,7 +386,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 			}
 		}
 
-		rs := buildReasons(s, nowMs, state, pickedID, pickedStartedMs, postRes, q)
+		rs := buildReasons(s, nowMs, state, pickedID, blockPrepID, blockPrepStartedMs, postRes, q)
 		changed := !sameDigest(rs, q.Published)
 		var fold Fold
 		if changed {
@@ -407,6 +425,9 @@ func recordReservation(s Snapshot, nowMs int64, state *allocState, res *[kindCou
 	if s.Paused[q.Need.Class] {
 		return
 	}
+	if q.Need.Class == enum.ClassInteractive && state.interCount[q.Need.Tenant] >= s.InteractiveMaxPerTenant {
+		return
+	}
 	all := q.Need.Class == enum.ClassInteractive
 	item := seqID{id: q.ID, seq: q.Seq}
 	if q.Need.CPU > 0 && (all || !state.fitsCPU(s, q.Need)) {
@@ -424,13 +445,14 @@ func buildReasons(
 	s Snapshot,
 	nowMs int64,
 	state *allocState,
-	pickedID string,
-	pickedStartedMs int64,
+	ownPrepID string,
+	blockPrepID string,
+	blockPrepStartedMs int64,
 	res [kindCount][]seqID,
 	q Queued,
 ) []Reason {
-	if q.ID == pickedID {
-		eta := pickedStartedMs + prepareBoundMs
+	if q.ID == ownPrepID {
+		eta := blockPrepStartedMs + prepareBoundMs
 		return []Reason{{
 			Reason:    enum.WaitReasonGrantPreparing,
 			BlockedBy: []string{},
@@ -438,11 +460,11 @@ func buildReasons(
 		}}
 	}
 	rs := buildNonGPReasons(s, nowMs, state, res, q)
-	if len(rs) == 0 && pickedID != "" {
-		eta := pickedStartedMs + prepareBoundMs
+	if len(rs) == 0 && blockPrepID != "" {
+		eta := blockPrepStartedMs + prepareBoundMs
 		rs = append(rs, Reason{
 			Reason:    enum.WaitReasonGrantPreparing,
-			BlockedBy: []string{pickedID},
+			BlockedBy: []string{blockPrepID},
 			EtaMs:     &eta,
 		})
 	}
