@@ -1,7 +1,7 @@
 package acceptance_test
 
 // Property tests of the policy (NFR-6), with a hand-rolled seeded generator (math/rand/v2; no third-party property
-// library, ADR-0001 names none). Each run drives the model writer through a random script of submits, releases,
+// library, the gate requires none). Each run drives the model writer through a random script of submits, releases,
 // cancels, preparation ends, switch changes (capacity, pause), MemAvailable readings, enforcement outages, GPU lock
 // delays, daemon restarts in the same boot and resets, with the policy's timers in between. Every pass goes through
 // checkPass, which holds the required invariants:
@@ -225,7 +225,7 @@ func propertyRuns(t *testing.T) int {
 
 // TestPolicyProperties runs random scripts in both modes; checkPass and the model writer assert the NFR-6
 // invariants on every pass. Spec: NFR-6, NFR-5; FR-13, FR-14, FR-30, FR-32, FR-33, FR-35, FR-36, FR-39, FR-43,
-// FR-50; ADR-0001 §5.
+// FR-50; docs/ARCHITECTURE.md §5.
 func TestPolicyProperties(t *testing.T) {
 	for _, mode := range []contractv1.Mode{contractv1.ModeSlots, contractv1.ModeCgroup} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -243,7 +243,7 @@ func TestPolicyProperties(t *testing.T) {
 
 // TestPolicyCadenceIndependent: the same script run with extra passes at random times (no input change) ends every
 // lease the same way, at the same time, with the same wait_ms_by_reason, and leaves the same folded totals on the
-// leases still queued. Spec: FR-39 ("whatever the pass cadence"); ADR-0001 §5.4 (G-14); NFR-5.
+// leases still queued. Spec: FR-39 ("whatever the pass cadence"); docs/SPEC.md FR-39; NFR-5.
 func TestPolicyCadenceIndependent(t *testing.T) {
 	for _, mode := range []contractv1.Mode{contractv1.ModeSlots, contractv1.ModeCgroup} {
 		t.Run(string(mode), func(t *testing.T) {

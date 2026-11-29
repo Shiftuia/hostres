@@ -52,7 +52,7 @@ type ExecOptions struct {
 	Args   []string                       // argv after "exec": "--", cmd, args…
 	Env    []string                       // KEY=VALUE; HOSTRES_LEASE and HOSTRES_ENDPOINT are read from here, not os.Environ
 	Clock  clock.Clock                    // the Go client's retry waits; nil = clock.Real()
-	Exec   func(argv, env []string) error // the Exec seam (§15); nil = syscall.Exec after a PATH lookup in Env
+	Exec   func(argv, env []string) error // the Exec seam (docs/ARCHITECTURE.md §9); nil = syscall.Exec after a PATH lookup in Env
 	Stderr io.Writer
 }
 func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
@@ -149,30 +149,30 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 ## Tests and the spec item each pins (AC-1)
 | test | file | spec |
 |---|---|---|
-| `TestS1NoNestedAcquisitionCanWait` (S-1, S-1b) | fence_test.go | **S-1** (step 3 via `Inherited().Covers`), **S-1b**; §2 (X-4, G-11), §5.4, §6; FR-19, FR-32, FR-47 |
-| `TestS2PostPlacementFencing` (2a, 2b, 2c ×3 orders, 2d) | fence_test.go | **S-2a–d**; §3, §7.2 (X-5), §13; client-integration §0 (77); FR-17, FR-20, FR-21, FR-25 |
-| `TestS3LostDBusReply` (S-3, 3b, 3c, 3d, 3e, 3f fail-closed, 3g failed try-once) | prep_test.go | **S-3, S-3b–e**; §7.1 (X-6), §15; review 0010 R6-11, R6-13; FR-48, FR-49 |
-| `TestS4FailedGrantCommit` | prep_test.go | **S-4** under crash-only (D-093); §7.1, §8; pinned rule 20 |
-| `TestS8TryOnceBehindAPreparation` (S-8, 8b–8e) | prep_test.go | **S-8** at daemon level; §5.4 (G-4, V-1), §7.1; FR-14, FR-33, FR-35 |
-| `TestS9RestartWhileDBusIsDown` | reclaim_test.go | **S-9**; §8 (G-6, V-13), §9; client-integration §0 (69); FR-21, FR-63, FR-77 |
-| `TestS11TerminalEventsCarryUsage` (5 holding paths incl. crash-only failed commits, step 2) | terminal_test.go | **S-11** incl. `draining` and D-093 crash-only; §3, §13 (V-2); FR-26, FR-65, FR-87, pinned rule 20 |
-| `TestS13ResetReceipt` (S-13, 13b, 13c) | reclaim_test.go | **S-13, 13b, 13c**; §8, §13 (V-8); FR-61, FR-62, FR-87 |
-| `TestS15ConfirmWaitsForSliceVerification` (steps 1–4, 15b, 15c, step 7) | reclaim_test.go | **S-15, 15b, 15c, seam rule**; §7.2 (V-13), §8, §15; FR-20, FR-62, FR-63 |
-| `TestSeamRuleHook`, `TestLeaseLifecyclePortBoundaries` | exec_test.go | §15 seam rule; §1, §7.1, §8, §13 |
-| `TestCgroupGrantAndSliceShape` | exec_test.go | §2 grant, §4, §8 class slices, §14 health; FR-13, FR-44, FR-78 |
-| `TestExecArgvAndEnv`, `TestExecBinary` | exec_test.go | client-integration §0 (2, 77); §1, §7.2 |
-| `TestGPUScanReportsUnleasedHolders` | coverage_test.go | **GPU scan**; §6, §14; FR-52, FR-85 |
-| `TestMemThrottledOnce` | coverage_test.go | **`lease_mem_throttled`**; §3, §4, §13; FR-89 |
-| `TestDrainAndHoldAlerts` (zombie, zombie across a restart, hold_overdue) | coverage_test.go | **`lease_zombie`**; §2 Clock (re-armed), §3, §9; FR-18, FR-23 |
-| `TestPhaseBSliceRule` | coverage_test.go | **phase B**, **`orphan_slice`**; §8; FR-62, FR-85 |
-| `TestLiveReconcileOrphans` | coverage_test.go | **`orphan_slice`** (live rule); §7.1, §8; FR-62 |
-| `TestManagerRestartReset` (new pid; same pid, new start ticks) | coverage_test.go | **manager-restart reset**; §8 phase A (H-15), §13; FR-61, FR-87 |
-| `TestUnstoppableCleanup` (populated, unreadable, StopUnit keeps failing) | amend4a5_test.go | review 0011 T-2, R7-2; §3, §7.1, §8; FR-62; pinned rules 18, 19 |
+| `TestS1NoNestedAcquisitionCanWait` (S-1, S-1b) | fence_test.go | **S-1** (step 3 via `Inherited().Covers`), **S-1b**; docs/ARCHITECTURE.md §5; FR-19, FR-32, FR-47 |
+| `TestS2PostPlacementFencing` (2a, 2b, 2c ×3 orders, 2d) | fence_test.go | **S-2a–d**; docs/ARCHITECTURE.md §§6–7; FR-17, FR-20, FR-21, FR-25 |
+| `TestS3LostDBusReply` (S-3, 3b, 3c, 3d, 3e, 3f fail-closed, 3g failed try-once) | prep_test.go | **S-3, S-3b–e**; docs/ARCHITECTURE.md §§6 and 9; review 0010 R6-11, R6-13; FR-48, FR-49 |
+| `TestS4FailedGrantCommit` | prep_test.go | **S-4** under crash-only (D-093); docs/ARCHITECTURE.md §§6–7; pinned rule 20 |
+| `TestS8TryOnceBehindAPreparation` (S-8, 8b–8e) | prep_test.go | **S-8** at daemon level; docs/ARCHITECTURE.md §§5–6; FR-14, FR-33, FR-35 |
+| `TestS9RestartWhileDBusIsDown` | reclaim_test.go | **S-9**; docs/ARCHITECTURE.md §7; FR-21, FR-63, FR-77 |
+| `TestS11TerminalEventsCarryUsage` (5 holding paths incl. crash-only failed commits, step 2) | terminal_test.go | **S-11** incl. `draining` and D-093 crash-only; docs/ARCHITECTURE.md §7; FR-26, FR-65, FR-87, pinned rule 20 |
+| `TestS13ResetReceipt` (S-13, 13b, 13c) | reclaim_test.go | **S-13, 13b, 13c**; docs/ARCHITECTURE.md §7; FR-61, FR-62, FR-87 |
+| `TestS15ConfirmWaitsForSliceVerification` (steps 1–4, 15b, 15c, step 7) | reclaim_test.go | **S-15, 15b, 15c, seam rule**; docs/ARCHITECTURE.md §§6–7 and 9; FR-20, FR-62, FR-63 |
+| `TestSeamRuleHook`, `TestLeaseLifecyclePortBoundaries` | exec_test.go | docs/ARCHITECTURE.md §§6–7 and 9 |
+| `TestCgroupGrantAndSliceShape` | exec_test.go | docs/ARCHITECTURE.md §§1 and 8; FR-13, FR-44, FR-78 |
+| `TestExecArgvAndEnv`, `TestExecBinary` | exec_test.go | docs/SPEC.md FR-21 and NFR-1 |
+| `TestGPUScanReportsUnleasedHolders` | coverage_test.go | **GPU scan**; docs/ARCHITECTURE.md §8; FR-52, FR-85 |
+| `TestMemThrottledOnce` | coverage_test.go | **`lease_mem_throttled`**; docs/ARCHITECTURE.md §§1 and 7; FR-89 |
+| `TestDrainAndHoldAlerts` (zombie, zombie across a restart, hold_overdue) | coverage_test.go | **`lease_zombie`**; docs/ARCHITECTURE.md §7; FR-18, FR-23 |
+| `TestPhaseBSliceRule` | coverage_test.go | **phase B**, **`orphan_slice`**; docs/ARCHITECTURE.md §7; FR-62, FR-85 |
+| `TestLiveReconcileOrphans` | coverage_test.go | **`orphan_slice`** (live rule); docs/ARCHITECTURE.md §§6–7; FR-62 |
+| `TestManagerRestartReset` (new pid; same pid, new start ticks) | coverage_test.go | **manager-restart reset**; docs/ARCHITECTURE.md §7; FR-61, FR-87 |
+| `TestUnstoppableCleanup` (populated, unreadable, StopUnit keeps failing) | amend4a5_test.go | review 0011 T-2, R7-2; FR-62; pinned rules 18, 19 |
 | `TestCrashOnlyFailedCommit` (preparation in flight, cleanup in flight, populated orphan, unreadable orphan, repeated StopUnit failures with alert pending, try-once with hold) | amend4a5_test.go | D-093, review 0012 findings 2–5, f2-04f-crash-only; pinned rule 20 |
-| `TestOrphanKeepsCapacityCharge` (after a same-boot restart, while empty orphan StopUnit fails during live reconcile) | amend4a5_test.go | review 0012 blocker 1; §8; pinned rule 19 |
-| `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | amend4a5_test.go | review 0012 finding 6; §8; FR-89; pinned rules 14, 21 |
-| `TestTryOnceUnderCleanupHold` (try-once fails closed under a hold; a preparation waits for its slice's stop) | amend4a5_test.go | review 0011 T-4; §5.4, §7.1; R6-5; pinned rules 9, 17, 18 |
-| `TestMemEventsBaselineSurvivesRescan` | amend4a5_test.go | review 0011 R7-3 (R6-17); §8; FR-89; pinned rules 14, 21 |
+| `TestOrphanKeepsCapacityCharge` (after a same-boot restart, while empty orphan StopUnit fails during live reconcile) | amend4a5_test.go | review 0012 blocker 1; docs/ARCHITECTURE.md §7; pinned rule 19 |
+| `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | amend4a5_test.go | review 0012 finding 6; docs/ARCHITECTURE.md §7; FR-89; pinned rules 14, 21 |
+| `TestTryOnceUnderCleanupHold` (try-once fails closed under a hold; a preparation waits for its slice's stop) | amend4a5_test.go | review 0011 T-4; docs/ARCHITECTURE.md §§5–6; R6-5; pinned rules 9, 17, 18 |
+| `TestMemEventsBaselineSurvivesRescan` | amend4a5_test.go | review 0011 R7-3 (R6-17); docs/ARCHITECTURE.md §7; FR-89; pinned rules 14, 21 |
 | `TestLateHeartbeatCannotRenewTTLUnderRecovery` | amend4i_test.go | review 0015 finding 1; pinned rules 22, 26 |
 | `TestTerminalReleaseRecordsThrottleAfterPhaseBSample` | amend4i_test.go | review 0015 finding 2; pinned rule 25 |
 | `TestCancelledPreparationRetainsChargeUntilCleanup` | amend4i_test.go | review 0015 finding 3; pinned rule 26 |
@@ -184,7 +184,8 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestPhaseBCorrectsKernelLimitMismatchOnce`, `TestPersistentKernelLimitMismatchIsAlertedAfterOneCorrection` | amend4l_test.go | review 0019 kernel-limit mismatch; pinned rule 28 |
 | `TestConfirmRejectsTheExactSlicePath` | amend4l_test.go | review 0019 slice placement; pinned rule 7 |
 
-### Tests that fail until the 4f implementation follows (amendment 4a7)
+#
+## Tests that fail until the 4f implementation follows (amendment 4a7)
 | test | fails because |
 |---|---|
 | `TestS4FailedGrantCommit` | D-093: failed grant commit does not exit `Daemon.Run` fatally; it keeps serving and rolls back / stops the slice (rule 20) |
@@ -195,7 +196,7 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | review 0012 finding 6: periodic reinspection ends the draining lease before applying the sampled throttle alert, discarding `lease_mem_throttled` (rule 21) |
 
 ## docs/SPEC.md S-16 step 4 → tests (AC-2)
-| §16 row 4 item | tests |
+| docs/SPEC.md S-16 step 4 item | tests |
 |---|---|
 | `Systemd` port | every test runs on `fakeSystemd`: `TestS3LostDBusReply`, `TestS4FailedGrantCommit`, `TestCgroupGrantAndSliceShape` (class slices, properties) |
 | grant preparation | `TestS3LostDBusReply`, `TestS4FailedGrantCommit`, `TestS8TryOnceBehindAPreparation`, `TestS1NoNestedAcquisitionCanWait` (step 6) |

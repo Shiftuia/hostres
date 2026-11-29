@@ -15,19 +15,25 @@ Use SPEC, ARCHITECTURE and INVARIANTS as the current documents. Keep decisions c
 Begin and commit writer transactions under a cancellation-detached context. Statements retain caller cancellation. A true commit failure is fatal. After a mid-close crash, explicit release can win the race and record a new outcome.
 
 ### D-104 Unread corrections and durable close outcomes
-An unreadable follow-up after a limit correction is lease-local `enforcement_failed`. Manager loss stays fatal. Commit the close outcome on every deferred lease with `session_closed` and resume under daemon context.
+An unreadable follow-up after an accepted limit correction records lease-local `enforcement_failed` even if the kernel limits then read correctly. A later verification clears it. Manager loss stays fatal. Commit the outcome in each deferred lease's existing `leases.outcome` field with `session_closed`. A still-granted view can expose it. Deferred and resumed ends use the stored outcome under daemon context.
 
 ### D-103 How D-102 is applied
-Share verification across recovery and steady state. Restore one unresolved preparation as a cleanup hold with 5 s retries after reclaim. One failed correction flags the recorded incarnation until later verification. First pass includes all charged leases and orphans, then 10 s lease reinspection and 10 min orphan reconcile.
+Share verification across recovery and steady state. Steady-state handlers and release, revoke, close and expiry after `reclaim_done` own lease endings and charge release. Restore one unresolved preparation as a cleanup hold with 5 s `StopUnit` retries and an alert after reclaim. Multiple unresolved rows fail startup.
+
+`enforcement_failed` is an internal lease flag without a contract change. A failed correction applies only to the recorded slice incarnation. A replacement marks `counters_lost` and gets a fresh inspection. Later inspection clears the flag when properties and kernel limits match. While flagged, the daemon issues no second correction. The operator can fix the limits or revoke the lease.
+
+The first steady-state pass covers all charged leases and recorded orphans and targets ≤ 10 s for eligible holds in one healthy pass. Thereafter leases use the 10 s tick and 1 s watcher path, and an orphan that empties later uses the 10 min live reconcile.
 
 ### D-102 Recovery restores charges, steady state releases them
-Same-boot recovery restores every charge and frees none. Steady state reads, decides and commits one slice before the next. Confirm rereads live identity and limits. Failed correction alerts, holds charge and blocks that lease's confirm.
+Same-boot, same-manager recovery restores every charge and frees none. FR-61 governs boot and manager resets. Steady state reads, decides and commits one slice before the next. Confirm rereads live identity and limits. Failed correction alerts, holds charge and blocks that lease's confirm. This supersedes the recovery release rules of D-101.
 
-### D-101 Bound steady-state inspection
-Keep steady-state work bounded and avoid a final recovery batch of drain dispositions. The old recovery-wide eight-drain cap is retired. D-102/D-103 govern release and the first steady-state pass.
+### D-101 Bound steady-state inspection (partially superseded)
+Keep steady-state work bounded and avoid a final recovery batch of drain dispositions. D-102/D-103 supersede D-101 on recovery release and the first steady-state pass. Production discovery and identity inspection also use bounded recovery turns (Architecture §7).
 
 ### D-100 Simplest fix first with at most two review rounds
-Reuse an existing primitive before adding machinery and record why a new mechanism is needed. Reviewers rank findings and propose the simplest fix. At most two rounds including design reviews, then merge with residue recorded or escalate to Dima.
+Reuse an existing primitive before adding machinery, such as same-key retry, crash-only restart, fail-closed handling or an existing lookup. Add a mechanism only when no existing primitive suffices, and record why. Reviewers rank findings and propose the simplest fix for each. Remove machinery when a simpler primitive eliminates the finding.
+
+A step gets one review and one verification, counting design-only rounds. Then merge and record residue in the failure register or status Next, or escalate to Dima for a decision. Running code and tests gives faster feedback than repeated paper reviews of new concurrency machinery.
 
 ### D-099 Audit read/apply boundaries and escalate recurring findings
 Review every read/apply boundary for intervening mutations. Prefer a design that removes the race. Two consecutive rounds with the same class of finding require a design review before more patches.
@@ -36,7 +42,7 @@ Review every read/apply boundary for intervening mutations. Prefer a design that
 Merge after verification with only loud exotic residue, recorded in the register. Critical steps require Codex acceptance or Dima's express acceptance. Codex authors tests and reviews, Gemini implements, and Codex never reviews its own code.
 
 ### D-097 Writer-owned host observations
-The consuming writer reads live cgroupfs, admission memory and pinned confirm placement. Worker D-Bus replies and watcher events are hints. Operation ownership tokens remain for asynchronous completions. Measure grant p99 under concurrent close/rescan. D-101–D-103 refine the bounds.
+Supersedes D-086's worker-owned host reads. The consuming writer reads live cgroupfs, admission memory and pinned confirm placement. Worker D-Bus replies and watcher events are hints. Operation ownership tokens remain for asynchronous completions. Measure grant p99 under concurrent close/rescan. D-101–D-103 refine the bounds.
 
 ### D-096 Durable expiry, terminal throttle and preparation charge
 Keep final elapsed TTLs, independent queue timeouts, same-transaction terminal throttle alerts and full-lifecycle preparation charge. D-097 replaces cross-turn generation guards with writer reads and operation ownership.
@@ -80,8 +86,8 @@ Inotify is a hint. Reinspect leases every 10 s. Overflow or a lost watch invalid
 ### D-082 Fail closed on host reads
 Treat ambiguous host presence as populated/unverified. Keep charge. Failed preparations clean up and failed stops retain ownership or transfer it atomically to an orphan.
 
-### D-081 ADR-0001 §16 row 4 is the whole contract for step 4
-Step 4 covers the entire S-16 deliverable row, including GPU scan, throttle telemetry and manager identity. `hostres run` belongs to step 5.
+### D-081 S-16 defines the full step-4 gate
+Step 4 covers the entire [S-16 deliverable row](SPEC.md#s-16--ф2-delivery-gates-v-15), including GPU scan, throttle telemetry and manager identity. `hostres run` belongs to step 5.
 
 ## Ф2 steps 1–3
 

@@ -1,9 +1,8 @@
 package acceptance_test
 
-// Store tests: the single-writer transaction API, the read path, fault injection on commit (ADR-0001 §15 "Store with
-// fault injection"), atomicity of the grant, release and expire transactions (FR-13, FR-65, FR-87, S-4, S-11 step 1,
-// S-13 step 3), and the seq rule of ADR-0001 §2 / FR-9. Rows are written with plain SQL through store.Tx; the
-// statements are the ones the daemon's transitions need (ADR-0001 §3, §5.4, §13) and satisfy every DDL CHECK.
+// Store tests cover the single-writer API, read path and commit fault injection (docs/ARCHITECTURE.md §4),
+// atomic grant, release and expiry (FR-13, FR-65, FR-87, S-4, S-11 step 1, S-13 step 3), and committed
+// sequences (FR-9). Tests use store.Tx to write the rows those transitions require and satisfy every DDL CHECK.
 
 import (
 	"bytes"
@@ -251,7 +250,7 @@ func (f fixture) leaseState(t testing.TB) string {
 
 // TestInjectedCommitFailureLeavesNothingVisible: for the grant, release and expire transactions, FailNextCommit
 // makes Write return the injected error after the statements ran, and no row of any state table changed; the
-// store stays usable and the same transaction then commits in full. Spec: ADR-0001 §15 (Store with fault
+// store stays usable and the same transaction then commits in full. Spec: docs/ARCHITECTURE.md §9 (Store with fault
 // injection), §7.1 step 5, §9 (DB write fails); FR-13, FR-65, FR-67, FR-87; S-4 steps 1–3; S-11 step 1; S-13 step 3.
 func TestInjectedCommitFailureLeavesNothingVisible(t *testing.T) {
 	type path struct {
@@ -316,7 +315,7 @@ func TestInjectedCommitFailureLeavesNothingVisible(t *testing.T) {
 }
 
 // TestFailNextCommitAffectsOneWrite: the seam fails exactly the next commit; the Write after it commits.
-// Spec: ADR-0001 §15 ("Store with fault injection"); S-4 step 3 ("the Store recovers").
+// Spec: docs/ARCHITECTURE.md §9 ("Store with fault injection"); S-4 step 3 ("the Store recovers").
 func TestFailNextCommitAffectsOneWrite(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)
@@ -337,7 +336,7 @@ func TestFailNextCommitAffectsOneWrite(t *testing.T) {
 }
 
 // TestWriteErrorRollsBack: when the transaction body returns an error, Write returns it (wrapped or not) and
-// nothing the body wrote is visible. Spec: ADR-0001 §1 (every state change is committed before it is reported),
+// nothing the body wrote is visible. Spec: docs/ARCHITECTURE.md §4 (every state change is committed before it is reported),
 // FR-65.
 func TestWriteErrorRollsBack(t *testing.T) {
 	ctx := context.Background()
@@ -358,7 +357,7 @@ func TestWriteErrorRollsBack(t *testing.T) {
 }
 
 // TestReadCannotWrite: the read path refuses writes, so every state change has to go through Write.
-// Spec: ADR-0001 §1 ("the daemon is the only writer"); NFR-2 (one writer); brief f2-02a ("every write goes through
+// Spec: docs/ARCHITECTURE.md §4 ("the daemon is the only writer"); NFR-2 (one writer); brief f2-02a ("every write goes through
 // the writer"). TestOnlyStoreOpensTheDatabase and TestStoreExposesNoRawHandle close the other doors.
 func TestReadCannotWrite(t *testing.T) {
 	ctx := context.Background()
@@ -378,7 +377,7 @@ func TestReadCannotWrite(t *testing.T) {
 }
 
 // TestWritesAreSerialized: concurrent Write calls never run their bodies at the same time, and all of them
-// commit (no busy error leaks out of the single writer). Spec: ADR-0001 §1 (single writer); NFR-2.
+// commit (no busy error leaks out of the single writer). Spec: docs/SPEC.md NFR-2; NFR-2.
 func TestWritesAreSerialized(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)
@@ -419,7 +418,7 @@ func TestWritesAreSerialized(t *testing.T) {
 	}
 }
 
-// TestStoreUsesWAL: the database runs in WAL mode. Spec: NFR-2; ADR-0001 §1 ("SQLite (WAL)").
+// TestStoreUsesWAL: the database runs in WAL mode. Spec: NFR-2; docs/ARCHITECTURE.md §4 ("SQLite (WAL)").
 func TestStoreUsesWAL(t *testing.T) {
 	s, _ := migratedStore(t)
 	var mode string
@@ -436,9 +435,8 @@ func TestStoreUsesWAL(t *testing.T) {
 
 // TestSeqNeverReused: lease seq, event seq, switch seq and the start epoch strictly increase in commit order and
 // are never reused in one database: not after a failed commit, not after the row holding the highest value was
-// deleted (retention GC), and not across a close and reopen. A value handed out inside a transaction whose commit
-// failed was never visible, so the ADR does not forbid the next commit from getting it; it only has to exceed
-// every committed value. Spec: ADR-0001 §2 (seq "AUTOINCREMENT, never reused in the DB"), §14 (GC); FR-9.
+// deleted (retention GC), and not across a close and reopen. A value allocated inside a rolled-back transaction
+// can be reused by the next commit. Spec: docs/SPEC.md FR-9 and NFR-14.
 func TestSeqNeverReused(t *testing.T) {
 	type table struct {
 		name   string

@@ -2,7 +2,7 @@ package acceptance_test
 
 // S-8 (try once behind a preparation) and S-14 (restart close to the timeout) of docs/SPEC.md, at
 // policy level, step by step on the fake boot clock (S-16 row 2). The model writer of policy_harness_test.go stands
-// in for the daemon: a preparation's end is prepDone, a daemon start is restart (reclaim phase A, ADR-0001 §8).
+// in for the daemon: a preparation's end is prepDone, a daemon start is restart (reclaim phase A, docs/ARCHITECTURE.md §7).
 // Times are ms on the boot clock; t = 0 is the first submit.
 
 import (
@@ -71,7 +71,7 @@ func bNeed(cpu int) policy.Need {
 // its only reason is grant_preparing blocked by A, with eta ≤ A's start + 10 s, and it is not timed out. When A is
 // granted at 8 s the next pass picks B; B is not timed out at 10 s of waited time during its own preparation, and it
 // is granted at 16 s with its whole queued time under grant_preparing. Spec: S-8; FR-14, FR-33, FR-35, FR-39;
-// ADR-0001 §5.4 (grant_preparing, timeouts), §7.1.
+// docs/SPEC.md S-8, docs/ARCHITECTURE.md §6.
 func TestS8TryOnceBehindAPreparation(t *testing.T) {
 	w := s8Start(t)
 
@@ -119,7 +119,7 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 }
 
 // TestS8bTryOnceThatDoesNotFit: S-8 variant 8b. B needs 12 tokens beside A's 1 (A in preparation counts as charged):
-// it ends timed_out in its first pass, last reason cpu_capacity. Spec: S-8 8b; FR-14; ADR-0001 §5.4 (try once),
+// it ends timed_out in its first pass, last reason cpu_capacity. Spec: S-8 8b; FR-14; docs/SPEC.md FR-14,
 // §7.1 step 1.
 func TestS8bTryOnceThatDoesNotFit(t *testing.T) {
 	w := s8Start(t)
@@ -146,7 +146,7 @@ func TestS8bTryOnceThatDoesNotFit(t *testing.T) {
 // TestS8cEveryPreparationHangs: S-8 variant 8c. B arrives with A; A's preparation hangs. At the pass where A's
 // preparation reaches its 10 s bound, B has waited 10 s and is timed out before any pick, last reason
 // grant_preparing blocked by A; B is never picked. The pass at 10 s comes from the policy's own timer (NextMs).
-// Spec: S-8 8c; FR-14, FR-34; ADR-0001 §5.4 ("timeouts are evaluated before picks").
+// Spec: S-8 8c; FR-14, FR-34; docs/SPEC.md FR-14.
 func TestS8cEveryPreparationHangs(t *testing.T) {
 	w := s8Start(t)
 	w.submit("B", bNeed(4), tryOnce)
@@ -168,7 +168,7 @@ func TestS8cEveryPreparationHangs(t *testing.T) {
 
 // TestS8dOwnPreparationFindsNoSlice: S-8 variant 8d. As step 3, but B's own preparation fails at 16 s: B waits
 // enforcement_unavailable and ends timed_out in the pass after the failure, its whole wait (behind A, and its own
-// preparation) under grant_preparing. Spec: S-8 8d; FR-14, FR-48; ADR-0001 §5.4 (try once: "once picked, its own
+// preparation) under grant_preparing. Spec: S-8 8d; FR-14, FR-48; docs/ARCHITECTURE.md §5 (try once: "once picked, its own
 // preparation decides"), §7.1 step 4.
 func TestS8dOwnPreparationFindsNoSlice(t *testing.T) {
 	w := s8Start(t)
@@ -193,7 +193,7 @@ func TestS8dOwnPreparationFindsNoSlice(t *testing.T) {
 // TestS8eTimedOutBehindTwoPreparations: S-8 variant 8e. C (prod, 2 tokens, no timeout) is submitted just before B
 // while A is prepared, so C orders before B and is picked when A ends; C's preparation also takes 8 s. B ends
 // timed_out exactly when its waited time reaches 10 s behind A and C, never later. Spec: S-8 8e; FR-14, FR-30,
-// FR-33, FR-34; ADR-0001 §5.3, §5.4.
+// FR-33, FR-34; docs/SPEC.md FR-30, docs/ARCHITECTURE.md §5.
 func TestS8eTimedOutBehindTwoPreparations(t *testing.T) {
 	w := s8Start(t)
 	w.at(100)
@@ -250,7 +250,7 @@ func s14Start(t *testing.T, mode contractv1.Mode) *world {
 // TestS14RestartCloseToTheTimeout: S-14 steps 1–3. The daemon dies at 59 s and starts again at 62 s in the same
 // boot. Phase A folds 62 000 ms under daemon_recovering and moves the mark to 62 s; the first pass after phase A,
 // with phase B not committed, ends L timed_out with waited_ms = 62 000, all of it daemon_recovering.
-// Spec: S-14; FR-14, FR-39, FR-63; ADR-0001 §5.4 (crash interval, V-12), §8 phase A.
+// Spec: S-14; FR-14, FR-39, FR-63; docs/SPEC.md S-14, docs/ARCHITECTURE.md §7.
 func TestS14RestartCloseToTheTimeout(t *testing.T) {
 	w := s14Start(t, contractv1.ModeCgroup)
 	w.advance(59_000) // the daemon is killed here: no pass runs from now on
@@ -272,7 +272,7 @@ func TestS14RestartCloseToTheTimeout(t *testing.T) {
 // TestS14bRepeatedRestarts: S-14 variant 14b. The daemon is killed and started again over and over (same boot);
 // each start folds the crash interval. L ends timed_out at the first pass after its waited time reaches 60 s: at the
 // policy's timer if the daemon is up then, else at the next start. Its wait is conserved: daemon_recovering holds
-// everything up to the last start, cpu_capacity the rest. Spec: S-14 14b; FR-14, FR-39; ADR-0001 §5.4.
+// everything up to the last start, cpu_capacity the rest. Spec: S-14 14b; FR-14, FR-39; docs/ARCHITECTURE.md §5.
 func TestS14bRepeatedRestarts(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -329,7 +329,7 @@ func TestS14bRepeatedRestarts(t *testing.T) {
 
 // TestS14cRebootFoldsNothing: S-14 variant 14c. The kill at 59 s is followed by a reboot: phase A resets, L is
 // cancelled(host_reboot) and nothing is folded across the boot, so waited_ms = 0. The new boot clock restarts near 0.
-// Spec: S-14 14c; FR-61; ADR-0001 §5.4 ("after a reset nothing is folded"), §8.
+// Spec: S-14 14c; FR-61; docs/SPEC.md S-14, docs/ARCHITECTURE.md §7.
 func TestS14cRebootFoldsNothing(t *testing.T) {
 	w := s14Start(t, contractv1.ModeCgroup)
 	w.advance(59_000)
@@ -344,7 +344,7 @@ func TestS14cRebootFoldsNothing(t *testing.T) {
 
 // TestS14dWallClockStepDuringDowntime: S-14 variant 14d. The wall clock steps back 1 h while the daemon is down.
 // The policy takes only boot-clock values (TestPolicyInputHasNoWallClock), so the run is step 3 again and must
-// decide exactly the same. Spec: S-14 14d; FR-7; ADR-0001 §2 Clock.
+// decide exactly the same. Spec: S-14 14d; FR-7; docs/ARCHITECTURE.md §4.
 func TestS14dWallClockStepDuringDowntime(t *testing.T) {
 	run := func() (policy.Decisions, ended) {
 		w := s14Start(t, contractv1.ModeCgroup)

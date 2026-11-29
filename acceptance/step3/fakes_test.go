@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Test-owned fakes for the ports of ADR-0001 §15 that step 3 uses: the clock (wall and boot clock, separately
+// Test-owned fakes for the ports of docs/ARCHITECTURE.md §9 that step 3 uses: the clock (wall and boot clock, separately
 // steppable; a reboot restarts the boot clock) and ProcFS (an fs.FS whose boot_id read can be held, so a test can
 // observe the daemon before reclaim phase A commits). The tests own these fakes so the implementation cannot
 // weaken them; the daemon and the client see only the interfaces of package clock and io/fs.
@@ -348,7 +348,7 @@ func procFS(bootID string) fstest.MapFS {
 	}
 }
 
-// devFS builds the fake /dev: with a GPU it holds dri/renderD128 (ADR-0001 Context: RX 580 at renderD128).
+// devFS builds the fake /dev: with a GPU it holds dri/renderD128 (docs/ARCHITECTURE.md §1: RX 580 at renderD128).
 func devFS(gpu bool) fstest.MapFS {
 	if !gpu {
 		return fstest.MapFS{"null": {Mode: fs.ModeDevice | fs.ModeCharDevice}}
@@ -361,7 +361,7 @@ func devFS(gpu bool) fstest.MapFS {
 }
 
 // gateFS wraps an fs.FS; opening the boot id blocks until open() is called. Reclaim phase A reads the boot id
-// outside its write transaction (ADR-0001 §8), so a held gate keeps the daemon before its phase A commit.
+// outside its write transaction (docs/ARCHITECTURE.md §7), so a held gate keeps the daemon before its phase A commit.
 type gateFS struct {
 	inner   fs.FS
 	release chan struct{}

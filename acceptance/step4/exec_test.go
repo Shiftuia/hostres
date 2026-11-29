@@ -1,6 +1,6 @@
 package acceptance_test
 
-// hostres exec's own rules (argv, env, the binary), the cgroup grant and slice shape of ADR-0001 §4, and the
+// hostres exec's own rules (argv, env, the binary), the cgroup grant and slice shape of docs/ARCHITECTURE.md §1, and the
 // §15 seam rule: its hook works, and a whole lease life uses every port, with cgroupfs and the designated procfs reads allowed inside a write transaction.
 
 import (
@@ -21,7 +21,7 @@ import (
 
 // TestExecArgvAndEnv: exit 2 for bad argv or a missing or malformed HOSTRES_LEASE, before any daemon call and
 // without exec; 77 for a confirm on an unknown lease. Spec: docs/SPEC.md FR-21 and docs/ARCHITECTURE.md §3;
-// ADR-0001 §7.2.
+// docs/SPEC.md FR-20/FR-21.
 func TestExecArgvAndEnv(t *testing.T) {
 	h := newHarness(t)
 	p := newProxy(t, h)
@@ -63,7 +63,7 @@ func TestExecArgvAndEnv(t *testing.T) {
 }
 
 // TestExecBinary: the static binary has the exec subcommand: `hostres exec` with bad env exits 2 and never
-// starts cmd. Spec: ADR-0001 §1 (one binary for daemon and CLI), §7.2; docs/ARCHITECTURE.md §3.
+// starts cmd. Spec: docs/SPEC.md NFR-1 and FR-21.
 func TestExecBinary(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "hostres")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/hostres")
@@ -85,7 +85,7 @@ func TestExecBinary(t *testing.T) {
 }
 
 // TestCgroupGrantAndSliceShape: class slices at start, lease slice name and properties, the grant record and env,
-// health and status in cgroup mode. Spec: ADR-0001 §2 (grant), §4, §8 (class slices), §14 (health);
+// health and status in cgroup mode. Spec: docs/SPEC.md FR-40/FR-44/FR-91;
 // grant.schema.json cross-field rules; FR-13, FR-44, FR-78.
 func TestCgroupGrantAndSliceShape(t *testing.T) {
 	h := newHarness(t)
@@ -195,7 +195,7 @@ func TestSeamRuleHook(t *testing.T) {
 
 // TestLeaseLifecyclePortBoundaries: one lease life on the fakes, a restart included, uses every port, and
 // the seam rule (which fails the test from inside guard) never fires. With the writer blocked by a held D-Bus
-// call the heartbeat would hang: S-3 step 3 checks that. Spec: ADR-0001 §1, §7.1, §8, §13, §15.
+// call the heartbeat would hang: S-3 step 3 checks that. Spec: docs/ARCHITECTURE.md §4, §6, §7, §9.
 func TestLeaseLifecyclePortBoundaries(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)

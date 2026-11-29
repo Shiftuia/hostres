@@ -29,7 +29,7 @@ func (s *Store) MigrateDown(ctx context.Context) error         // goose down by 
 func (s *Store) SchemaVersion(ctx context.Context) (int64, error) // 0 on a fresh or fully-down file, 1 after up
 func (s *Store) Write(ctx context.Context, fn func(tx Tx) error) error // the single writer: one transaction, serialized
 func (s *Store) Read(ctx context.Context, fn func(tx Tx) error) error  // read-only: a write inside fails
-func (s *Store) FailNextCommit(err error) // test seam (§15): the next Write to start runs fn, then fails its commit with err
+func (s *Store) FailNextCommit(err error) // test seam (docs/ARCHITECTURE.md §4): the next Write to start runs fn, then fails its commit with err
 ```
 Behaviour:
 - **Write.** If `fn` returns an error, Write returns it (wrapped or not) and rolls back. After `FailNextCommit(e)`, the next Write runs `fn` in full, rolls back, and returns an error for which `errors.Is(err, e)` holds. Only that one Write fails. "Next" means the next Write to start after the call: a Write already inside its callback when the fault is armed commits normally (R3-9). Concurrent Writes never run their bodies at the same time, and none of them fails with a busy error.
@@ -105,7 +105,7 @@ How the writer applies the decisions is what the model writer in `policy_harness
 
 ## Pinned semantics
 These rules are where the original design left room. The following rules pin the acceptance behavior.
-1. **Fold rule (§5.4).**
+1. **Fold rule (docs/SPEC.md FR-39).**
    - Every `Fold.Ms` is `now − MarkMs`.
    - When it is > 0, `Fold.Reason` is the previous primary reason, `Published[0]`. Phase A folds under `daemon_recovering`.
    - So, at every queue exit, Σ wait_ms_by_reason equals the whole queued time, also across restarts in one boot.
@@ -127,49 +127,49 @@ These rules are where the original design left room. The following rules pin the
    - `blocked_by` is sorted by the holder's seq. For `cpu_capacity` it lists the leases charged with CPU, and for `gpu_held` the one holder.
    - `short_by` is the need minus what is free.
    - `gpu_held` has `eta` = the holder's grant + `max_hold_s` (null without `max_hold_s`). A holder granted in this pass (slots) was granted `now` (R3-6). `grant_preparing` has eta = the preparation's start + 10 s.
-9. **Seq rule (§2, FR-9).**
+9. **Seq rule (docs/SPEC.md FR-9).**
    - Committed seq values strictly increase, and are never reused after a delete or a reopen.
-   - A value handed out in a transaction whose commit failed was never visible, so the next commit may get it again. The ADR does not forbid that.
-10. **No GPU on the host (R3-4).** The GPU fits only when `HasGPU`. An admitted GPU waiter in a snapshot with `HasGPU = false` (a same-boot restart that no longer finds the device) is never granted or picked, in either mode. It waits `gpu_held`, resource `gpu`, `blocked_by = []`, `short_by = 1`, eta null. The ADR names no reason for a missing device, and the enum has no `gpu_unavailable`, so the GPU's capacity reason stands for "GPU capacity 0" (§5.1), as `cpu_capacity` does for a lowered C.
+   - A value handed out in a transaction whose commit failed was never visible, so the next commit may get it again. FR-9 applies to committed values.
+10. **No GPU on the host (R3-4).** The GPU fits only when `HasGPU`. An admitted GPU waiter in a snapshot with `HasGPU = false` (a same-boot restart that no longer finds the device) is never granted or picked, in either mode. It waits `gpu_held`, resource `gpu`, `blocked_by = []`, `short_by = 1`, eta null. FR-35 uses the GPU's capacity reason for a missing device, as `cpu_capacity` does for a lowered C.
 
 ## Tests and the spec item each pins (AC-1)
 | test | file | spec |
 |---|---|---|
-| `TestMigrationsUpDownUp` | migrate_test.go | §16 row 2; NFR-2; S-16 row 2 |
-| `TestMigrationSurvivesReopen` | migrate_test.go | NFR-2; §1 |
-| `TestMigratedEnumsEqualContract` | migrate_test.go | NFR-18; §15 |
-| `TestInjectedCommitFailureLeavesNothingVisible` (grant, release, expire) | store_test.go | §15, §7.1 step 5, §9; FR-13, FR-65, FR-67, FR-87; S-4, S-11 step 1, S-13 step 3 |
-| `TestFailNextCommitAffectsOneWrite` | store_test.go | §15; S-4 step 3 |
-| `TestWriteErrorRollsBack` | store_test.go | §1; FR-65 |
-| `TestReadCannotWrite` | store_test.go | §1; NFR-2 |
-| `TestWritesAreSerialized` | store_test.go | §1; NFR-2 |
-| `TestStoreUsesWAL` | store_test.go | §1; NFR-2 |
-| `TestSeqNeverReused` (leases, events, switches, daemon_starts) | store_test.go | §2, §14; FR-9 |
-| `TestOnlyStoreOpensTheDatabase` | source_test.go | §1; NFR-2 |
-| `TestStoreExposesNoRawHandle` | source_test.go | §1, §15; NFR-2 |
-| `TestStoreUsesGoose` | source_test.go | NFR-2; §16 row 2 |
+| `TestMigrationsUpDownUp` | migrate_test.go | S-16 step 2; NFR-2 |
+| `TestMigrationSurvivesReopen` | migrate_test.go | NFR-2; docs/ARCHITECTURE.md §4 |
+| `TestMigratedEnumsEqualContract` | migrate_test.go | NFR-18; docs/ARCHITECTURE.md §§4 and 9 |
+| `TestInjectedCommitFailureLeavesNothingVisible` (grant, release, expire) | store_test.go | docs/ARCHITECTURE.md §§4 and 9; FR-13, FR-65, FR-67, FR-87; S-4, S-11 step 1, S-13 step 3 |
+| `TestFailNextCommitAffectsOneWrite` | store_test.go | docs/ARCHITECTURE.md §§4 and 9; S-4 step 3 |
+| `TestWriteErrorRollsBack` | store_test.go | docs/ARCHITECTURE.md §4; FR-65 |
+| `TestReadCannotWrite` | store_test.go | docs/ARCHITECTURE.md §4; NFR-2 |
+| `TestWritesAreSerialized` | store_test.go | docs/ARCHITECTURE.md §4; NFR-2 |
+| `TestStoreUsesWAL` | store_test.go | docs/ARCHITECTURE.md §4; NFR-2 |
+| `TestSeqNeverReused` (leases, events, switches, daemon_starts) | store_test.go | docs/ARCHITECTURE.md §4; FR-9 |
+| `TestOnlyStoreOpensTheDatabase` | source_test.go | docs/ARCHITECTURE.md §4; NFR-2 |
+| `TestStoreExposesNoRawHandle` | source_test.go | docs/ARCHITECTURE.md §4; NFR-2 |
+| `TestStoreUsesGoose` | source_test.go | NFR-2; docs/SPEC.md S-16 step 2 |
 | `TestQueriesAreSqlcGenerated`, `TestQueriesAreCurrent` | source_test.go | brief f2-02a (sqlc); AGENTS.md stack |
-| `TestPolicyIsPure` | source_test.go | NFR-15, NFR-5; §1 |
-| `TestPolicyInputHasNoWallClock` | source_test.go | §2 Clock; FR-7; S-14d |
-| `TestWaitReasonPrecedenceMatchesContract` | policy_rules_test.go | §5.4; FR-35 |
-| `TestAdmit` | policy_rules_test.go | §5.2; FR-11, FR-12 |
-| `TestRankAndWeights` | policy_rules_test.go | §4; FR-30, FR-40, FR-42 |
-| `TestQueueOrderClassThenSeq` | policy_rules_test.go | §5.3; FR-30 |
+| `TestPolicyIsPure` | source_test.go | NFR-15, NFR-5; docs/ARCHITECTURE.md §4 |
+| `TestPolicyInputHasNoWallClock` | source_test.go | docs/ARCHITECTURE.md §4; FR-7; S-14d |
+| `TestWaitReasonPrecedenceMatchesContract` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-35 |
+| `TestAdmit` | policy_rules_test.go | FR-11, FR-12 |
+| `TestRankAndWeights` | policy_rules_test.go | docs/ARCHITECTURE.md §1; FR-30, FR-40, FR-42 |
+| `TestQueueOrderClassThenSeq` | policy_rules_test.go | FR-30 |
 | `TestSafeFirstFitAndInteractiveReservation` | policy_rules_test.go | S-1 steps 2, 6; FR-32, FR-33, FR-35 |
-| `TestFirstFitPassesABlockedRequest` | policy_rules_test.go | §5.4; FR-32, FR-33 |
-| `TestCPUCapacityNoOvercommit` | policy_rules_test.go | §5.1, §10; FR-43, FR-71 |
-| `TestMemoryBudgetAndLiveFloor` | policy_rules_test.go | §5.1, §5.2; FR-43 |
-| `TestExclusiveGPU` | policy_rules_test.go | §5.2, §6; FR-35, FR-50; NFR-8 |
-| `TestGPULockDelaySlotsOnly` | policy_rules_test.go | §5.2; FR-51 |
-| `TestInteractiveTenantLimit` | policy_rules_test.go | §5.2; FR-37 |
-| `TestPauseSkipsClassAndResumes`, `TestPausedInteractiveReservesNothing` | policy_rules_test.go | §5.4, §10; FR-31, FR-70 |
+| `TestFirstFitPassesABlockedRequest` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-32, FR-33 |
+| `TestCPUCapacityNoOvercommit` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-43, FR-71 |
+| `TestMemoryBudgetAndLiveFloor` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-43 |
+| `TestExclusiveGPU` | policy_rules_test.go | FR-35, FR-50; NFR-8 |
+| `TestGPULockDelaySlotsOnly` | policy_rules_test.go | FR-51 |
+| `TestInteractiveTenantLimit` | policy_rules_test.go | FR-37 |
+| `TestPauseSkipsClassAndResumes`, `TestPausedInteractiveReservesNothing` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-31, FR-70 |
 | `TestEligibleWaitLiveAndNeverNegative` | policy_rules_test.go | FR-31 |
-| `TestWaitDigestIgnoresPositionAndETA` | policy_rules_test.go | §5.4; FR-36, FR-39 |
+| `TestWaitDigestIgnoresPositionAndETA` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-36, FR-39 |
 | `TestFoldsAreCadenceIndependent` | policy_rules_test.go | FR-39; NFR-5 |
-| `TestWaitTimeout`, `TestTryOnceSlots` | policy_rules_test.go | §5.4; FR-14, FR-34 |
-| `TestOwnPreparationNeverTimesOut` | policy_rules_test.go | §5.4, §7.1; FR-14, FR-49 |
-| `TestCgroupOnePreparationAtATime` | policy_rules_test.go | §7.1, §8, §9; FR-33, FR-48, FR-49, FR-63, FR-77 |
-| `TestRecoverCrashFold`, `TestExitFold`, `TestClientCancelConservesWait` | policy_rules_test.go | §5.4, §8; FR-39, FR-61, FR-88 |
+| `TestWaitTimeout`, `TestTryOnceSlots` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-14, FR-34 |
+| `TestOwnPreparationNeverTimesOut` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-14, FR-49 |
+| `TestCgroupOnePreparationAtATime` | policy_rules_test.go | docs/ARCHITECTURE.md §6; FR-33, FR-48, FR-49, FR-63, FR-77 |
+| `TestRecoverCrashFold`, `TestExitFold`, `TestClientCancelConservesWait` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-39, FR-61, FR-88 |
 | `TestS8TryOnceBehindAPreparation` (steps 1–3) | policy_scenarios_test.go | S-8; FR-14, FR-33, FR-35, FR-39 |
 | `TestS8bTryOnceThatDoesNotFit` | policy_scenarios_test.go | S-8 8b |
 | `TestS8cEveryPreparationHangs` | policy_scenarios_test.go | S-8 8c; FR-34 |
@@ -179,17 +179,17 @@ These rules are where the original design left room. The following rules pin the
 | `TestS14bRepeatedRestarts` (4 schedules × 2 modes) | policy_scenarios_test.go | S-14 14b |
 | `TestS14cRebootFoldsNothing` | policy_scenarios_test.go | S-14 14c; FR-61 |
 | `TestS14dWallClockStepDuringDowntime` | policy_scenarios_test.go | S-14 14d; FR-7 |
-| `TestPolicyProperties` (slots, cgroup) | policy_property_test.go | NFR-6, NFR-5; §5 |
+| `TestPolicyProperties` (slots, cgroup) | policy_property_test.go | NFR-6, NFR-5; docs/ARCHITECTURE.md §5 |
 | `TestPolicyCadenceIndependent` (slots, cgroup) | policy_property_test.go | FR-39; NFR-5 |
-| `TestRetryDoesNotHoldBackARequestThatFits` (work, interactive) | policy_amend_test.go | R3-1; FR-32, FR-33; §7.1 step 4 |
+| `TestRetryDoesNotHoldBackARequestThatFits` (work, interactive) | policy_amend_test.go | R3-1; FR-32, FR-33; docs/ARCHITECTURE.md §6 |
 | `TestS8dStalledWriterNeverPreparesTryOnceTwice` | policy_amend_test.go | R3-2; S-8 8d; FR-14, FR-48 |
-| `TestGPUAbsentWaiterIsNeverGranted` (slots, cgroup) | policy_amend_test.go | R3-4; §5.1, §5.2; FR-35, FR-50 |
-| `TestTimeoutKeepsItsHistoricalBlocker` (2 modes × 2) | policy_amend_test.go | R3-5; FR-14; §5.4 |
-| `TestSlotsGrantGivesAHoldEstimate` | policy_amend_test.go | R3-6; §5.4 eta; FR-35 |
-| `TestFoldNeverHasEmptyReason` (slots, cgroup) | policy_amend_test.go | R3-7; §5.4 fold rule; FR-39 |
-| `TestReaderCannotTurnOffQueryOnly` | store_amend_test.go | R3-3; §1; NFR-2 |
+| `TestGPUAbsentWaiterIsNeverGranted` (slots, cgroup) | policy_amend_test.go | R3-4; docs/ARCHITECTURE.md §5; FR-35, FR-50 |
+| `TestTimeoutKeepsItsHistoricalBlocker` (2 modes × 2) | policy_amend_test.go | R3-5; FR-14; docs/ARCHITECTURE.md §5 |
+| `TestSlotsGrantGivesAHoldEstimate` | policy_amend_test.go | R3-6; docs/ARCHITECTURE.md §5; FR-35 |
+| `TestFoldNeverHasEmptyReason` (slots, cgroup) | policy_amend_test.go | R3-7; docs/ARCHITECTURE.md §5; FR-39 |
+| `TestReaderCannotTurnOffQueryOnly` | store_amend_test.go | R3-3; docs/ARCHITECTURE.md §4; NFR-2 |
 | `TestOpenRelativePath` | store_amend_test.go | R3-8 |
-| `TestFailNextCommitHitsTheNextWriteToStart` | store_amend_test.go | R3-9; §15 |
+| `TestFailNextCommitHitsTheNextWriteToStart` | store_amend_test.go | R3-9; docs/ARCHITECTURE.md §§4 and 9 |
 | `TestPolicyDepsArePure` | source_test.go | brief f2-02c item 8; NFR-15, NFR-17 |
 
 ## Coverage (AC-2)

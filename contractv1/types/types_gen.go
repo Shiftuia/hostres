@@ -45,8 +45,8 @@ type ClockPayload struct {
 }
 
 // hostres exec asked to start a payload under a lease that is no longer granted,
-// or from a process outside the lease slice; the payload did not start (ADR-0001
-// §7).
+// or from a process outside the lease slice; the payload did not start
+// (docs/ARCHITECTURE.md §6).
 type ConfirmDeniedPayload struct {
 	// Cause corresponds to the JSON schema field "cause".
 	Cause ConfirmDeniedPayloadCause `json:"cause"`
@@ -183,12 +183,12 @@ type ErrorReplyFieldErrorsElem struct {
 // not hold that event from that instance (restored from backup, or another DB)
 // answers 410 cursor_unknown, and the client re-reads from since=0. event_id is
 // the identity, and (host_id, event_id) is the idempotency key for an importer.
-// The payload shape and the severity are fixed by kind (ADR-0001 §14). A client
-// ignores a kind it does not know unless its severity is warning or alert, which
-// it forwards as a generic alert. A lease transition event is a trigger, not a
-// projection: it carries no lease rev or confirmed_at, and a client that keeps a
-// lease projection reads GET /v1/leases/{id} (which has both) and applies it by
-// rev.
+// The payload shape and the severity are fixed by kind (docs/ARCHITECTURE.md §8).
+// A client ignores a kind it does not know unless its severity is warning or
+// alert, which it forwards as a generic alert. A lease transition event is a
+// trigger, not a projection: it carries no lease rev or confirmed_at, and a client
+// that keeps a lease projection reads GET /v1/leases/{id} (which has both) and
+// applies it by rev.
 type EventRecord struct {
 	// At corresponds to the JSON schema field "at".
 	At Timestamp `json:"at"`
@@ -258,8 +258,8 @@ type Grant struct {
 	// Mode corresponds to the JSON schema field "mode".
 	Mode Mode `json:"mode"`
 
-	// Lease slice, e.g. res-prod-L<32 hex of lease_id>.slice (ADR-0001 §4). null in
-	// slots mode.
+	// Lease slice, e.g. res-prod-L<32 hex of lease_id>.slice (docs/ARCHITECTURE.md
+	// §1). null in slots mode.
 	Slice interface{} `json:"slice"`
 
 	// max(cpu_tokens, 1); the value of the thread variables in env.
@@ -326,8 +326,10 @@ type Health struct {
 	// Configured mode (explicit per host).
 	Mode Mode `json:"mode"`
 
-	// Reclaim phase B (unit listing) has not committed: grants wait; every other call
-	// is served (ADR-0001 §8).
+	// Cgroup recovery phase B has not committed (docs/SPEC.md FR-63). Grants wait and
+	// slice confirms require verification. Release, revoke and session close defer
+	// until phase B commits. Reads, session opens, heartbeats and submits are served
+	// after phase A.
 	Recovering bool `json:"recovering"`
 
 	// StartedAt corresponds to the JSON schema field "started_at".
@@ -444,13 +446,14 @@ type LeaseBrief struct {
 
 // A lease request on behalf of the calling session (tenant comes from the
 // session). It declares the holder's whole need: all resources are granted at once
-// or not at all, and there are no nested or child leases (ADR-0001 §2).
-// Idempotency key: (session, request_id); the replay check compares the SHA-256 of
-// this request after defaults are applied and re-encoded canonically, so spelling
-// a default out or reordering keys is still a replay. A client stores the request
-// it sends before the first submit and replays it byte-for-byte; it never
-// recomputes a field (for example wait_timeout_s) for a retry. Rules checked at
-// enqueue (ADR-0001 §5.2) return lease_rejected with an end_reason.
+// or not at all, and there are no nested or child leases (docs/SPEC.md
+// FR-13/FR-19). Idempotency key: (session, request_id); the replay check compares
+// the SHA-256 of this request after defaults are applied and re-encoded
+// canonically, so spelling a default out or reordering keys is still a replay. A
+// client stores the request it sends before the first submit and replays it
+// byte-for-byte; it never recomputes a field (for example wait_timeout_s) for a
+// retry. Rules checked at enqueue (docs/SPEC.md FR-11/FR-12) return lease_rejected
+// with an end_reason.
 type LeaseRequest struct {
 	// Class corresponds to the JSON schema field "class".
 	Class Class `json:"class"`
@@ -477,17 +480,17 @@ type LeaseRequest struct {
 
 	// null or absent = wait without bound; 0 = try once: it waits behind another
 	// request's grant preparation for at most 10 s of waited time, and once picked
-	// its own preparation (at most 10 s more) decides (ADR-0001 §5.4). Compared with
-	// the lease's waited_ms, which survives a daemon restart; a replay does not
+	// its own preparation (at most 10 s more) decides (docs/SPEC.md FR-14). Compared
+	// with the lease's waited_ms, which survives a daemon restart; a replay does not
 	// restart it. A lease in its own preparation is never timed out.
 	WaitTimeoutS LeaseRequestWaitTimeoutS `json:"wait_timeout_s"`
 }
 
 // null or absent = wait without bound; 0 = try once: it waits behind another
 // request's grant preparation for at most 10 s of waited time, and once picked its
-// own preparation (at most 10 s more) decides (ADR-0001 §5.4). Compared with the
-// lease's waited_ms, which survives a daemon restart; a replay does not restart
-// it. A lease in its own preparation is never timed out.
+// own preparation (at most 10 s more) decides (docs/SPEC.md FR-14). Compared with
+// the lease's waited_ms, which survives a daemon restart; a replay does not
+// restart it. A lease in its own preparation is never timed out.
 type LeaseRequestWaitTimeoutS *int
 
 // Integer assigned by the single writer at enqueue; strictly increasing per host
@@ -509,20 +512,20 @@ const LeaseStateTimedOut LeaseState = "timed_out"
 
 // Reply to POST /v1/leases (also on a replay, in any state except rejected, which
 // answers lease_rejected), GET /v1/leases/{id} (long-poll on rev), POST
-// /v1/leases/{id}/confirm and revoke. State tables: ADR-0001 §3. lease_id is the
-// identity; seq orders the queue and is the fencing token. rev grows on every
-// state change, on the first confirm and on every change of the wait-reason
-// digest. Which optional fields appear is fixed by state (allOf below);
-// contracts/examples/lease/ has one example per state. A terminal view is the
-// final record of every ending (release, cancel, session close or expiry, timeout,
-// revoke, reset); tombstones point here.
+// /v1/leases/{id}/confirm and revoke. See the lease requirements in docs/SPEC.md.
+// lease_id is the identity; seq orders the queue and is the fencing token. rev
+// grows on every state change, on the first confirm and on every change of the
+// wait-reason digest. Which optional fields appear is fixed by state (allOf
+// below); contracts/examples/lease/ has one example per state. A terminal view is
+// the final record of every ending (release, cancel, session close or expiry,
+// timeout, revoke, reset); tombstones point here.
 type LeaseView struct {
 	// Class corresponds to the JSON schema field "class".
 	Class Class `json:"class"`
 
-	// First successful POST /v1/leases/{id}/confirm (hostres exec, ADR-0001 §7): a
-	// process was placed while the lease was granted. Absent = no payload was ever
-	// started under this lease.
+	// First successful POST /v1/leases/{id}/confirm (hostres exec,
+	// docs/ARCHITECTURE.md §6): a process was placed while the lease was granted.
+	// Absent = no payload was ever started under this lease.
 	ConfirmedAt *Timestamp `json:"confirmed_at,omitzero"`
 
 	// Final reason in a terminal state; the pending reason while draining.
@@ -572,8 +575,9 @@ type LeaseView struct {
 
 	// Final usage receipt of a lease that was granted, present once it is terminal
 	// (released, expired, and revoked after a grant). It is the same object as the
-	// usage of the terminal event (measured=false for a reset receipt, ADR-0001 §13);
-	// a client whose release answered draining reads it here.
+	// usage of the terminal event (measured=false for a reset receipt,
+	// docs/ARCHITECTURE.md §7); a client whose release answered draining reads it
+	// here.
 	Usage *UsageSummary `json:"usage,omitzero"`
 
 	// Live wait status while queued; the last one for timed_out.
@@ -587,10 +591,11 @@ type LeaseView struct {
 	WaitedMs *int `json:"waited_ms,omitzero"`
 }
 
-// Minimal summary that faro and HQ poll (ADR-0001 §14): holdings and queue length
-// now, and counters since the current daemon start (instance_id, started_at),
-// which a restart resets. Quantiles and time integrals are deferred (ADR-0001
-// §17); each terminal lease view holds its own wait per reason.
+// Minimal summary that faro and HQ poll (docs/ARCHITECTURE.md §8): holdings and
+// queue length now, and counters since the current daemon start (instance_id,
+// started_at), which a restart resets. Quantiles and time integrals are deferred
+// (docs/ARCHITECTURE.md §8); each terminal lease view holds its own wait per
+// reason.
 type Metrics struct {
 	// Count of warning and alert events since the start, by kind; absent key = 0. The
 	// keys are exactly the warning and alert kinds of event.schema.json (checked by
@@ -741,8 +746,8 @@ type ReclaimPayload struct {
 	SlicesStopped int `json:"slices_stopped"`
 }
 
-// Only for the client's own ending (ADR-0001 §3): released or draining with
-// client_release, cancelled with client_cancel, and replays of those
+// Only for the client's own ending (docs/SPEC.md (Leases)): released or draining
+// with client_release, cancelled with client_cancel, and replays of those
 // (replay=true). A lease that ended any other way answers its 410 tombstone, and
 // one draining for a session reason answers 409 invalid_transition; both carry
 // lease_id, and the terminal view GET /v1/leases/{id} holds usage and waits. usage
@@ -837,9 +842,10 @@ const SessionEndReasonTTLElapsed SessionEndReason = "ttl_elapsed"
 // Opens a session for a client identity (tenant + tenant token). A long-lived
 // client (faro, the variants engine, the studio bridge) opens it with
 // bind_peer=false, stores session_id and secret in a 0600 file, and after its own
-// restart resumes by heartbeating with them (ADR-0001 §2). bind_peer=true ties the
-// session to the calling process (taken from the socket peer, never declared): it
-// ends when that process exits; hostres run and short scripts use it.
+// restart resumes by heartbeating with them (docs/ARCHITECTURE.md §3).
+// bind_peer=true ties the session to the calling process (taken from the socket
+// peer, never declared): it ends when that process exits; hostres run and short
+// scripts use it.
 type SessionOpen struct {
 	// End the session when the calling process exits (pidfd from SO_PEERPIDFD).
 	BindPeer bool `json:"bind_peer,omitzero"`
@@ -1151,7 +1157,7 @@ type ThrottlePayload struct {
 // RFC 3339 date-time with explicit offset (Z or ±HH:MM) and optional fractional
 // seconds; daemon-created timestamps use UTC milliseconds, and wire text is
 // preserved verbatim. Display and restart only; deadlines run on the monotonic
-// clock (ADR-0001 §2).
+// clock (docs/ARCHITECTURE.md §§3–4).
 type Timestamp string
 
 type TransitionPayload struct {
@@ -1179,7 +1185,7 @@ type TransitionPayload struct {
 	// Required exactly on a transition from a holding state (granted, draining) to a
 	// terminal one (released, expired, revoked): the usage_receipts row committed
 	// with it, the same object as the lease view's usage (a reset receipt when the
-	// slice was gone, ADR-0001 §13).
+	// slice was gone, docs/ARCHITECTURE.md §7).
 	Usage *UsageSummary `json:"usage,omitzero"`
 
 	// WaitMsByReason corresponds to the JSON schema field "wait_ms_by_reason".
@@ -1194,8 +1200,8 @@ type TransitionPayload struct {
 // orders by it.
 type UUID string
 
-// systemd unit name derived by the daemon (ADR-0001 §4). Clients pass it through;
-// they never parse it.
+// systemd unit name derived by the daemon (docs/ARCHITECTURE.md §1). Clients pass
+// it through; they never parse it.
 type UnitName string
 
 type UnleasedGPUHolder struct {
@@ -1236,15 +1242,16 @@ type UnleasedSlice struct {
 	Unit UnitName `json:"unit"`
 }
 
-// Read once from the lease slice when the lease ends (ADR-0001 §13; cgroup mode):
-// cpu.stat, memory.peak, memory.events and the slice's cpu/memory.pressure totals.
-// The slice is new per lease, so the totals are the lease's. There is no periodic
-// sampling. measured=false, with every counter null and only wall_ms known, in
-// slots mode and for a reset receipt: the slice was gone when the lease ended
-// (host reboot or user-manager restart, or a draining slice missing at reclaim),
-// so nothing could be read; the receipt still commits with the terminal state and
-// its event, and the lease keeps its waits. mem_high_events > 0 means the lease
-// was throttled above its declared memory (MemoryHigh).
+// Read once from the lease slice when the lease ends (docs/ARCHITECTURE.md §7;
+// cgroup mode): cpu.stat, memory.peak, memory.events and the slice's
+// cpu/memory.pressure totals. The slice is new per lease, so the totals are the
+// lease's. There is no periodic sampling. measured=false, with every counter null
+// and only wall_ms known, in slots mode and for a reset receipt: the slice was
+// gone when the lease ended (host reboot or user-manager restart, or a draining
+// slice missing at reclaim), so nothing could be read; the receipt still commits
+// with the terminal state and its event, and the lease keeps its waits.
+// mem_high_events > 0 means the lease was throttled above its declared memory
+// (MemoryHigh).
 type UsageSummary struct {
 	// cpu.pressure some total (PSI stall time).
 	CPUPressureSomeUsec UsageSummaryCPUPressureSomeUsec `json:"cpu_pressure_some_usec"`
@@ -1343,7 +1350,7 @@ type WaitMsByReason struct {
 // re-modelling; an unknown reason value (a later minor) decodes as `unknown` and
 // the client keeps waiting. The lease rev and the lease_wait_changed event change
 // only when the digest of (reason, resource, blocked_by) changes; position, eta_at
-// and the waited times are not part of the digest (ADR-0001 §5.4).
+// and the waited times are not part of the digest (docs/ARCHITECTURE.md §5).
 type WaitStatus struct {
 	// 1-based position among queued requests of the same class.
 	ClassPosition int `json:"class_position"`
@@ -1351,7 +1358,7 @@ type WaitStatus struct {
 	// Waited time minus the time attributed to class_paused; never negative.
 	EligibleWaitMs int `json:"eligible_wait_ms"`
 
-	// 1-based position in queue order over all classes (ADR-0001 §5.3).
+	// 1-based position in queue order over all classes (docs/SPEC.md FR-30).
 	Position int `json:"position"`
 
 	// Every reason that applies now, in wait_reason precedence order; the first is

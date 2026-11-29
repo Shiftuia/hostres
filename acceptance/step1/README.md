@@ -30,7 +30,7 @@ var Decoders = map[string]func([]byte) (any, error){
 - **Keys:** exactly the file names of `contracts/v1/*.schema.json` except `common.schema.json`, which holds `$defs` only and is not a message. That is 20 keys today; adding a schema means adding a key.
 - **Value returned on success:** a non-nil value, or pointer to a value, of a **named type declared in package `contractv1` or its leaf `contractv1/types`**. Through an alias the value reports `PkgPath` `.../contractv1/types`; decoding stays in `contractv1`. Each schema has its own type, so two schemas never decode into the same type.
 - **Strict decoding.** The decoder returns an error for any input the schema rejects. That includes:
-  - every `invalid-*.json` example: **no invalid example is exempt**, because ADR-0001 §15 names none that only a schema validator catches;
+  - every `invalid-*.json` example: **no invalid example is exempt**, as required by docs/ARCHITECTURE.md §9;
   - an unknown member in any object, at any depth: every object in `contracts/v1` is closed, event payloads included once `kind` selects their shape;
   - a member name in another case (`CLASS`, `hostres_lease`). Note that `encoding/json` v1 matches names case-insensitively;
   - an enum value outside the enum, and a wrong JSON type (a string for an integer, `1.5` for an integer, `1` for a boolean);
@@ -39,7 +39,7 @@ var Decoders = map[string]func([]byte) (any, error){
   - violations of the conditional rules (`if`/`then`/`else`, `not`, `dependentRequired`, `oneOf` with null);
   - input that is not exactly one JSON object: empty input, `null`, an array, a scalar, truncated JSON, or a second value or other bytes after the object. Surrounding whitespace is allowed.
 
-  Whether these rules live in generated code, in hand-written checks, or in a Go JSON Schema validator that the decoder calls is the implementation's choice; record it in its ADR. Whatever does the checking must not import `regexp` from a package of this module.
+  docs/ARCHITECTURE.md §2 describes the validation path. The module's packages must avoid imports of `regexp`.
 - **Round trip.** `json.Marshal(v)` of the returned value is JSON that is *semantically equal* to the input, and the same decoder accepts it again. Semantic equality, as implemented by `jsonDiff` in `helpers_test.go`:
   - member order, whitespace and number spelling do not matter;
   - a member absent on one side equals `null` on the other side, and at the top level it also equals the schema's `default` for that property (only `session-open` has defaults: `ttl_s` 60 and `bind_peer` false);
@@ -71,32 +71,32 @@ faro's pure core (NFR-6) imports the hostres models without the validator. So th
 ## Tests and the spec item each pins (AC-1)
 | test | file | spec |
 |---|---|---|
-| `TestRegistryCoversEveryMessageSchema` | contract_test.go | brief item 3; ADR-0001 §15; NFR-3 |
-| `TestEverySchemaHasExamples` | contract_test.go | contracts/README.md layout; §15; NFR-3 |
-| `TestValidExamplesDecodeAndRoundTrip` | contract_test.go | brief item 3; §15; NFR-3; NFR-11 |
-| `TestInvalidExamplesRejected` | contract_test.go | brief item 3; §15 (no exemptions); NFR-11 |
+| `TestRegistryCoversEveryMessageSchema` | contract_test.go | brief item 3; docs/ARCHITECTURE.md §9; NFR-3 |
+| `TestEverySchemaHasExamples` | contract_test.go | contracts/README.md layout; docs/ARCHITECTURE.md §9; NFR-3 |
+| `TestValidExamplesDecodeAndRoundTrip` | contract_test.go | brief item 3; docs/ARCHITECTURE.md §9; NFR-3; NFR-11 |
+| `TestInvalidExamplesRejected` | contract_test.go | brief item 3; docs/ARCHITECTURE.md §9 (no exemptions); NFR-11 |
 | `TestUnknownMembersRejectedAtEveryDepth` | strict_test.go | brief item 3 (unknown fields disallowed); NFR-11 |
 | `TestMemberNamesAreCaseSensitive` | strict_test.go | NFR-11 |
 | `TestUnknownEnumValuesRejected` | strict_test.go | NFR-11 (unknown enum values rejected) |
 | `TestFormatAndBoundViolationsRejected` | strict_test.go | brief item 3 (hand-written checks); contracts/README.md; NFR-11; NFR-17 |
 | `TestInputMustBeOneJSONObject` | strict_test.go | NFR-11 |
-| `TestSchemasUseNoRegexKeyword` | schema_rules_test.go | NFR-17; §15 |
-| `TestSchemaFormatsAreKnown` | schema_rules_test.go | contracts/README.md (formats by structure); NFR-17; ADR-0003 |
+| `TestSchemasUseNoRegexKeyword` | schema_rules_test.go | NFR-17; docs/ARCHITECTURE.md §9 |
+| `TestSchemaFormatsAreKnown` | schema_rules_test.go | contracts/README.md (formats by structure); NFR-17; docs/ARCHITECTURE.md §2 |
 | `TestBrokerIdentitiesAreUUIDv7` | schema_rules_test.go | review 0005 R-3 (amendment 1d) |
-| `TestSchemasUseNoExtensionKeyword` | schema_rules_test.go | review 0005 R-3 (amendment 1d); §15 |
+| `TestSchemasUseNoExtensionKeyword` | schema_rules_test.go | review 0005 R-3 (amendment 1d); docs/ARCHITECTURE.md §9 |
 | `TestBrokerIdentitiesMustBeUUIDv7` | strict_test.go | review 0005 R-3 (amendment 1d); NFR-11; NFR-17 |
-| `TestSchemaIDsAndRefs` | schema_rules_test.go | contracts/README.md layout; §15 |
-| `TestEventSeveritiesMatchADR` | schema_rules_test.go | ADR-0001 §14; FR-86 |
-| `TestMetricsAlertsAreWarningAndAlertKinds` | schema_rules_test.go | NFR-18; §15; FR-90 |
-| `TestSchemaEnumsEqualDDLChecks` | schema_rules_test.go | NFR-18; §15 |
-| `TestDDLSeverityMatchesEventSchema` | schema_rules_test.go | NFR-18; §14 |
+| `TestSchemaIDsAndRefs` | schema_rules_test.go | contracts/README.md layout; docs/ARCHITECTURE.md §9 |
+| `TestEventSeveritiesMatchADR` | schema_rules_test.go | docs/ARCHITECTURE.md §8; FR-86 |
+| `TestMetricsAlertsAreWarningAndAlertKinds` | schema_rules_test.go | NFR-18; docs/ARCHITECTURE.md §9; FR-90 |
+| `TestSchemaEnumsEqualDDLChecks` | schema_rules_test.go | NFR-18; docs/ARCHITECTURE.md §9 |
+| `TestDDLSeverityMatchesEventSchema` | schema_rules_test.go | NFR-18; docs/ARCHITECTURE.md §8 |
 | `TestDDLUsesNoPatternMatching` | schema_rules_test.go | NFR-17 |
 | `TestNoGoFileImportsRegexp` | source_test.go | NFR-17; brief (anti-regex check as a test) |
 | `TestSchemaEnumsAreTypedConstants` | source_test.go | brief item 4 (`exhaustive` on enums); NFR-11 |
 | `TestSharedEnumsLiveInLeafPackage` | source_test.go | review 0007 leaf package (amendment 2c); NFR-15 |
 | `TestTypesLeafDepsAreExactlyLeaves` | types_leaf_test.go | brief f2-03i-a (models only); NFR-6; NFR-15; NFR-17 |
 | `TestContractAliasesTypesLeaf` | types_leaf_test.go | brief f2-03i (public API kept); brief f2-03i-a (`Timestamp`, `ParseTimestamp`) |
-| `TestGoModule` | tooling_test.go | brief item 1; §16 row 1 |
+| `TestGoModule` | tooling_test.go | brief item 1; docs/SPEC.md S-16 step 1 |
 | `TestMakeTargets` | tooling_test.go | brief items 2 and 4 |
 | `TestCheckScriptRunsStepsInOrder` | tooling_test.go | brief item 4 |
 | `TestLintConfig` | tooling_test.go | brief item 4; NFR-17 |
@@ -104,7 +104,7 @@ faro's pure core (NFR-6) imports the hostres models without the validator. So th
 | `TestContractPackageHasGeneratedCode` | tooling_test.go | brief item 2 |
 | `TestGeneratedCodeIsCurrent` | tooling_test.go | brief item 2 (generated-code-is-current check) |
 
-The schema tests (`schema_rules_test.go`) read only repository files. They already pass on the design-phase tree, and they replace `scripts/check-contracts.py` and the enum comparison of `scripts/check-migration.py` (§15).
+The schema tests (`schema_rules_test.go`) read only repository files. They already pass on the design-phase tree, and they replace `scripts/check-contracts.py` and the enum comparison of `scripts/check-migration.py` (docs/ARCHITECTURE.md §9).
 
 `TestNoGoFileImportsRegexp` walks the module the way the go command does: it skips `.`- and `_`-prefixed directories, `testdata`, `vendor` and nested modules. Test files are included. It is a test, so no lint config can switch it off.
 

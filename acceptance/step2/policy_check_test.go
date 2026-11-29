@@ -1,6 +1,6 @@
 package acceptance_test
 
-// checkPass verifies one policy.Pass against the rules of ADR-0001 §5 and §7.1, given the snapshot it got. It is
+// checkPass verifies one policy.Pass against the rules of docs/ARCHITECTURE.md §§5–6, given the snapshot it got. It is
 // the property oracle of NFR-6: it never re-implements the pass, it checks implications that every correct pass
 // satisfies. "Post" state = charged leases + the lease in preparation (before or picked now) + this pass's grants.
 //
@@ -609,7 +609,7 @@ func idsOf(qs []policy.Queued) []string {
 
 // checkReasons: never empty; precedence order; (reason, resource) unique; resource null exactly for the
 // resource-less reasons and fixed for capacity reasons; short_by null with a null resource and ≥ 1 otherwise;
-// blocked_by unique, known, sorted by holder seq (ADR-0001 §5.4; wait-status.schema.json; FR-35). A kept wait
+// blocked_by unique, known, sorted by holder seq (docs/ARCHITECTURE.md §5; wait-status.schema.json; FR-35). A kept wait
 // (history = the lease's published reasons) may name a holder that is gone when the same reason named it in the
 // published wait (R3-5: historical ids in a terminal wait need not be in the active snapshot).
 func checkReasons(t testing.TB, now int64, what string, rs []policy.Reason, seqOf map[string]int64, history []policy.Reason) {

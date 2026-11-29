@@ -1,5 +1,5 @@
 // Package policy implements the pure hostres scheduler, admission rules, wait accounting,
-// and reclaim policy helpers (ADR-0001 §4, §5, §7.1, §8; NFR-5, NFR-15).
+// and reclaim policy helpers (docs/ARCHITECTURE.md §1, §5, §6, §7; NFR-5, NFR-15).
 //
 // Writer invariant (R3-7): the single writer enqueues a request (MarkMs = now, Published = nil)
 // and runs its first Pass on the same boot-clock reading inside one transaction, so Published is
@@ -159,7 +159,7 @@ func MemLimits(memMiB int64, maxPct int) (highMiB, maxMiB int64) {
 	return memMiB, (memMiB*int64(maxPct) + 99) / 100
 }
 
-// Admit checks static enqueue rules against snapshot capacity and class permissions (ADR-0001 §5.2).
+// Admit checks static enqueue rules against snapshot capacity and class permissions (docs/ARCHITECTURE.md §5).
 // It returns nil if the request may be enqueued, or the rejection EndReason otherwise.
 func Admit(s Snapshot, n Need) *enum.EndReason {
 	if n.Class == enum.ClassInteractive && n.Tenant != enum.TenantVariants {
@@ -196,7 +196,7 @@ func Eligible(q Queued, nowMs int64) int64 {
 	return el
 }
 
-// ExitFold computes the fold for a lease leaving the queue outside a pass (ADR-0001 §5.4).
+// ExitFold computes the fold for a lease leaving the queue outside a pass (docs/ARCHITECTURE.md §5).
 // It enforces the R3-7 invariant: a positive fold duration must always carry a non-empty primary
 // reason (the writer enqueues and runs the first pass on one boot-clock reading).
 func ExitFold(q Queued, nowMs int64) Fold {
@@ -210,7 +210,7 @@ func ExitFold(q Queued, nowMs int64) Fold {
 	return Fold{Reason: q.Published[0].Reason, Ms: ms}
 }
 
-// Recover computes the reclaim phase A policy actions for queued leases (ADR-0001 §5.4, §8).
+// Recover computes the reclaim phase A policy actions for queued leases (docs/ARCHITECTURE.md §5, §7).
 func Recover(queued []Queued, nowMs int64, reset bool) []Recovered {
 	order := sortedQueued(queued)
 	out := make([]Recovered, len(order))

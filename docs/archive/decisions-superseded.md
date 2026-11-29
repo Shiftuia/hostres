@@ -5,7 +5,7 @@
 Partially superseded entries retain their original wording here. The active ledger records their surviving clauses.
 
 ### D-101 Recovery is one pass without drain batching; per-turn work bound applies to steady state only
-Superseding decision: D-102/D-103.
+Current status: partially superseded by D-102/D-103 for recovery release and the first steady-state pass. The steady-state work bound remains.
 
 - Date: 2026-11-28 · Decided by: Dima (`plan/f2-04l-part2.md`, review 0019)
 - Decision:
@@ -35,7 +35,7 @@ Superseding decision: D-098.
 - Status: active until 2026-12-03, then revert to D-055 unless the ledger shows otherwise
 
 ### D-086 The writer never waits on the host
-Superseding decision: D-097.
+Current status: superseded by D-097, which gives the consuming writer ownership of authoritative host reads.
 
 - Date: 2026-11-27 · Decided by: orchestrator
 - Decision: every host read runs in a worker and arrives as a command with its result; the writer only commits. Usage receipts are read once by a worker and replayed unchanged on retry.

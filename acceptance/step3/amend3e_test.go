@@ -221,7 +221,7 @@ func ttlOf(t testing.TB, raw []byte) int64 {
 // TestHeartbeatResponseCarriesTheSessionTTL: every heartbeat reply has ttl_s, equal to the TTL the session was
 // opened with (the default 60 when ttl_s was omitted), on the first heartbeat, a later one, a resume after a
 // daemon restart, and the resume heartbeat the Go client sends. Spec: review 0008 R4-9;
-// heartbeat-response.schema.json (ttl_s required); ADR-0001 §2 (H-7); FR-6.
+// heartbeat-response.schema.json (ttl_s required); docs/SPEC.md FR-6; FR-6.
 func TestHeartbeatResponseCarriesTheSessionTTL(t *testing.T) {
 	h := newHarness(t)
 	type opened struct {
@@ -281,7 +281,7 @@ func TestHeartbeatResponseCarriesTheSessionTTL(t *testing.T) {
 // TestClientResumedSessionHeartbeatsAtItsTTL: a session opened elsewhere with ttl_s = 10 (and = 300) is resumed
 // by the Go client from only its id and secret: ResumeSession(id, secret), no TTL argument. Session.Run then
 // heartbeats at the cadence of that TTL (ttl_s/3; every gap between ttl_s/4 and ttl_s/2), and over 4 TTLs of
-// boot clock the session and its granted lease never expire. Spec: review 0008 R4-9; docs/ARCHITECTURE.md §3 ("heartbeat every ttl_s/3"), §5 (ResumeSession, Session.Run); ADR-0001 §2 (H-7); FR-4, FR-6.
+// boot clock the session and its granted lease never expire. Spec: review 0008 R4-9; docs/ARCHITECTURE.md §3 (session resume and heartbeat); FR-4, FR-6.
 func TestClientResumedSessionHeartbeatsAtItsTTL(t *testing.T) {
 	for _, ttl := range []int{10, 300} {
 		t.Run(fmt.Sprintf("ttl_s=%d", ttl), func(t *testing.T) {
@@ -345,7 +345,7 @@ func TestClientResumedSessionHeartbeatsAtItsTTL(t *testing.T) {
 // TestClientRetryAfterDelivery: a transport error after the request reached the daemon (the reply is lost, the
 // call committed). Session open has no idempotency key, so the client returns ErrOutcomeUnknown and does not
 // send the request again; release replays, so the client retries and the lease has exactly one committed
-// outcome. Spec: review 0008 R4-8; docs/ARCHITECTURE.md §3 ("Retry safety"); ADR-0001 §2; FR-24, FR-25.
+// outcome. Spec: review 0008 R4-8; docs/ARCHITECTURE.md §3 (retry safety); FR-24, FR-25.
 func TestClientRetryAfterDelivery(t *testing.T) {
 	t.Run("session open: outcome unknown, one request", func(t *testing.T) {
 		h := newHarness(t)

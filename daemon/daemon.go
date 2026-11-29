@@ -951,7 +951,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Probe active peer-bound sessions via PidWatcher outside any write transaction (ADR-0001 §8, S-15 step 7).
+	// Probe active peer-bound sessions via PidWatcher outside any write transaction (docs/ARCHITECTURE.md §7, S-15 step 7).
 	peerProbe, err := d.probePeerSessions(startCtx)
 	if err != nil {
 		d.setStartupFailure(err.Error())

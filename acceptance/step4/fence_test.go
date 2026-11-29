@@ -41,7 +41,7 @@ func onlyConfirm(t testing.TB, p *faultProxy, id string) proxied {
 
 // TestS1NoNestedAcquisitionCanWait: S-1 and S-1b. Step 3 runs through the Go client's Inherited().Covers, as
 // S-16 row 4 says (hostres run is step 5): a request above the inherited lease is refused before any daemon
-// call, and one within it runs in place. Spec: ADR-0001 §2 (X-4, G-11), §5.4, §6; FR-19, FR-32, FR-47.
+// call, and one within it runs in place. Spec: docs/SPEC.md FR-19/FR-47, FR-50–FR-52, docs/ARCHITECTURE.md §5; FR-19, FR-32, FR-47.
 func TestS1NoNestedAcquisitionCanWait(t *testing.T) {
 	t.Run("S-1 8/6/12", func(t *testing.T) {
 		h := newHarness(t)
@@ -181,7 +181,7 @@ func s2Setup(t *testing.T) (h *harness, f, g sess, l map[string]any, L, M, slice
 	return h, f, g, l, L, M, slice
 }
 
-// TestS2PostPlacementFencing: S-2a–d with hostres exec on the fake Exec seam. Spec: ADR-0001 §3, §7.2 (X-5),
+// TestS2PostPlacementFencing: S-2a–d with hostres exec on the fake Exec seam. Spec: docs/SPEC.md (Leases), S-2,
 // §13; docs/ARCHITECTURE.md §3 (exit 77); FR-17, FR-20, FR-21, FR-25.
 func TestS2PostPlacementFencing(t *testing.T) {
 	t.Run("S-2a expiry before confirm", func(t *testing.T) {
@@ -349,7 +349,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 
 	t.Run("S-2d not placed", func(t *testing.T) {
 		h, f, g, l, L, M, slice := s2Setup(t)
-		// M (11 tokens) does not fit and reserves cpu (ADR-0001 §5.4 safe first-fit), so N would wait
+		// M (11 tokens) does not fit and reserves cpu (docs/ARCHITECTURE.md §5 safe first-fit), so N would wait
 		// reserved_for_earlier behind it: cancel M first. L is unaffected (S-2d checks L unchanged).
 		if r := h.release(g, M, "abandoned"); r.status != http.StatusOK || r.obj["state"] != "cancelled" {
 			t.Fatalf("cancel M: %v", r)

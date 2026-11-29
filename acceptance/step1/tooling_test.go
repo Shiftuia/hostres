@@ -68,7 +68,7 @@ func stopsOnError(script string) bool {
 }
 
 // TestGoModule: the module is github.com/Shiftuia/hostres and targets Go 1.27.
-// Spec: brief f2-01a item 1; ADR-0001 §16 row 1; AGENTS.md (stack: Go).
+// Spec: brief f2-01a item 1; docs/SPEC.md S-16 step 1; AGENTS.md (stack: Go).
 func TestGoModule(t *testing.T) {
 	var module, goVersion string
 	for line := range strings.SplitSeq(readRepoFile(t, "go.mod"), "\n") {

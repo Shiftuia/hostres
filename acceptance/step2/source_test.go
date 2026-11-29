@@ -140,7 +140,7 @@ func hasPathPrefix(path, prefix string) bool {
 // TestOnlyStoreOpensTheDatabase: outside store/ (and db/, which may hold the embedded migration files), no
 // non-test Go file imports a SQLite driver or goose, or calls database/sql's Open or OpenDB. With
 // TestStoreExposesNoRawHandle and TestReadCannotWrite this pins "every state change goes through the writer".
-// Spec: ADR-0001 §1 (the daemon is the only writer; every state change is committed through it); NFR-2.
+// Spec: docs/SPEC.md NFR-2 (the daemon is the only writer; every state change is committed through it); NFR-2.
 func TestOnlyStoreOpensTheDatabase(t *testing.T) {
 	files := moduleGoFiles(t)
 	storeFiles := 0
@@ -202,7 +202,7 @@ func mentionsRawHandle(expr ast.Node, sqlName string) bool {
 
 // TestStoreExposesNoRawHandle: no exported function, method, struct field, interface method, variable or type of
 // the hand-written store code (store/..., generated files excepted) has a type naming *sql.DB, *sql.Conn or
-// *sql.Tx. So no caller can write around Write. Spec: ADR-0001 §1, §15; NFR-2; brief f2-02a.
+// *sql.Tx. So no caller can write around Write. Spec: docs/ARCHITECTURE.md §4, §9; NFR-2; brief f2-02a.
 func TestStoreExposesNoRawHandle(t *testing.T) {
 	checked := 0
 	for _, gf := range moduleGoFiles(t) {
@@ -307,7 +307,7 @@ func exportedPartMentions(expr ast.Expr, sqlName string) bool {
 }
 
 // TestStoreUsesGoose: go.mod requires github.com/pressly/goose/v3 and a non-test file under store/ imports it.
-// Spec: NFR-2 ("the schema changes only through goose migrations"); ADR-0001 §16 row 2.
+// Spec: NFR-2 ("the schema changes only through goose migrations"); docs/SPEC.md S-16 step 2.
 func TestStoreUsesGoose(t *testing.T) {
 	const goose = "github.com/pressly/goose/v3"
 	inMod := false
@@ -518,7 +518,7 @@ var policyImports = []string{"cmp", "slices", modulePath + "/contractv1/enum"}
 
 // TestPolicyIsPure: every non-test file under policy/ imports only cmp, slices and contractv1/enum, so no IO, OS,
 // randomness, database, D-Bus or schema-validator package, and calls no clock function of package time.
-// Spec: NFR-15 (the pure core imports no IO package); NFR-5; ADR-0001 §1 (scheduler is a pure function);
+// Spec: NFR-15 (the pure core imports no IO package); NFR-5; docs/ARCHITECTURE.md §4 (scheduler is a pure function);
 // brief f2-02a ("no IO, no clock reads"); brief f2-02c item 8.
 func TestPolicyIsPure(t *testing.T) {
 	files := 0
@@ -594,7 +594,7 @@ func TestPolicyDepsArePure(t *testing.T) {
 }
 
 // TestPolicyInputHasNoWallClock: no type reachable from policy.Snapshot holds a time.Time, so wall-clock steps
-// cannot reach a decision; the policy sees only boot-clock milliseconds. Spec: ADR-0001 §2 Clock; FR-7; S-14d;
+// cannot reach a decision; the policy sees only boot-clock milliseconds. Spec: docs/ARCHITECTURE.md §4; FR-7; S-14d;
 // S-10.
 func TestPolicyInputHasNoWallClock(t *testing.T) {
 	timeType := reflect.TypeFor[time.Time]()

@@ -36,7 +36,7 @@ func opsOn(calls []sdCall) []string {
 	return out
 }
 
-// TestS3LostDBusReply: S-3 and 3b–3e. Spec: ADR-0001 §7.1 (X-6), §15; FR-48, FR-49.
+// TestS3LostDBusReply: S-3 and 3b–3e. Spec: docs/SPEC.md S-3, docs/ARCHITECTURE.md §9; FR-48, FR-49.
 func TestS3LostDBusReply(t *testing.T) {
 	t.Run("S-3 inspection decides", func(t *testing.T) {
 		h := newHarness(t)
@@ -291,7 +291,7 @@ func TestS3LostDBusReply(t *testing.T) {
 
 // TestS4FailedGrantCommit: S-4 under crash-only on failed writer commits (D-093). When the grant commit fails,
 // Daemon.Run exits fatally without stopping the slice or issuing any further grant or preparation; a fresh daemon
-// on the same database and host state cleans up the leftover slice and grants L. Spec: D-093; ADR-0001 §7.1, §8;
+// on the same database and host state cleans up the leftover slice and grants L. Spec: D-093; docs/ARCHITECTURE.md §6, §7;
 // README pinned rule 20.
 func TestS4FailedGrantCommit(t *testing.T) {
 	h := newHarness(t)
@@ -350,7 +350,7 @@ func TestS4FailedGrantCommit(t *testing.T) {
 }
 
 // TestS8TryOnceBehindAPreparation: S-8 and 8b–8e at daemon level, on the fake Systemd's held JobRemoved.
-// Spec: ADR-0001 §5.4 (G-4, V-1), §7.1; FR-14, FR-33, FR-35.
+// Spec: docs/SPEC.md S-8, docs/ARCHITECTURE.md §6; FR-14, FR-33, FR-35.
 func TestS8TryOnceBehindAPreparation(t *testing.T) {
 	hold := jobPlan{holdJob: 8 * time.Second}
 	setup := func(t *testing.T, plans ...jobPlan) (*harness, sess, sess, string, <-chan reply) {

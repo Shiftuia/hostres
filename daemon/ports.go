@@ -5,7 +5,7 @@ import (
 	"errors"
 )
 
-// ErrUnitExists matches org.freedesktop.systemd1.UnitExists via errors.Is (ADR-0001 §7.1, §15).
+// ErrUnitExists matches org.freedesktop.systemd1.UnitExists via errors.Is (docs/ARCHITECTURE.md §6, §9).
 var ErrUnitExists = errors.New("systemd: unit already exists")
 
 // ErrManagerDisconnected indicates the D-Bus connection to the systemd user manager died (R6-8).
@@ -25,7 +25,7 @@ type UnitStatus struct {
 	ActiveState string
 }
 
-// Systemd is the host port to the systemd user manager over D-Bus (ADR-0001 §15).
+// Systemd is the host port to the systemd user manager over D-Bus (docs/ARCHITECTURE.md §9).
 type Systemd interface {
 	StartTransientUnit(ctx context.Context, name, mode string, props []UnitProperty, ch chan<- string) (jobID int, err error)
 	StopUnit(ctx context.Context, name, mode string, ch chan<- string) (jobID int, err error)
@@ -40,14 +40,14 @@ type CgroupEvent struct {
 	Removed bool
 }
 
-// CgroupWatcher is the inotify port on CgroupFS (ADR-0001 §8, §15).
+// CgroupWatcher is the inotify port on CgroupFS (docs/ARCHITECTURE.md §7, §9).
 type CgroupWatcher interface {
 	Add(path string) error
 	Remove(path string) error
 	Events() <-chan CgroupEvent
 }
 
-// PidWatcher tracks peer-bound session processes by (pid, startTicks) using pidfds (ADR-0001 §2, §8, §15).
+// PidWatcher tracks peer-bound session processes by (pid, startTicks) using pidfds (docs/ARCHITECTURE.md §§3–4, §7, §9).
 type PidWatcher interface {
 	Open(pid int, startTicks int64) (exited <-chan struct{}, err error)
 }

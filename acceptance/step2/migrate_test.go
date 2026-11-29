@@ -2,7 +2,7 @@ package acceptance_test
 
 // Migration tests: goose Up, Down and Up again on SQLite through package store; the schema after Up equals
 // db/migrations/0001_init.sql applied statement by statement; the enum CHECKs of the migrated schema equal the
-// contract enums. Spec: ADR-0001 §15, §16 row 2; NFR-2, NFR-18; S-16 row 2 ("migration up/down").
+// contract enums. Spec: docs/ARCHITECTURE.md §9, docs/SPEC.md S-16 step 2; NFR-2, NFR-18; S-16 row 2 ("migration up/down").
 
 import (
 	"context"
@@ -134,7 +134,7 @@ func schemaVersion(t *testing.T, s *store.Store) int64 {
 
 // TestMigrationsUpDownUp: a fresh store is unmigrated (version 0, no tables); MigrateUp yields version 1 and the
 // schema of 0001_init.sql; MigrateDown removes every object of it; MigrateUp again yields the same schema.
-// Spec: ADR-0001 §16 row 2 ("goose migration"); NFR-2; S-16 row 2; brief f2-02a (up, down, up again).
+// Spec: docs/SPEC.md S-16 step 2 ("goose migration"); NFR-2; S-16 row 2; brief f2-02a (up, down, up again).
 func TestMigrationsUpDownUp(t *testing.T) {
 	ctx := context.Background()
 	ref := referenceSchema(t)
@@ -187,7 +187,7 @@ func TestMigrationsUpDownUp(t *testing.T) {
 }
 
 // TestMigrationSurvivesReopen: a migrated store closed and opened again reports version 1 and keeps its schema
-// and rows; MigrateUp on it is a no-op. Spec: NFR-2; ADR-0001 §1 (state in SQLite survives restarts).
+// and rows; MigrateUp on it is a no-op. Spec: NFR-2; docs/ARCHITECTURE.md §4 (state in SQLite survives restarts).
 func TestMigrationSurvivesReopen(t *testing.T) {
 	ctx := context.Background()
 	s, path := migratedStore(t)
@@ -212,7 +212,7 @@ func TestMigrationSurvivesReopen(t *testing.T) {
 }
 
 // TestMigratedEnumsEqualContract: every enum CHECK in the migrated database (read back from sqlite_schema, not
-// from the file) lists exactly the values of the matching contract enum. Spec: NFR-18; ADR-0001 §15;
+// from the file) lists exactly the values of the matching contract enum. Spec: NFR-18; docs/ARCHITECTURE.md §9;
 // brief f2-02a ("the enum values in the DDL CHECKs equal the contract enums").
 func TestMigratedEnumsEqualContract(t *testing.T) {
 	s, _ := migratedStore(t)

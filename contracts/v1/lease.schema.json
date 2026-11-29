@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/lease.schema.json",
   "title": "Lease view",
-  "description": "Reply to POST /v1/leases (also on a replay, in any state except rejected, which answers lease_rejected), GET /v1/leases/{id} (long-poll on rev), POST /v1/leases/{id}/confirm and revoke. State tables: ADR-0001 §3. lease_id is the identity; seq orders the queue and is the fencing token. rev grows on every state change, on the first confirm and on every change of the wait-reason digest. Which optional fields appear is fixed by state (allOf below); contracts/examples/lease/ has one example per state. A terminal view is the final record of every ending (release, cancel, session close or expiry, timeout, revoke, reset); tombstones point here.",
+  "description": "Reply to POST /v1/leases (also on a replay, in any state except rejected, which answers lease_rejected), GET /v1/leases/{id} (long-poll on rev), POST /v1/leases/{id}/confirm and revoke. See the lease requirements in docs/SPEC.md. lease_id is the identity; seq orders the queue and is the fencing token. rev grows on every state change, on the first confirm and on every change of the wait-reason digest. Which optional fields appear is fixed by state (allOf below); contracts/examples/lease/ has one example per state. A terminal view is the final record of every ending (release, cancel, session close or expiry, timeout, revoke, reset); tombstones point here.",
   "type": "object",
   "additionalProperties": false,
   "required": ["lease_id", "seq", "host_id", "session_id", "tenant", "session_holder", "class", "state", "rev", "request", "enqueued_at"],
@@ -21,13 +21,13 @@
     "request": { "$ref": "lease-request.schema.json" },
     "enqueued_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "granted_at": { "$ref": "common.schema.json#/$defs/timestamp" },
-    "confirmed_at": { "description": "First successful POST /v1/leases/{id}/confirm (hostres exec, ADR-0001 §7): a process was placed while the lease was granted. Absent = no payload was ever started under this lease.", "$ref": "common.schema.json#/$defs/timestamp" },
+    "confirmed_at": { "description": "First successful POST /v1/leases/{id}/confirm (hostres exec, docs/ARCHITECTURE.md §6): a process was placed while the lease was granted. Absent = no payload was ever started under this lease.", "$ref": "common.schema.json#/$defs/timestamp" },
     "ended_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "wait": { "description": "Live wait status while queued; the last one for timed_out.", "$ref": "wait-status.schema.json" },
     "waited_ms": { "description": "Present in every state but queued, whatever ended the lease (G-10): the sum of wait_ms_by_reason.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
     "wait_ms_by_reason": { "$ref": "common.schema.json#/$defs/wait_ms_by_reason" },
     "grant": { "$ref": "grant.schema.json" },
-    "usage": { "description": "Final usage receipt of a lease that was granted, present once it is terminal (released, expired, and revoked after a grant). It is the same object as the usage of the terminal event (measured=false for a reset receipt, ADR-0001 §13); a client whose release answered draining reads it here.", "$ref": "usage-summary.schema.json" }
+    "usage": { "description": "Final usage receipt of a lease that was granted, present once it is terminal (released, expired, and revoked after a grant). It is the same object as the usage of the terminal event (measured=false for a reset receipt, docs/ARCHITECTURE.md §7); a client whose release answered draining reads it here.", "$ref": "usage-summary.schema.json" }
   },
   "dependentRequired": {
     "confirmed_at": ["granted_at"],

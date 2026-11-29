@@ -2,7 +2,7 @@ package acceptance_test
 
 // API contract tests for the slots-mode daemon: every documented error code is reachable (not_placed excepted:
 // it needs a lease slice, step 4), every reply validates through contractv1 (done by harness.do and readSSE),
-// and the endpoints of contracts/README.md behave as the ADR says.
+// and the endpoints of contracts/README.md follow docs/SPEC.md.
 
 import (
 	"context"
@@ -25,7 +25,7 @@ func newUUIDv7(n int) string {
 }
 
 // TestEveryErrorCodeIsReachable: one subtest per error_code value; the set must equal the schema enum minus
-// not_placed (a confirm from outside the lease slice; there is no slice in slots mode, ADR-0001 §7.2).
+// not_placed (a confirm from outside the lease slice; there is no slice in slots mode, docs/SPEC.md FR-20/FR-21).
 // Spec: contracts/README.md (HTTP status per error code); error.schema.json; FR-1, FR-2, FR-10, FR-11, FR-15,
 // FR-16, FR-20, FR-25, FR-63, FR-65, FR-73, FR-74, FR-86; NFR-11.
 func TestEveryErrorCodeIsReachable(t *testing.T) {
@@ -268,7 +268,7 @@ func (h *harness) releasePhaseA() {
 }
 
 // TestCallsBeforePhaseACommitAnswerRecovering: until reclaim phase A commits, every call answers
-// 503 daemon_recovering with retry_after_s; afterwards every call is served. Spec: ADR-0001 §8; FR-63.
+// 503 daemon_recovering with retry_after_s; afterwards every call is served. Spec: docs/ARCHITECTURE.md §7; FR-63.
 func TestCallsBeforePhaseACommitAnswerRecovering(t *testing.T) {
 	h := newStoppedHarness(t)
 	h.holdPhaseA()
@@ -292,7 +292,7 @@ func TestCallsBeforePhaseACommitAnswerRecovering(t *testing.T) {
 // a fatal error, nothing is served or granted afterwards) and leaves every state table unchanged; a fresh daemon
 // on the same database recovers the committed state, health is ok, and repeating the call succeeds and changes
 // the database. So no handler changes state outside store.Write, and no reply reports a change that was not
-// committed. Spec: D-093; ADR-0001 §1, §15; FR-65, FR-67, FR-91; NFR-2.
+// committed. Spec: D-093; docs/ARCHITECTURE.md §4, §9; FR-65, FR-67, FR-91; NFR-2.
 func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 	h := newHarness(t)
 	g := h.open("video-studio", 600)
@@ -362,7 +362,7 @@ func TestEveryMutationGoesThroughTheWriter(t *testing.T) {
 }
 
 // TestStatusMetricsHealthInSlotsMode: GET /v1/status, /v1/metrics and /v1/health on both sockets.
-// Spec: ADR-0001 §5.1, §9 (slots), §14; FR-78, FR-79, FR-85, FR-90, FR-91, FR-71.
+// Spec: docs/ARCHITECTURE.md §§1, 5 and 8; FR-78, FR-79, FR-85, FR-90, FR-91, FR-71.
 func TestStatusMetricsHealthInSlotsMode(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("video-studio", 600)
@@ -475,7 +475,7 @@ func wantNums(t testing.TB, v any, path []string, want map[string]int64) {
 }
 
 // TestPauseSwitch: pause_<class> stops grants for that class with class_paused; holders, heartbeats and
-// releases continue; resume grants in the same tick. Spec: ADR-0001 §10; FR-70, FR-71, FR-74.
+// releases continue; resume grants in the same tick. Spec: docs/SPEC.md FR-70–FR-72; FR-70, FR-71, FR-74.
 func TestPauseSwitch(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -503,7 +503,7 @@ func TestPauseSwitch(t *testing.T) {
 }
 
 // TestRevoke: revoke works only on queued (and draining) leases and never kills.
-// Spec: ADR-0001 §3; FR-73, FR-74; revoke-request.schema.json.
+// Spec: docs/SPEC.md (Leases); FR-73, FR-74; revoke-request.schema.json.
 func TestRevoke(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -521,7 +521,7 @@ func TestRevoke(t *testing.T) {
 	wantErr(t, h.revoke(Q), "lease_revoked")
 }
 
-// TestSessionLifecycle: open, heartbeat, TTL expiry, close. Spec: ADR-0001 §2, §3, §11; FR-1, FR-2, FR-3, FR-4,
+// TestSessionLifecycle: open, heartbeat, TTL expiry, close. Spec: docs/ARCHITECTURE.md §§3–4, §2, docs/SPEC.md (Leases); FR-1, FR-2, FR-3, FR-4,
 // FR-79; session.schema.json, heartbeat-response.schema.json.
 func TestSessionLifecycle(t *testing.T) {
 	h := newHarness(t)
@@ -626,7 +626,7 @@ func TestLongPollOnRev(t *testing.T) {
 }
 
 // TestRestartKeepsSessionsAndLeases: a restart without reset gives every active session a fresh TTL and changes
-// no lease; a client that heartbeats with its stored id and secret keeps everything. Spec: ADR-0001 §2, §8;
+// no lease; a client that heartbeats with its stored id and secret keeps everything. Spec: docs/ARCHITECTURE.md §§3–4, §7;
 // FR-6, FR-60, FR-9.
 func TestRestartKeepsSessionsAndLeases(t *testing.T) {
 	h := newHarness(t)
@@ -658,7 +658,7 @@ func TestRestartKeepsSessionsAndLeases(t *testing.T) {
 }
 
 // TestSecondDaemonOnTheStateDirIsRefused: a second daemon on the same state directory fails Start without
-// writing, and the first one keeps serving. Spec: ADR-0001 §1 (flock); FR-64.
+// writing, and the first one keeps serving. Spec: docs/SPEC.md FR-64; FR-64.
 func TestSecondDaemonOnTheStateDirIsRefused(t *testing.T) {
 	h := newHarness(t)
 	snap := h.snapshotTables()
@@ -680,7 +680,7 @@ func TestSecondDaemonOnTheStateDirIsRefused(t *testing.T) {
 	ok2xx(t, h.do(clientSocket, "GET", "/v1/health", "", "", nil, "health.schema.json"), "first daemon")
 }
 
-// TestConfigRequiresMode: the mode is explicit; a config without it fails. Spec: ADR-0001 §9; FR-76, FR-72.
+// TestConfigRequiresMode: the mode is explicit; a config without it fails. Spec: docs/SPEC.md (Modes and hosts); FR-76, FR-72.
 func TestConfigRequiresMode(t *testing.T) {
 	cfg := daemon.DefaultConfig()
 	if cfg.Mode != "" {
@@ -704,7 +704,7 @@ func TestConfigRequiresMode(t *testing.T) {
 // TestDueWorkRunsBeforeEveryCall: README pinned rule 1. With a clock whose timers never fire, the next call
 // after the clock passed a deadline still sees the result: a wait timeout and a session expiry are committed
 // before the call is answered. This is what makes "Advance, then call" deterministic in every other test.
-// Spec: ADR-0001 §1 (the scheduler runs on every request); FR-4, FR-14, FR-34, FR-65.
+// Spec: docs/SPEC.md FR-34; FR-4, FR-14, FR-34, FR-65.
 func TestDueWorkRunsBeforeEveryCall(t *testing.T) {
 	h := newStoppedHarness(t)
 	h.clk.setDeaf()
@@ -729,7 +729,7 @@ func TestDueWorkRunsBeforeEveryCall(t *testing.T) {
 
 // TestTimeDrivenWorkRunsWithoutACall: a deadline on the boot clock is acted on by the daemon's own timer, with
 // no call arriving: the open event stream receives session_expired after the clock passes the TTL.
-// Spec: ADR-0001 §1 (passes on timers, never by polling; B18); FR-4, FR-34, FR-86.
+// Spec: docs/ARCHITECTURE.md §4; FR-4, FR-34, FR-86.
 func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 30)
@@ -764,7 +764,7 @@ func TestTimeDrivenWorkRunsWithoutACall(t *testing.T) {
 
 // TestEventStreamAndCursor: since=0 streams every event in seq order; each carries the instance that wrote it;
 // a cursor (instance, seq) resumes across a restart; a cursor of an unknown instance answers cursor_unknown.
-// Spec: ADR-0001 §14 (G-13); FR-9, FR-86; event.schema.json.
+// Spec: docs/SPEC.md FR-86; FR-9, FR-86; event.schema.json.
 func TestEventStreamAndCursor(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -803,7 +803,7 @@ func TestEventStreamAndCursor(t *testing.T) {
 	wantErr(t, h.do(clientSocket, "GET", "/v1/events?since="+strconv.FormatInt(cur, 10)+"&instance="+newUUIDv7(9), "", "", nil, ""), "cursor_unknown")
 }
 
-// TestSlotsGrant: the grant record of a slots-mode lease. Spec: ADR-0001 §2 (grant env), §9; FR-13, FR-44, FR-78,
+// TestSlotsGrant: the grant record of a slots-mode lease. Spec: docs/SPEC.md FR-44, (Modes and hosts); FR-13, FR-44, FR-78,
 // FR-79; grant.schema.json cross-field invariants (acceptance/step1 README, "Not covered here").
 func TestSlotsGrant(t *testing.T) {
 	h := newHarness(t)
@@ -844,7 +844,7 @@ func TestSlotsGrant(t *testing.T) {
 
 // TestReplayIsCanonicalAfterDefaults: a replay matches on the request after defaults, in any key order; another
 // body is idempotency_conflict; the same key in another session is a new lease.
-// Spec: ADR-0001 §2 (H-11); FR-10; lease-request.schema.json.
+// Spec: docs/SPEC.md FR-10; FR-10; lease-request.schema.json.
 func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -866,7 +866,7 @@ func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 }
 
 // TestEnqueueRules: requests that can never fit, or that use a class the tenant may not, are stored rejected and
-// answered lease_rejected, also on replay. Spec: ADR-0001 §5.2; FR-11, FR-12; lease/rejected-infeasible.
+// answered lease_rejected, also on replay. Spec: docs/ARCHITECTURE.md §5; FR-11, FR-12; lease/rejected-infeasible.
 func TestEnqueueRules(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)

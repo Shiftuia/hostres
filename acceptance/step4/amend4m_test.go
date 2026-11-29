@@ -191,7 +191,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 				ok2xx(t, first, "seed the confirm replay")
 				confirmedAt = first.obj["confirmed_at"]
 			}
-			// Under ADR-0001 §5.4, a GPU-blocked prod request reserves only GPU.
+			// Under docs/ARCHITECTURE.md §5, a GPU-blocked prod request reserves only GPU.
 			next := h.submitOK(v, leaseReq("next", "prod", 1, 0, "exclusive"))
 			nextID := str(t, next, "lease_id")
 			wantState(t, next, "queued", "")

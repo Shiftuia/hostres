@@ -91,7 +91,7 @@ func failClosed(t *testing.T, h *harness, g, v sess, plan jobPlan, before func(s
 }
 
 // TestUnstoppableCleanup: T-2 and R7-2. The cleanup of a failed preparation finds a slice it must not or cannot
-// stop. Spec: review 0011 R7-2, docs/archive/plan/f2-04e-fix.md; ADR-0001 §3 (never kill), §7.1, §8 (orphan rule); FR-62;
+// stop. Spec: review 0011 R7-2, docs/SPEC.md FR-18/FR-73, FR-62, docs/ARCHITECTURE.md §6; FR-62;
 // README pinned rules 18, 19.
 func TestUnstoppableCleanup(t *testing.T) {
 	// The prod probe precedes L's CPU reservation. It can use one of the two free tokens
@@ -577,7 +577,7 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 // for a draining lease whose memory.events high counter grows before its last process exits, the 10 s periodic
 // reinspection sees both the increased counter and the empty drain in the same pass and must keep the growth
 // (emit lease_mem_throttled and increment the alert counter before ending the drain).
-// Spec: docs/archive/reviews/0012-f2-step4-verify-sol.md finding 6, docs/archive/plan/f2-04f-crash-only.md; FR-89; ADR-0001 §8;
+// Spec: FR-89; docs/ARCHITECTURE.md §7;
 // README pinned rules 14, 21.
 func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 	h := newHarness(t)
@@ -614,7 +614,7 @@ func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 // TestTryOnceUnderCleanupHold: T-4. A try-once whose own preparation fails closed ends timed_out(wait_timeout)
 // at once (R6-13), and its cleanup hold still holds and is then released, so a terminal lease leaks nothing. A
 // preparation of a lease whose slice is still being stopped waits for that stop. Spec: review 0011 T-4;
-// ADR-0001 §5.4 (try once), §7.1; README pinned rules 9, 17, 18.
+// docs/SPEC.md FR-14, docs/ARCHITECTURE.md §6; README pinned rules 9, 17, 18.
 func TestTryOnceUnderCleanupHold(t *testing.T) {
 	t.Run("try-once fails closed under a hold", func(t *testing.T) {
 		h := newHarness(t)
@@ -690,7 +690,7 @@ func TestTryOnceUnderCleanupHold(t *testing.T) {
 // TestMemEventsBaselineSurvivesRescan: R7-3. memory.events grows while the notifier loses the event, and the
 // notifier then signals the overflow. The rescan re-verifies the slices; it compares against the baseline
 // instead of overwriting it, so the throttle alert is raised, and raised only once. Spec: review 0011 R7-3
-// (R6-17); FR-89; ADR-0001 §8; README pinned rules 14, 21.
+// (R6-17); FR-89; docs/ARCHITECTURE.md §7; README pinned rules 14, 21.
 func TestMemEventsBaselineSurvivesRescan(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)

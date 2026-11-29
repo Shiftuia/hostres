@@ -17,7 +17,7 @@ go test ./acceptance/step3/ -run 'TestS14' -v     # one scenario
 ## What the implementation must provide
 Three packages. The tests use nothing else of them.
 
-### `github.com/Shiftuia/hostres/clock` (ADR-0001 §15 `Clock`)
+### `github.com/Shiftuia/hostres/clock` (docs/ARCHITECTURE.md §§4 and 9)
 ```go
 type Timer interface {
 	C() <-chan struct{} // closed once the boot clock reaches the deadline
@@ -41,7 +41,7 @@ func Real() Clock
 type Config struct { // contracts/README.md "Config"; TOML parsing is not tested in this step
 	Mode                    contractv1.Mode // required: "" fails New (FR-76)
 	HostID                  string
-	StateDir                string // hostres.lock (flock, FR-64) and tokens/<tenant> (0600, ADR-0001 §11)
+	StateDir                string // hostres.lock (flock, FR-64) and tokens/<tenant> (0600, docs/ARCHITECTURE.md §2)
 	SocketDir               string // created 0700 if missing; holds hostres.sock and admin.sock
 	MemReserveMiB, MemLiveFloorMiB int64
 	MemMaxPct, InteractiveMaxPerTenant, GPULockDelayS, DrainAlertS, WaitAlertS int
@@ -95,7 +95,7 @@ func Inherited() (InheritedLease, bool); (InheritedLease) Covers(contractv1.Leas
 type Error struct { Code contractv1.ErrorCode; LeaseID uuid.UUID; LeaseState contractv1.LeaseState; EndReason contractv1.EndReason }
 var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown, ErrUnknownLease, ErrOutcomeUnknown error
 ```
-`uuid` is `github.com/google/uuid`, already in go.sum. §5 also lists `Lease.Watch`, which is not exercised here.
+`uuid` is `github.com/google/uuid`, already in go.sum. docs/ARCHITECTURE.md §3 also lists `Lease.Watch`, which is not exercised here.
 
 **Errors.**
 - Every non-2xx reply is returned as an error for which `errors.As(err, **client.Error)` holds. `Code` is the reply's code, and the lease fields are copied from the reply.
@@ -103,10 +103,10 @@ var ErrUnavailable, ErrWaitTimeout, ErrSessionEnded, ErrCursorUnknown, ErrUnknow
 - `Wait` and `Acquire` on a lease that ends `timed_out` return an error matching `ErrWaitTimeout`.
 - `Events` sends one error on its error channel and closes its event channel. On `cursor_unknown` that error matches `ErrCursorUnknown`.
 
-**Unreachable** (§0). After connect failures on 3 attempts in 5 s (backoff 1 s, 2 s, 2 s), the call returns `ErrUnavailable`. On `503`, the client retries after `retry_after_s` for at most 30 s, then returns `ErrUnavailable`. All of these waits run on `Options.Clock`.
+**Unreachable** (docs/ARCHITECTURE.md §3). After connect failures on 3 attempts in 5 s (backoff 1 s, 2 s, 2 s), the call returns `ErrUnavailable`. On `503`, the client retries after `retry_after_s` for at most 30 s, then returns `ErrUnavailable`. All of these waits run on `Options.Clock`.
 
 ## Pinned semantics
-These are rules the ADR leaves open; the tests fix them as follows.
+The tests also pin these details of the slots API and client.
 1. **Work that falls due runs before every call** (S-16 "tick").
    - Before the daemon answers any call, it commits all time-driven work due at its clock reading: session expiry, wait timeouts and the pass after them, lock-delay ends, alerts, the clock re-base and GC. So after `Advance(d)`, the next call sees every result.
    - The same work also runs on its own through `Clock.TimerAt`, with no call (`TestTimeDrivenWorkRunsWithoutACall`).
@@ -125,7 +125,7 @@ These are rules the ADR leaves open; the tests fix them as follows.
      - a secret that is not `sid`'s gives 401 (S-12c).
    - **Ended sessions.** An ended session's secret still authenticates reads and release replays (FR-25).
    - **Tenant tokens.** A wrong tenant token gives 401. A missing one may give 400 (the schema requires it) or 401 (FR-2); see the questions.
-5. **Confirm in slots mode** checks only the lease state (ADR-0001 §7.2):
+5. **Confirm in slots mode** checks only the lease state (docs/SPEC.md S-2e):
    - `granted` gives 200; the first one sets `confirmed_at` and bumps `rev`, and later ones change nothing;
    - `queued` gives 409 `invalid_transition`, and an ended lease gives its 410 tombstone;
    - each denial emits one `lease_confirm_denied` with `{cause: not_granted, lease_state, peer_pid}`. `peer_pid` is the caller's pid from the socket peer credentials.
@@ -146,46 +146,46 @@ These are rules the ADR leaves open; the tests fix them as follows.
 ## Tests and the spec item each pins (AC-1)
 | test | file | spec |
 |---|---|---|
-| `TestS2eSlotsModeFence` (S-2a in slots, S-2b in slots, FR-51 lock delay, clean release) | scenarios_test.go | **S-2e**; ADR §3, §7.2, §9; FR-17, FR-20, FR-25, FR-51, FR-78 |
-| `TestS5CancelBySessionAndRequestID` (5a, 5b, 5c) | scenarios_test.go | **S-5**; §2 (X-2); FR-10, FR-15, FR-24 |
-| `TestS6VariantsReplayAfterLostReply` | scenarios_test.go | **S-6**; §2 (X-12); FR-10, FR-14 |
-| `TestS7RequestIDReusedInNewSession` | scenarios_test.go | **S-7**; §2; FR-3, FR-10, FR-25 |
-| `TestS10BackwardWallClockStep` (7 points) | scenarios_test.go | **S-10**; §2 Clock; FR-4, FR-7, FR-14, FR-38 |
-| `TestS11TerminalEventsCarryUsage` (4 holding paths, queued endings, invalid examples) | scenarios_test.go | **S-11** steps 1–3 without draining; §3, §13; FR-26, FR-65, FR-87, FR-91 |
-| `TestClientProjectionReadsTheViewOnATrigger` | client_test.go | **S-11 step 4**; §14; FR-26 |
-| `TestS12LookupByRequestAfterLostSubmit` (steps 1–4, 12b–12e) | scenarios_test.go | **S-12**; §2 (V-4), §14; FR-25, FR-27; NFR-14 |
-| `TestS13ResetReceipt` | scenarios_test.go | **S-13** steps 1–3; §8, §13; FR-61, FR-87 |
-| `TestS14RestartCloseToTheTimeout` (steps 1–3, 14b, 14c, 14d) | scenarios_test.go | **S-14**, with real in-process restarts; §5.4, §8; FR-7, FR-14, FR-39, FR-61 |
+| `TestS2eSlotsModeFence` (S-2a in slots, S-2b in slots, FR-51 lock delay, clean release) | scenarios_test.go | **S-2e**; FR-17, FR-20, FR-25, FR-51, FR-78 |
+| `TestS5CancelBySessionAndRequestID` (5a, 5b, 5c) | scenarios_test.go | **S-5**; FR-10, FR-15, FR-24 |
+| `TestS6VariantsReplayAfterLostReply` | scenarios_test.go | **S-6**; FR-10, FR-14 |
+| `TestS7RequestIDReusedInNewSession` | scenarios_test.go | **S-7**; FR-3, FR-10, FR-25 |
+| `TestS10BackwardWallClockStep` (7 points) | scenarios_test.go | **S-10**; docs/ARCHITECTURE.md §4; FR-4, FR-7, FR-14, FR-38 |
+| `TestS11TerminalEventsCarryUsage` (4 holding paths, queued endings, invalid examples) | scenarios_test.go | **S-11** steps 1–3 without draining; FR-26, FR-65, FR-87, FR-91 |
+| `TestClientProjectionReadsTheViewOnATrigger` | client_test.go | **S-11 step 4**; docs/ARCHITECTURE.md §8; FR-26 |
+| `TestS12LookupByRequestAfterLostSubmit` (steps 1–4, 12b–12e) | scenarios_test.go | **S-12**; FR-25, FR-27; NFR-14 |
+| `TestS13ResetReceipt` | scenarios_test.go | **S-13** steps 1–3; docs/ARCHITECTURE.md §7; FR-61, FR-87 |
+| `TestS14RestartCloseToTheTimeout` (steps 1–3, 14b, 14c, 14d) | scenarios_test.go | **S-14**, with real in-process restarts; docs/ARCHITECTURE.md §5; FR-7, FR-14, FR-39, FR-61 |
 | `TestEveryErrorCodeIsReachable` (19 codes) | api_test.go | contracts/README.md status table; error.schema.json; NFR-11 |
-| `TestCallsBeforePhaseACommitAnswerRecovering` | api_test.go | §8; FR-63 |
-| `TestEveryMutationGoesThroughTheWriter` | api_test.go | anti-cheat (behavioural); §1, §15; FR-65, FR-91; NFR-2 |
-| `TestStatusMetricsHealthInSlotsMode` | api_test.go | §5.1, §9, §14; FR-32, FR-34, FR-71, FR-78, FR-79, FR-85, FR-90, FR-91 |
-| `TestPauseSwitch`, `TestRevoke` | api_test.go | §3, §10; FR-70, FR-71, FR-73, FR-74 |
-| `TestSessionLifecycle` | api_test.go | §2, §3, §11; FR-1, FR-2, FR-3, FR-4 |
+| `TestCallsBeforePhaseACommitAnswerRecovering` | api_test.go | docs/ARCHITECTURE.md §7; FR-63 |
+| `TestEveryMutationGoesThroughTheWriter` | api_test.go | anti-cheat (behavioural); docs/ARCHITECTURE.md §4; FR-65, FR-91; NFR-2 |
+| `TestStatusMetricsHealthInSlotsMode` | api_test.go | FR-32, FR-34, FR-71, FR-78, FR-79, FR-85, FR-90, FR-91 |
+| `TestPauseSwitch`, `TestRevoke` | api_test.go | FR-70, FR-71, FR-73, FR-74 |
+| `TestSessionLifecycle` | api_test.go | FR-1, FR-2, FR-3, FR-4 |
 | `TestLongPollOnRev` | api_test.go | FR-22 |
-| `TestRestartKeepsSessionsAndLeases` | api_test.go | §2, §8; FR-6, FR-9, FR-60 |
-| `TestSecondDaemonOnTheStateDirIsRefused` | api_test.go | §1; FR-64 |
-| `TestConfigRequiresMode` | api_test.go | §9; contracts/README.md config; FR-72, FR-76 |
-| `TestDueWorkRunsBeforeEveryCall` | api_test.go | pinned rule 1; §1; FR-4, FR-14, FR-34, FR-65 |
-| `TestTimeDrivenWorkRunsWithoutACall` | api_test.go | §1 (B18); FR-4, FR-34, FR-86 |
-| `TestEventStreamAndCursor` | api_test.go | §14 (G-13); FR-9, FR-86 |
-| `TestSlotsGrant` | api_test.go | §2 grant env, §9; FR-13, FR-44, FR-78, FR-79 |
-| `TestReplayIsCanonicalAfterDefaults`, `TestEnqueueRules` | api_test.go | §2 (H-11), §5.2; FR-10, FR-11, FR-12 |
-| `TestClientSessionAndLease` | client_test.go | FR-96, FR-44; client-integration §5 |
-| `TestClientTypedErrors` | client_test.go | client-integration §5 (Error, Err*) |
-| `TestClientReplayAndCancelByRequest` | client_test.go | replay idempotency; §2; FR-10, FR-24 |
-| `TestClientAcquireWaitsForTheGrant` | client_test.go | §5 Acquire/Wait; FR-22, FR-33 |
-| `TestClientResumeSessionAfterRestart` | client_test.go | §2 (H-7); FR-6, FR-60 |
-| `TestClientUnavailable` (no daemon, 503 > 30 s, 503 that clears) | client_test.go | client-integration §0; FR-63 |
-| `TestClientCursorResumesAcrossRestart` | client_test.go | cursor resume across a restart; §14; FR-86 |
-| `TestClientCursorUnknownAfterRestore` | client_test.go | cursor resume across a restore (new instance_id → resync); §9, §14 |
-| `TestClientInheritedCovers` | client_test.go | §2 (X-4, G-11); FR-19, FR-47 |
-| `TestClientAdmin` | client_test.go | client-integration §5 Admin; FR-73, FR-74 |
-| `TestHeartbeatResponseCarriesTheSessionTTL` | amend3e_test.go | review 0008 R4-9; heartbeat-response `ttl_s` (required); §2 (H-7); FR-6 |
-| `TestClientResumedSessionHeartbeatsAtItsTTL` (`ttl_s=10`, `ttl_s=300`) | amend3e_test.go | R4-9; client-integration §0 (`ttl_s/3`), §5 (ResumeSession, Run); FR-4, FR-6 |
-| `TestClientRetryAfterDelivery` (session open, release) | amend3e_test.go | R4-8; client-integration §0 "Retry safety"; FR-24, FR-25 |
-| `TestDaemonWritesOnlyThroughTheStoreWriter` | source_test.go | anti-cheat (source); §1, §15; NFR-2 |
-| `TestDaemonDrivesThePolicyCore` | source_test.go | §1, §5, §8; NFR-5 |
+| `TestRestartKeepsSessionsAndLeases` | api_test.go | FR-6, FR-9, FR-60 |
+| `TestSecondDaemonOnTheStateDirIsRefused` | api_test.go | docs/ARCHITECTURE.md §4; FR-64 |
+| `TestConfigRequiresMode` | api_test.go | contracts/README.md config; FR-72, FR-76 |
+| `TestDueWorkRunsBeforeEveryCall` | api_test.go | pinned rule 1; docs/ARCHITECTURE.md §4; FR-4, FR-14, FR-34, FR-65 |
+| `TestTimeDrivenWorkRunsWithoutACall` | api_test.go | docs/ARCHITECTURE.md §4; FR-4, FR-34, FR-86 |
+| `TestEventStreamAndCursor` | api_test.go | docs/ARCHITECTURE.md §8; FR-9, FR-86 |
+| `TestSlotsGrant` | api_test.go | FR-13, FR-44, FR-78, FR-79 |
+| `TestReplayIsCanonicalAfterDefaults`, `TestEnqueueRules` | api_test.go | FR-10, FR-11, FR-12 |
+| `TestClientSessionAndLease` | client_test.go | FR-96, FR-44; docs/ARCHITECTURE.md §3 |
+| `TestClientTypedErrors` | client_test.go | docs/ARCHITECTURE.md §3 (typed errors) |
+| `TestClientReplayAndCancelByRequest` | client_test.go | replay idempotency; FR-10, FR-24 |
+| `TestClientAcquireWaitsForTheGrant` | client_test.go | docs/ARCHITECTURE.md §3; FR-22, FR-33 |
+| `TestClientResumeSessionAfterRestart` | client_test.go | FR-6, FR-60 |
+| `TestClientUnavailable` (no daemon, 503 > 30 s, 503 that clears) | client_test.go | docs/ARCHITECTURE.md §3 (Retry safety); FR-63 |
+| `TestClientCursorResumesAcrossRestart` | client_test.go | cursor resume across a restart; docs/ARCHITECTURE.md §8; FR-86 |
+| `TestClientCursorUnknownAfterRestore` | client_test.go | cursor resume across a restore (new instance_id → resync); FR-86 |
+| `TestClientInheritedCovers` | client_test.go | FR-19, FR-47 |
+| `TestClientAdmin` | client_test.go | docs/ARCHITECTURE.md §3 (Admin); FR-73, FR-74 |
+| `TestHeartbeatResponseCarriesTheSessionTTL` | amend3e_test.go | review 0008 R4-9; heartbeat-response `ttl_s` (required); FR-6 |
+| `TestClientResumedSessionHeartbeatsAtItsTTL` (`ttl_s=10`, `ttl_s=300`) | amend3e_test.go | R4-9; docs/ARCHITECTURE.md §3 (heartbeat and session resume); FR-4, FR-6 |
+| `TestClientRetryAfterDelivery` (session open, release) | amend3e_test.go | R4-8; docs/ARCHITECTURE.md §3 (Retry safety); FR-24, FR-25 |
+| `TestDaemonWritesOnlyThroughTheStoreWriter` | source_test.go | anti-cheat (source); docs/ARCHITECTURE.md §4; NFR-2 |
+| `TestDaemonDrivesThePolicyCore` | source_test.go | docs/ARCHITECTURE.md §§4, 5 and 7; NFR-5 |
 | `TestClientIsAThinHTTPClient`, `TestNoRegexpInStepThreePackages` | source_test.go | FR-96; NFR-17 |
 
 **Contract validation (NFR-3).** `harness.do` checks every request body against its schema before sending it. Every 2xx body is decoded with `contractv1.Decode` against the expected schema. Every other body is decoded as `error.schema.json`, with the HTTP status the contracts table gives its code. `readSSE` decodes every event as `event.schema.json` and checks `id` = `seq`.

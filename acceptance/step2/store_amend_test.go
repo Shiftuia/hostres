@@ -18,7 +18,7 @@ import (
 // TestReaderCannotTurnOffQueryOnly: R3-3. A Read callback that runs PRAGMA query_only=0 and then an INSERT still
 // fails, on every reader connection and after the pool reuses them, and nothing is written. The fix the review
 // names is a reader pool opened with the SQLite URI parameter mode=ro; query_only alone is a mutable connection
-// setting. This is a behaviour test, so any spelling of the URI passes. Spec: ADR-0001 §1 (the daemon is the only
+// setting. This is a behaviour test, so any spelling of the URI passes. Spec: docs/SPEC.md NFR-2 (the daemon is the only
 // writer); NFR-2; review 0007 R3-3.
 func TestReaderCannotTurnOffQueryOnly(t *testing.T) {
 	ctx := context.Background()
@@ -96,7 +96,7 @@ func TestOpenRelativePath(t *testing.T) {
 // TestFailNextCommitHitsTheNextWriteToStart: R3-9. Write A is inside its callback when FailNextCommit(e) is armed;
 // Write B is called after that. A was already running, so it commits; B is the next Write to start, so it fails
 // with e and leaves nothing visible; the Write after B commits. Spec: README store interface (FailNextCommit: "the
-// next Write"); ADR-0001 §15; review 0007 R3-9.
+// next Write"); docs/ARCHITECTURE.md §9; review 0007 R3-9.
 func TestFailNextCommitHitsTheNextWriteToStart(t *testing.T) {
 	ctx := context.Background()
 	s, _ := migratedStore(t)

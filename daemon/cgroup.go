@@ -126,13 +126,13 @@ type trackedGPUHolder struct {
 	lastEngineNs    int64
 }
 
-// leaseSliceName derives the systemd slice name for a lease: res-<class>-L<32 hex>.slice (ADR-0001 §4).
+// leaseSliceName derives the systemd slice name for a lease: res-<class>-L<32 hex>.slice (docs/ARCHITECTURE.md §1).
 func leaseSliceName(class enum.Class, leaseID string) string {
 	hexID := strings.ReplaceAll(leaseID, "-", "")
 	return "res-" + string(class) + "-L" + hexID + ".slice"
 }
 
-// parseLeaseSliceName parses res-<class>-L<32 hex>.slice without regex (ADR-0001 §4, NFR-17).
+// parseLeaseSliceName parses res-<class>-L<32 hex>.slice without regex (docs/ARCHITECTURE.md §1, NFR-17).
 func parseLeaseSliceName(name string) (enum.Class, string, bool) {
 	mid, ok := strings.CutPrefix(name, "res-")
 	if !ok {
@@ -504,7 +504,7 @@ func sliceMatchesProps(props map[string]any, want expectedSliceProps) bool {
 }
 
 // readManagerIdentity reads the systemd user manager's (pid, startTicks) from CgroupFS and ProcFS
-// (ADR-0001 §8, pinned rule 10). Must be called outside store.Write.
+// (docs/ARCHITECTURE.md §7, pinned rule 10). Must be called outside store.Write.
 func readManagerIdentity(cgFS, procFS fs.FS) (int64, int64, error) {
 	procsRaw, err := readFileBounded(cgFS, "init.scope/cgroup.procs", maxCgroupFileBytes)
 	if err != nil {
@@ -803,7 +803,7 @@ type sliceUsageRead struct {
 	hasMemEv bool
 }
 
-// readSliceUsage reads a lease slice's cgroup receipt files once (ADR-0001 §13, pinned rule 11).
+// readSliceUsage reads a lease slice's cgroup receipt files once (docs/ARCHITECTURE.md §7, pinned rule 11).
 // Any unreadable or malformed file produces a reset receipt (measured=false).
 func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
 	return readSliceUsageDetailed(cgFS, sliceName).usage
@@ -929,7 +929,7 @@ func parseCgroupV2Path(raw string) (string, error) {
 	return "", errors.New("no unified cgroup v2 entry")
 }
 
-// isCallerInSlice checks that callerCgroup is a descendant cgroup under the lease slice (ADR-0001 §7.2, rule 7).
+// isCallerInSlice checks that callerCgroup is a descendant cgroup under the lease slice (docs/SPEC.md FR-20/FR-21, rule 7).
 func isCallerInSlice(cgroupRoot, sliceName, callerCgroup string) bool {
 	rel := sliceRelPath(sliceName)
 	if cgroupRoot == "" || rel == "" || callerCgroup == "" {
@@ -949,7 +949,7 @@ type drmFDInfo struct {
 	hasVRAM   bool
 }
 
-// scanGPUHolders scans ProcFS for same-uid processes holding /dev/dri/renderD* (ADR-0001 §6, pinned rule 13).
+// scanGPUHolders scans ProcFS for same-uid processes holding /dev/dri/renderD* (docs/SPEC.md FR-50–FR-52, pinned rule 13).
 // Streams directory entries, caps file reads (R6-14), reads process start ticks and deduplicates DRM clients (R6-22).
 // Must be called outside store.Write and outside the writer goroutine.
 func scanGPUHolders(procFS fs.FS) ([]gpuHolderSample, error) {

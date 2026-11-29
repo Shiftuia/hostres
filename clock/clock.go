@@ -1,5 +1,5 @@
 // Package clock provides the wall and boot clocks used by the hostres daemon and client
-// (ADR-0001 §2 Clock, §15). Decisions and timers always run on the boot clock (Linux
+// (docs/ARCHITECTURE.md §4, §9). Decisions and timers always run on the boot clock (Linux
 // CLOCK_BOOTTIME; monotonic time.Now on non-Linux clients); Wall is for display timestamps
 // and *_at_ms records only.
 package clock

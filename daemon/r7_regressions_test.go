@@ -190,7 +190,7 @@ func TestPreparationCompletionFailures(t *testing.T) {
 
 // R7-2 + T-1 (pinned rules 18 & 19):
 //  1. Cleanup hold charges capacity and blocks other preparations with grant_preparing (NOT global EnforcementDown),
-//     while preserving ADR-0001 §5.4 safe first-fit reservations.
+//     while preserving docs/ARCHITECTURE.md §5 safe first-fit reservations.
 //  2. Populated or unreadable slice on failed inspection releases hold immediately, reports orphan_slice,
 //     keeps capacity charged through the orphan path, raises enforcement_error for unreadable, and never stops it.
 //  3. Repeated StopUnit failures emit enforcement_error {stop_unit} alert and release hold once stop succeeds.

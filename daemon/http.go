@@ -503,7 +503,7 @@ func (d *Daemon) httpHeartbeat(w http.ResponseWriter, r *http.Request, sid strin
 
 // waitForPhaseB defers terminal-transition HTTP requests (release, session close, revoke)
 // outside the writer until cgroup phase B has committed, so every terminal transition acts on
-// reconciled slice identity, counter continuity, and throttle state (review 0014, ADR-0005).
+// reconciled slice identity, counter continuity, and throttle state (review 0014, docs/ARCHITECTURE.md §7).
 func (d *Daemon) waitForPhaseB(w http.ResponseWriter, ctx context.Context) *apiError {
 	if d.cfg.Mode != contractv1.ModeCgroup {
 		return nil

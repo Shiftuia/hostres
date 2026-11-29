@@ -1,4 +1,4 @@
-// Package cli implements the hostres CLI subcommands (ADR-0001 §1, §7.2; docs/ARCHITECTURE.md §3).
+// Package cli implements the hostres CLI subcommands (docs/ARCHITECTURE.md §3).
 package cli
 
 import (
@@ -31,7 +31,7 @@ const (
 	ExitLeaseLost   = 77
 )
 
-// ExecOptions configures hostres exec (ADR-0001 §7.2, §15).
+// ExecOptions configures hostres exec (docs/SPEC.md FR-20/FR-21, docs/ARCHITECTURE.md §9).
 type ExecOptions struct {
 	Args   []string                       // argv after "exec": "--", cmd, args…
 	Env    []string                       // KEY=VALUE; HOSTRES_LEASE and HOSTRES_ENDPOINT are read from here, not os.Environ
@@ -117,7 +117,7 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	return 0
 }
 
-// CheckInherited enforces the no-nested-acquisition rule (ADR-0001 §2, X-4; R6-18):
+// CheckInherited enforces the no-nested-acquisition rule (docs/SPEC.md FR-19/FR-47; R6-18):
 // if HOSTRES_LEASE is absent from env, returns (false, 0) so the caller may acquire;
 // if HOSTRES_LEASE is present and valid, returns (true, 0) when covered or (false, ExitRejected=65) when exceeded;
 // if HOSTRES_LEASE is present but malformed, duplicated, or has missing/malformed resource fields,

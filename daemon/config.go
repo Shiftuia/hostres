@@ -1,4 +1,4 @@
-// Package daemon implements the hostres resource broker daemon (ADR-0001, ADR-0005).
+// Package daemon implements the hostres resource broker daemon (docs/ARCHITECTURE.md).
 package daemon
 
 import (
@@ -45,7 +45,7 @@ func DefaultConfig() Config {
 	}
 }
 
-// Options injects external ports and dependencies into the daemon (ADR-0001 §15).
+// Options injects external ports and dependencies into the daemon (docs/ARCHITECTURE.md §9).
 type Options struct {
 	Store      *store.Store
 	Clock      clock.Clock

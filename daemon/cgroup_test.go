@@ -283,7 +283,7 @@ func (f miniProcFS) Lstat(name string) (fs.FileInfo, error) {
 // TestS2dEndToEndReservationAndNotPlaced verifies end-to-end in cgroup mode:
 // 1. In the s2Setup state (L: work 2 CPU granted, M: work 11 CPU queued on cpu_capacity),
 //    submitting N (work 1 CPU) commits rev 1 queued with reserved_for_earlier on cpu blocked_by [M]
-//    (ADR-0001 §5.4 safe first-fit; policy/pass.go:308-310).
+//    (docs/ARCHITECTURE.md §5 safe first-fit; policy/pass.go:308-310).
 // 2. A parked long-poll on N wakes immediately when M is cancelled and N is granted (rev 2);
 //    likewise a higher-class (prod 1 CPU) lease is granted ahead of M immediately.
 // 3. Confirming L from all 5 unplaced caller cgroups (S-2d) returns 403 not_placed and leaves L unchanged.
@@ -432,7 +432,7 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	}
 	mID := mView["lease_id"].(string)
 
-	// 2. Submit N (work, 1 CPU): ADR-0001 §5.4 safe first-fit requires N to stay queued
+	// 2. Submit N (work, 1 CPU): docs/ARCHITECTURE.md §5 safe first-fit requires N to stay queued
 	//    with reserved_for_earlier on cpu blocked_by [M].
 	code, nView := doJSON(http.MethodPost, "/v1/leases", gSec, map[string]any{
 		"request_id": "N", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",

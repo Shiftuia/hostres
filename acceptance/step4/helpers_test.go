@@ -3,7 +3,7 @@ package acceptance_test
 // Harness for the Ф2 step 4 acceptance tests, carried over from acceptance/step3 and extended for cgroup mode:
 // one daemon in-process on unix sockets in a short temp directory, the test-owned fake clock and host
 // (host_test.go: Systemd, CgroupFS, ProcFS, the notifier, PidWatcher), and a store opened by the test so it can
-// inject commit failures (ADR-0001 §15). Every request body sent and every reply received is validated through
+// inject commit failures (docs/ARCHITECTURE.md §9). Every request body sent and every reply received is validated through
 // contractv1 (NFR-3). No regex (NFR-17), no network beyond the unix sockets.
 
 import (
@@ -42,7 +42,7 @@ const (
 
 var errInjected = errors.New("injected commit failure (acceptance step 4)")
 
-// Tenant tokens written to $STATE_DIR/tokens/<tenant> (ADR-0001 §11). 32 characters each.
+// Tenant tokens written to $STATE_DIR/tokens/<tenant> (docs/ARCHITECTURE.md §2). 32 characters each.
 var tenantTokens = map[string]string{
 	"faro":         strings.Repeat("fa", 16),
 	"video-studio": strings.Repeat("5d", 16),
@@ -586,7 +586,7 @@ func (h *harness) release(s sess, id, outcome string) reply {
 		map[string]any{"outcome": outcome}, "release-receipt.schema.json")
 }
 
-// confirm is hostres exec's call: no bearer (ADR-0001 §7.2; contracts/README.md).
+// confirm is hostres exec's call: no bearer (docs/SPEC.md FR-20/FR-21; contracts/README.md).
 func (h *harness) confirm(id string) reply {
 	h.t.Helper()
 	return h.do(clientSocket, "POST", "/v1/leases/"+id+"/confirm", "", "", nil, "lease.schema.json")
@@ -871,7 +871,7 @@ func wantState(t testing.TB, view map[string]any, state, endReason string) {
 	}
 }
 
-// resetUsage checks a reset receipt (measured=false, counters null; ADR-0001 §13, V-8) and returns its wall_ms.
+// resetUsage checks a reset receipt (measured=false, counters null; docs/SPEC.md FR-87) and returns its wall_ms.
 func resetUsage(t testing.TB, usage any) int64 {
 	t.Helper()
 	u, ok := usage.(map[string]any)

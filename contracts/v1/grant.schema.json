@@ -8,7 +8,7 @@
   "required": ["mode", "slice", "cpu_weight", "mem_high_mib", "mem_max_mib", "threads", "env"],
   "properties": {
     "mode": { "$ref": "common.schema.json#/$defs/mode" },
-    "slice": { "description": "Lease slice, e.g. res-prod-L<32 hex of lease_id>.slice (ADR-0001 §4). null in slots mode.", "oneOf": [ { "$ref": "common.schema.json#/$defs/unit_name" }, { "type": "null" } ] },
+    "slice": { "description": "Lease slice, e.g. res-prod-L<32 hex of lease_id>.slice (docs/ARCHITECTURE.md §1). null in slots mode.", "oneOf": [ { "$ref": "common.schema.json#/$defs/unit_name" }, { "type": "null" } ] },
     "cpu_weight": { "type": ["integer", "null"], "minimum": 1, "maximum": 10000 },
     "mem_high_mib": { "type": ["integer", "null"], "minimum": 1, "maximum": 9223372036854775807 },
     "mem_max_mib": { "type": ["integer", "null"], "minimum": 1, "maximum": 9223372036854775807 },

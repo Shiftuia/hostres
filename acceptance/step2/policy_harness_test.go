@@ -1,8 +1,8 @@
 package acceptance_test
 
-// The policy test harness: a model of the single writer (ADR-0001 §5.4, §7.1, §8) that holds a policy.Snapshot,
+// The policy test harness: a model of the single writer (docs/ARCHITECTURE.md §5, §6, §7) that holds a policy.Snapshot,
 // runs policy.Pass on every event and timer, applies the decisions exactly as the writer commits them, and checks
-// every pass against the ADR rules (checkPass). Scenario tests (S-8, S-14) and the property tests (NFR-6) both drive
+// every pass against the documented policy rules (checkPass). Scenario tests (S-8, S-14) and the property tests (NFR-6) both drive
 // it. Times are boot-clock milliseconds; ids are opaque strings to the policy.
 
 import (
@@ -19,12 +19,12 @@ import (
 )
 
 const (
-	prepareBoundMs = 10_000 // ADR-0001 §7.1: one preparation, bounded at 10 s
-	tryOnceBoundMs = 10_000 // ADR-0001 §5.4: try once ends at 10 000 ms waited before it is picked
-	retryAfterMs   = 5_000  // ADR-0001 §7.1 step 4: next attempt after 5 s
+	prepareBoundMs = 10_000 // docs/ARCHITECTURE.md §6: one preparation, bounded at 10 s
+	tryOnceBoundMs = 10_000 // docs/ARCHITECTURE.md §5: try once ends at 10 000 ms waited before it is picked
+	retryAfterMs   = 5_000  // docs/SPEC.md FR-48: next attempt after 5 s
 )
 
-// precedence is the wait_reason enum in precedence order (ADR-0001 §5.4; common.schema.json order, which
+// precedence is the wait_reason enum in precedence order (docs/ARCHITECTURE.md §5; common.schema.json order, which
 // TestWaitReasonPrecedenceMatchesContract pins).
 var precedence = []contractv1.WaitReason{
 	contractv1.WaitReasonDaemonRecovering,
@@ -222,7 +222,7 @@ func (w *world) advance(t int64) {
 	w.at(t)
 }
 
-// pass runs policy.Pass on a copy of the snapshot, checks determinism, purity and the ADR rules, and applies it.
+// pass runs policy.Pass on a copy of the snapshot, checks determinism, purity and the documented policy rules, and applies it.
 func (w *world) pass() policy.Decisions {
 	w.t.Helper()
 	before := cloneSnapshot(w.s)
@@ -246,7 +246,7 @@ func (w *world) pass() policy.Decisions {
 
 // checkIdempotent: once a pass is applied, a second pass at the same instant with no other input change decides
 // nothing: no timeout, grant or pick, and no published wait change. This is what makes the attribution independent
-// of the pass cadence (FR-39) and the wait status a pure function of the snapshot (ADR-0001 §5.4, G-14): every wait
+// of the pass cadence (FR-39) and the wait status a pure function of the snapshot (docs/SPEC.md FR-39): every wait
 // status a pass publishes is computed on the state after that pass's grants and pick.
 func (w *world) checkIdempotent() {
 	w.t.Helper()
@@ -420,7 +420,7 @@ func (w *world) release(id string) policy.Decisions {
 }
 
 // charge adds a granted lease. Its processes start and use their declared memory, so the next MemAvailable
-// reading is lower by that much (the per-pass reduction of ADR-0001 §5.2, H-4, then holds across passes too).
+// reading is lower by that much (the per-pass reduction of docs/SPEC.md FR-43, then holds across passes too).
 func (w *world) charge(c policy.Charged) {
 	w.s.Charged = append(w.s.Charged, c)
 	w.s.MemAvailableMiB -= c.Need.MemMiB
@@ -439,7 +439,7 @@ func (w *world) cancel(id string) policy.Decisions {
 	return w.pass()
 }
 
-// restart is reclaim phase A at the current clock (ADR-0001 §8): the in-memory preparation is gone, policy.Recover
+// restart is reclaim phase A at the current clock (docs/ARCHITECTURE.md §7): the in-memory preparation is gone, policy.Recover
 // folds each queued lease's crash interval (same boot) or cancels it (reset), and in cgroup mode grants then wait
 // for phase B. The first pass after phase A runs at once (S-14 step 3).
 func (w *world) restart(reset bool) policy.Decisions {
@@ -670,7 +670,7 @@ func reasonNames(rs []policy.Reason) []contractv1.WaitReason {
 	return out
 }
 
-// queueOrder sorts leases by class rank, then seq (ADR-0001 §5.3; FR-30).
+// queueOrder sorts leases by class rank, then seq (docs/SPEC.md FR-30; FR-30).
 func queueOrder(qs []policy.Queued) []policy.Queued {
 	out := slices.Clone(qs)
 	slices.SortFunc(out, func(a, b policy.Queued) int {

@@ -1,9 +1,8 @@
 package acceptance_test
 
-// The contract test of ADR-0001 §15 (§16 row 1): every example under contracts/examples/ goes through the strict
-// decoder that contractv1.Decoders registers for its schema. Valid examples must decode into a generated type and
-// re-encode to semantically equal JSON; invalid examples must be rejected. ADR-0001 names no invalid example that
-// only a schema validator catches, so there are no exceptions: the strict decoders reject every one of them.
+// The contract test for S-16 step 1 in docs/SPEC.md. Every example under contracts/examples/ goes through the
+// strict decoder registered for its schema. Valid examples decode into a generated type and round-trip to
+// semantically equal JSON. The registered decoder must reject every invalid example.
 
 import (
 	"maps"
@@ -15,7 +14,7 @@ import (
 )
 
 // TestRegistryCoversEveryMessageSchema pins the registry: one strict decoder per message schema of contracts/v1.
-// Spec: brief f2-01a item 3; ADR-0001 §15 (contract test); NFR-3 (every message validates against contracts/v1).
+// Spec: brief f2-01a item 3; docs/ARCHITECTURE.md §9 (contract test); NFR-3 (every message validates against contracts/v1).
 func TestRegistryCoversEveryMessageSchema(t *testing.T) {
 	want := messageSchemas(t)
 	got := slices.Sorted(maps.Keys(contractv1.Decoders))
@@ -30,7 +29,7 @@ func TestRegistryCoversEveryMessageSchema(t *testing.T) {
 }
 
 // TestEverySchemaHasExamples keeps the contract test complete: each examples directory names a schema, and each
-// message schema has at least one valid example. Spec: contracts/README.md (layout); ADR-0001 §15; NFR-3.
+// message schema has at least one valid example. Spec: contracts/README.md (layout); docs/ARCHITECTURE.md §9; NFR-3.
 func TestEverySchemaHasExamples(t *testing.T) {
 	schemas := map[string]bool{}
 	for _, name := range schemaFiles(t) {
@@ -54,7 +53,7 @@ func TestEverySchemaHasExamples(t *testing.T) {
 
 // TestValidExamplesDecodeAndRoundTrip is the valid half of the contract test.
 // Spec: brief f2-01a item 3 (decode with unknown fields disallowed, re-encode to semantically equal JSON);
-// ADR-0001 §15; NFR-3; NFR-11.
+// docs/ARCHITECTURE.md §9; NFR-3; NFR-11.
 func TestValidExamplesDecodeAndRoundTrip(t *testing.T) {
 	schemas := loadSchemas(t)
 	typeOf := map[reflect.Type]string{} // generated type -> the schema it decodes
@@ -98,9 +97,8 @@ func TestValidExamplesDecodeAndRoundTrip(t *testing.T) {
 }
 
 // TestInvalidExamplesRejected is the invalid half of the contract test: every invalid-*.json is rejected by the
-// strict decoder of its schema (generated types plus hand-written checks). ADR-0001 §15 lists no invalid example
-// that only a schema validator catches, so none is exempt.
-// Spec: brief f2-01a item 3; ADR-0001 §15; NFR-3; NFR-11.
+// strict decoder of its schema, as required by docs/ARCHITECTURE.md §9.
+// Spec: brief f2-01a item 3; docs/ARCHITECTURE.md §9; NFR-3; NFR-11.
 func TestInvalidExamplesRejected(t *testing.T) {
 	n := 0
 	for _, ex := range loadExamples(t) {

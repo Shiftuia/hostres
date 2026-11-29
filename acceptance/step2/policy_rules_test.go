@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Focused policy rules, one ADR clause per test: admission, weights, queue order, safe first-fit with reservations,
+// Focused policy rules, one policy rule per test: admission, weights, queue order, safe first-fit with reservations,
 // capacity fit (CPU tokens without overcommit, memory budget and live floor, the exclusive GPU), wait reasons and
 // their digest, folding and eligible wait, wait timeouts, grant_preparing, the crash-interval rule, switches and
 // pause. Every pass also goes through checkPass (policy_check_test.go).
@@ -42,9 +42,8 @@ func primary(t *testing.T, w *world, id string) policy.Reason {
 	return rs[0]
 }
 
-// TestWaitReasonPrecedenceMatchesContract: the precedence the tests use is the wait_reason enum order of
-// common.schema.json, which is the order ADR-0001 §5.4 lists. Spec: ADR-0001 §5.4 ("The enum order is the
-// precedence"); FR-35.
+// TestWaitReasonPrecedenceMatchesContract checks that the wait_reason enum in common.schema.json
+// uses the precedence listed in docs/ARCHITECTURE.md §5. See also FR-35.
 func TestWaitReasonPrecedenceMatchesContract(t *testing.T) {
 	got, ok := stringList(dig(loadSchema(t, "common.schema.json"), "$defs", "wait_reason", "enum"))
 	if !ok {
@@ -61,7 +60,7 @@ func TestWaitReasonPrecedenceMatchesContract(t *testing.T) {
 
 // TestAdmit: the enqueue rules. cpu > C, mem > B, or a GPU on a host without one → infeasible; interactive from a
 // tenant other than variants → class_not_allowed; everything else is enqueued (nil), whatever is charged now.
-// Spec: ADR-0001 §5.2; FR-11, FR-12; contracts/README.md (switch cpu_capacity_tokens).
+// Spec: docs/ARCHITECTURE.md §5; FR-11, FR-12; contracts/README.md (switch cpu_capacity_tokens).
 func TestAdmit(t *testing.T) {
 	base := newWorld(t, contractv1.ModeSlots).s
 	base.CPUCapacity = 6
@@ -106,7 +105,7 @@ func deref(r *contractv1.EndReason) string {
 
 // TestRankAndWeights: class rank interactive 0 < prod 1 < work 2 < bg 3; CPUWeight = clamp(tokens × 100, 1, 10000)
 // with 100 for a lease without tokens; MemoryHigh = mem, MemoryMax = ⌈mem × pct / 100⌉, both 0 (unset) for mem 0.
-// Spec: ADR-0001 §4; FR-30, FR-40, FR-42.
+// Spec: docs/ARCHITECTURE.md §1; FR-30, FR-40, FR-42.
 func TestRankAndWeights(t *testing.T) {
 	for class, want := range classRank {
 		if got := policy.Rank(class); got != want {
@@ -135,7 +134,7 @@ func TestRankAndWeights(t *testing.T) {
 }
 
 // TestQueueOrderClassThenSeq: decisions list queued leases in class rank order, then seq, whatever the snapshot's
-// slice order; inside a class the first to fit is granted first. Spec: ADR-0001 §5.3; FR-30; NFR-6 (total order).
+// slice order; inside a class the first to fit is granted first. Spec: docs/SPEC.md FR-30; FR-30; NFR-6 (total order).
 func TestQueueOrderClassThenSeq(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("H", need(work, faro, 12, 0, false), nil)
@@ -163,7 +162,7 @@ func TestQueueOrderClassThenSeq(t *testing.T) {
 // W holds 8 tokens. I (interactive, 6 tokens, 6 GiB, GPU) does not fit on CPU: primary cpu_capacity, short_by 2,
 // blocked_by [W]; as an interactive request it reserves cpu, mem and gpu, so later memory-only, GPU-only and
 // cpu-only requests wait reserved_for_earlier on that kind although each of them fits. When W ends, I is granted
-// first, in the same pass. Spec: S-1 steps 2 and 6; FR-32, FR-33, FR-35; ADR-0001 §5.4 (H-4).
+// first, in the same pass. Spec: S-1 steps 2 and 6; FR-32, FR-33, FR-35; docs/SPEC.md FR-32.
 func TestSafeFirstFitAndInteractiveReservation(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("W", need(work, faro, 8, 0, false), nil)
@@ -190,7 +189,7 @@ func TestSafeFirstFitAndInteractiveReservation(t *testing.T) {
 
 // TestFirstFitPassesABlockedRequest: a request that fits and needs no reserved kind is granted in the same pass
 // even behind a blocked earlier one; a request needing a kind the blocked one does not fit on waits
-// reserved_for_earlier. Spec: FR-33, FR-32; ADR-0001 §5.4 (B1).
+// reserved_for_earlier. Spec: FR-33, FR-32; docs/SPEC.md FR-32.
 func TestFirstFitPassesABlockedRequest(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("H", need(work, faro, 0, 0, true), nil) // holds the GPU
@@ -209,7 +208,7 @@ func TestFirstFitPassesABlockedRequest(t *testing.T) {
 }
 
 // TestCPUCapacityNoOvercommit: grants never take Σ charged tokens above C; a lowered capacity switch holds new
-// grants even while the old charges exceed it, and raising it grants in the same pass. Spec: ADR-0001 §5.1, §10;
+// grants even while the old charges exceed it, and raising it grants in the same pass. Spec: docs/ARCHITECTURE.md §5, docs/SPEC.md FR-70–FR-72;
 // FR-43, FR-71; NFR-6 (Σ charged ≤ capacity).
 func TestCPUCapacityNoOvercommit(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
@@ -238,7 +237,7 @@ func TestCPUCapacityNoOvercommit(t *testing.T) {
 }
 
 // TestMemoryBudgetAndLiveFloor: memory fits when need ≤ B − Σ charged and MemAvailable, reduced by each grant of the
-// same pass, stays at or above the live floor. Spec: ADR-0001 §5.1, §5.2 (H-4); FR-43.
+// same pass, stays at or above the live floor. Spec: docs/SPEC.md FR-43.
 func TestMemoryBudgetAndLiveFloor(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.s.MemBudgetMiB = 10_000
@@ -266,7 +265,7 @@ func TestMemoryBudgetAndLiveFloor(t *testing.T) {
 }
 
 // TestExclusiveGPU: at most one charged lease holds the GPU; a waiter shows gpu_held blocked by the holder with
-// eta from its max_hold_s; when the holder ends the waiter is granted in the same pass. Spec: ADR-0001 §5.2, §6;
+// eta from its max_hold_s; when the holder ends the waiter is granted in the same pass. Spec: docs/ARCHITECTURE.md §5;
 // FR-35, FR-50; NFR-6 (at most one GPU holder); NFR-8.
 func TestExclusiveGPU(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
@@ -296,7 +295,7 @@ func TestExclusiveGPU(t *testing.T) {
 
 // TestGPULockDelaySlotsOnly: in slots mode no GPU grant happens before the lock delay ends (waiters show
 // gpu_lock_delay, and the policy asks for a pass at its end); cgroup mode ignores the delay. Spec: FR-51;
-// ADR-0001 §5.2 (H-6), §7.2 (slots mode).
+// docs/SPEC.md FR-51, S-2e.
 func TestGPULockDelaySlotsOnly(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.s.GPULockDelayUntilMs = 15_000
@@ -321,7 +320,7 @@ func TestGPULockDelaySlotsOnly(t *testing.T) {
 }
 
 // TestInteractiveTenantLimit: over interactive_max_per_tenant concurrent interactive leases, a fitting request waits
-// interactive_tenant_limit. Spec: ADR-0001 §5.2; FR-37.
+// interactive_tenant_limit. Spec: docs/SPEC.md FR-37.
 func TestInteractiveTenantLimit(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("V1", need(interactive, variants, 2, 0, false), nil)
@@ -340,7 +339,7 @@ func TestInteractiveTenantLimit(t *testing.T) {
 
 // TestPauseSkipsClassAndResumes: a paused class gets no grants and its requests wait class_paused; the walk skips it,
 // so it reserves nothing and lower classes still get the capacity; holders are untouched; on resume the request is
-// considered again; eligible wait excludes the paused time. Spec: ADR-0001 §5.4 ("Skip paused classes"), §10;
+// considered again; eligible wait excludes the paused time. Spec: docs/SPEC.md FR-32/FR-70, FR-70–FR-72;
 // FR-31, FR-70; contracts/README.md (pause_<class>).
 func TestPauseSkipsClassAndResumes(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
@@ -372,8 +371,7 @@ func TestPauseSkipsClassAndResumes(t *testing.T) {
 		contractv1.WaitReasonClassPaused: 30_000, cpuC: 20_000})
 }
 
-// TestPausedInteractiveReservesNothing: a paused interactive request does not reserve its kinds. Spec: ADR-0001
-// §5.4 ("Skip paused classes"; the interactive reservation applies to requests the walk visits); FR-70.
+// TestPausedInteractiveReservesNothing: a paused interactive request does not reserve its kinds. Spec: docs/ARCHITECTURE.md §5 ("Skip paused classes"; the interactive reservation applies to requests the walk visits); FR-70.
 func TestPausedInteractiveReservesNothing(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.s.Paused[interactive] = true
@@ -385,7 +383,7 @@ func TestPausedInteractiveReservesNothing(t *testing.T) {
 }
 
 // TestEligibleWaitLiveAndNeverNegative: eligible wait = waited − class_paused, counting the unfolded time since the
-// mark under the current primary; never negative. Spec: FR-31; ADR-0001 §5.4.
+// mark under the current primary; never negative. Spec: FR-31; docs/ARCHITECTURE.md §5.
 func TestEligibleWaitLiveAndNeverNegative(t *testing.T) {
 	paused := []policy.Reason{{Reason: contractv1.WaitReasonClassPaused, BlockedBy: []string{}}}
 	q := policy.Queued{ID: "Q", Seq: 1, Need: need(work, faro, 1, 0, false), MarkMs: 10_000, Published: paused,
@@ -406,7 +404,7 @@ func TestEligibleWaitLiveAndNeverNegative(t *testing.T) {
 }
 
 // TestWaitDigestIgnoresPositionAndETA: a change of position or ETA alone publishes nothing; a change of reason or
-// blocked_by does, folding the time since the mark under the previous primary. Spec: ADR-0001 §5.4 (G-14, H-12);
+// blocked_by does, folding the time since the mark under the previous primary. Spec: docs/SPEC.md FR-36/FR-39;
 // FR-36, FR-39.
 func TestWaitDigestIgnoresPositionAndETA(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
@@ -440,7 +438,7 @@ func TestWaitDigestIgnoresPositionAndETA(t *testing.T) {
 }
 
 // TestFoldsAreCadenceIndependent: extra passes with no input change publish nothing and fold nothing, so the same
-// events and clock readings give the same attribution whatever the pass cadence. Spec: FR-39; ADR-0001 §5.4
+// events and clock readings give the same attribution whatever the pass cadence. Spec: FR-39; docs/ARCHITECTURE.md §5
 // (G-14); NFR-5.
 func TestFoldsAreCadenceIndependent(t *testing.T) {
 	run := func(extra []int64) map[contractv1.WaitReason]int64 {
@@ -477,7 +475,7 @@ func TestFoldsAreCadenceIndependent(t *testing.T) {
 }
 
 // TestWaitTimeout: a lease whose waited time reaches wait_timeout_s × 1000 is timed out in the pass at that time
-// (the policy asks for it with NextMs), not before; an unbounded lease never is. Spec: FR-14; ADR-0001 §5.4 (V-1);
+// (the policy asks for it with NextMs), not before; an unbounded lease never is. Spec: FR-14; docs/SPEC.md FR-14;
 // FR-34.
 func TestWaitTimeout(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
@@ -504,7 +502,7 @@ func TestWaitTimeout(t *testing.T) {
 }
 
 // TestTryOnceSlots: in slots mode a try-once request that fits is granted in its first pass and one that does not
-// fit is timed out in it. Spec: FR-14; ADR-0001 §5.4 (try once); contracts example lease/try-once-timed-out.
+// fit is timed out in it. Spec: FR-14; docs/SPEC.md FR-14; contracts example lease/try-once-timed-out.
 func TestTryOnceSlots(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("H", need(work, faro, 10, 0, false), nil)
@@ -518,7 +516,7 @@ func TestTryOnceSlots(t *testing.T) {
 }
 
 // TestOwnPreparationNeverTimesOut: a lease being prepared is never timed out, whatever its timeout; others waiting
-// grant_preparing behind it are, when due. Spec: FR-14, FR-33, FR-49; ADR-0001 §5.4 (V-1), §7.1.
+// grant_preparing behind it are, when due. Spec: FR-14, FR-33, FR-49; docs/SPEC.md FR-14, docs/ARCHITECTURE.md §6.
 func TestOwnPreparationNeverTimesOut(t *testing.T) {
 	w := newWorld(t, contractv1.ModeCgroup)
 	if d := w.submit("A", need(work, faro, 1, 0, false), ptr(1)); d.Prepare != "A" {
@@ -545,7 +543,7 @@ func TestOwnPreparationNeverTimesOut(t *testing.T) {
 // TestCgroupOnePreparationAtATime: in cgroup mode a pass picks at most one request, the first grantable in queue
 // order; fitting requests behind it wait grant_preparing blocked by it; no pick while recovering or with enforcement
 // down (they wait daemon_recovering or enforcement_unavailable); a failed preparation gates that request for 5 s.
-// Spec: FR-33, FR-48, FR-49, FR-63, FR-77; ADR-0001 §7.1, §8, §9.
+// Spec: FR-33, FR-48, FR-49, FR-63, FR-77; docs/ARCHITECTURE.md §6, §7, docs/SPEC.md (Modes and hosts).
 func TestCgroupOnePreparationAtATime(t *testing.T) {
 	w := newWorld(t, contractv1.ModeCgroup)
 	w.s.EnforcementDown = true
@@ -583,7 +581,7 @@ func TestCgroupOnePreparationAtATime(t *testing.T) {
 
 // TestRecoverCrashFold: reclaim phase A in the same boot folds each queued lease's now − mark under
 // daemon_recovering (existing rows kept, the new mark is now); after a reset it cancels them and folds nothing.
-// Spec: ADR-0001 §5.4 (crash interval, V-12), §8 phase A; FR-39, FR-61.
+// Spec: docs/SPEC.md S-14, docs/ARCHITECTURE.md §7; FR-39, FR-61.
 func TestRecoverCrashFold(t *testing.T) {
 	qs := []policy.Queued{
 		{ID: "A", Seq: 1, Need: need(work, faro, 2, 0, false), MarkMs: 1_000,
@@ -609,7 +607,7 @@ func TestRecoverCrashFold(t *testing.T) {
 }
 
 // TestExitFold: a lease leaving the queue outside a pass (grant commit, cancel, session end) folds now − mark under
-// its previous primary reason. Spec: ADR-0001 §5.4 ("it folds again when the lease leaves the queue"); FR-39, FR-88.
+// its previous primary reason. Spec: docs/SPEC.md FR-39; FR-39, FR-88.
 func TestExitFold(t *testing.T) {
 	q := policy.Queued{ID: "Q", Seq: 3, Need: need(work, faro, 2, 0, false), MarkMs: 4_000,
 		Folded: map[contractv1.WaitReason]int64{cpuC: 1_000}, Published: []policy.Reason{{Reason: contractv1.WaitReasonGPUHeld}}}
@@ -619,7 +617,7 @@ func TestExitFold(t *testing.T) {
 }
 
 // TestClientCancelConservesWait: a queued lease cancelled by its client leaves with Σ wait_ms_by_reason equal to its
-// queued time. Spec: FR-26, FR-39, FR-88; ADR-0001 §3 (terminal view carries waited_ms).
+// queued time. Spec: FR-26, FR-39, FR-88; docs/SPEC.md FR-26.
 func TestClientCancelConservesWait(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.hold("H", need(work, faro, 12, 0, false), nil)

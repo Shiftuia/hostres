@@ -641,7 +641,7 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 	}
 }
 
-// runPhaseA commits reclaim phase A in a single store.Write transaction (ADR-0001 §8).
+// runPhaseA commits reclaim phase A in a single store.Write transaction (docs/ARCHITECTURE.md §7).
 // Decision-relevant meminfo and cgroupfs facts are sampled synchronously in this turn (D-097, 0018).
 func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerProbeResult) (hostFacts, error) {
 	facts, err := readPhaseAHostFacts(d.cfg.Mode, bootID, d.opts.ProcFS, d.opts.DevFS, d.opts.CgroupFS)
@@ -856,7 +856,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				leasesEnded++
 			}
 
-			// Charged leases end expired(host_reboot) with reset receipts (ADR-0001 §13, S-13, FR-61).
+			// Charged leases end expired(host_reboot) with reset receipts (docs/ARCHITECTURE.md §7, S-13, FR-61).
 			// On same-boot manager_restarted, held_ms uses the boot clock; on new_boot, wall difference clamped at 0.
 			for _, l := range activeLeases {
 				st := contractv1.LeaseState(l.State)
@@ -995,7 +995,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 						leasesEnded++
 						continue
 					}
-					// Keep hold_overdue and lease_zombie alert rearming separate from usage accounting (ADR-0001 §2, R4-2).
+					// Keep hold_overdue and lease_zombie alert rearming separate from usage accounting (docs/ARCHITECTURE.md §§3–4, R4-2).
 					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted && l.MaxHoldS.Valid && !l.HoldOverdueAlertedAtMs.Valid {
 						heldWall := max(int64(0), nowWallMs-l.GrantedAtMs.Int64)
 						ws.grantedAlerts[l.ID] = grantedAlertInfo{
@@ -1098,7 +1098,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				}
 			}
 
-			// Fold crash interval under daemon_recovering via policy.Recover (ADR-0001 §5.4, S-14).
+			// Fold crash interval under daemon_recovering via policy.Recover (docs/ARCHITECTURE.md §5, S-14).
 			recovered := policy.Recover(queued, nowBootMs, false)
 			for _, rec := range recovered {
 				if rec.Fold.Ms > 0 {
@@ -1485,7 +1485,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			}
 		}
 
-		// 1. Clock divergence check (ADR-0001 §2 Clock, S-10).
+		// 1. Clock divergence check (docs/ARCHITECTURE.md §4, S-10).
 		expectedWall := next.clockAnchorWallMs + (nowBootMs - next.clockAnchorBootMs)
 		div := nowWallMs - expectedWall
 		if div > clockDivergenceThresholdMs || div < -clockDivergenceThresholdMs {
@@ -1671,7 +1671,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			return err
 		}
 
-		// 6. Retention GC (ADR-0001 §14, README rule 9).
+		// 6. Retention GC (docs/ARCHITECTURE.md §8, README rule 9).
 		if nowBootMs-next.lastGCBootMs >= gcIntervalMs {
 			if err := runRetentionGCTx(ctx, tx, nowWallMs-retentionMs, &next); err != nil {
 				return err
@@ -2820,7 +2820,7 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 					leaseState: st,
 				})
 			}
-			// 2. Slice verification check (ADR-0001 §7.2 V-13, D-102): unverified or enforcement_failed slice answers 503 with NO event.
+			// 2. Slice verification check (docs/SPEC.md FR-20, D-102): unverified or enforcement_failed slice answers 503 with NO event.
 			if !leaseRow.VerifiedEpoch.Valid || leaseRow.VerifiedEpoch.Int64 != d.ws.epoch ||
 				leaseRow.EnforcementFailed != 0 || d.isConfirmBlockedInMem(leaseRow.ID) {
 				return writerResp{apiErr: &apiError{

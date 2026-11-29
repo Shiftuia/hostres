@@ -194,7 +194,7 @@ func holderIDsAndEta(holders []holder) ([]string, *int64) {
 	return ids, &maxEta
 }
 
-// Pass runs one pure scheduler pass over snapshot s at boot clock nowMs (ADR-0001 §5.4, §7.1).
+// Pass runs one pure scheduler pass over snapshot s at boot clock nowMs (docs/ARCHITECTURE.md §5, §6).
 func Pass(s Snapshot, nowMs int64) Decisions {
 	order := sortedQueued(s.Queued)
 	charged := sortedCharged(s.Charged)
@@ -221,7 +221,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 
 	state := newAllocState(s, charged, prePrepQueued)
 
-	// Phase 1: evaluate due timeouts and failed try-once preparations before picks (ADR-0001 §5.4,
+	// Phase 1: evaluate due timeouts and failed try-once preparations before picks (docs/ARCHITECTURE.md §5,
 	// FR-14, S-8d, R3-2, R3-5). Capture each Phase 1 timeout's kept wait against the pre-grant state
 	// so it never names a lease granted/picked later in this pass, and retains its published
 	// historical blocker if that blocker released on this exact tick.
@@ -267,7 +267,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 		}
 	}
 
-	// Phase 2: safe first-fit walk in queue order (ADR-0001 §5.4, FR-32, FR-33, R3-1).
+	// Phase 2: safe first-fit walk in queue order (docs/ARCHITECTURE.md §5, FR-32, FR-33, R3-1).
 	granted := make(map[string]bool)
 	pickedID := prePrepID
 	pickedStartedMs := prePrepStartedMs

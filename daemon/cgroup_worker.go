@@ -455,7 +455,7 @@ func hasNonEmptyConsistsOf(props map[string]any) bool {
 	return false
 }
 
-// inspectAndCorrectSliceDBus runs ADR-0001 §7.1 step 3 over D-Bus only (D-097, D-102):
+// inspectAndCorrectSliceDBus runs the limit inspection and correction from docs/ARCHITECTURE.md §6 over D-Bus only (D-097, D-102):
 // GetUnitProperties; if loaded+active with wrong properties (or forceSet on a kernel-limit mismatch),
 // SetUnitProperties once (when allowCorrect) then GetUnitProperties again.
 func (d *Daemon) inspectAndCorrectSliceDBus(
@@ -1269,7 +1269,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		failOp = contractv1.EnforcementPayloadOperationStartUnit
 		failErr = "preparation timed out waiting for slice cleanup"
 	} else {
-		// Step 2 (ADR-0001 §7.1, pinned rule 9): StartTransientUnit + job wait within the 8 s start budget.
+		// Step 2 (docs/ARCHITECTURE.md §6, pinned rule 9): StartTransientUnit + job wait within the 8 s start budget.
 		startCtx, startTimedOut, releaseStart := withBootDeadlineCtx(prepCtx, d.opts.Clock, startDeadlineMs)
 		jobCh := make(chan string, 1)
 		_, startErr := d.opts.Systemd.StartTransientUnit(startCtx, task.sliceName, "replace", want.props, jobCh)
@@ -1291,7 +1291,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager disconnected"}})
 			return
 		} else if errors.Is(startErr, ErrUnitExists) {
-			// Adopt an existing slice left by an earlier attempt (ADR-0001 §7.1 step 2, S-3e).
+			// Adopt an existing slice left by an earlier attempt (docs/SPEC.md S-3, S-3e).
 		} else if startTimedOut.Load() || prepTimedOut.Load() {
 			failOp = contractv1.EnforcementPayloadOperationJobWait
 			failErr = startErr.Error()
