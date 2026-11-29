@@ -3719,7 +3719,7 @@ func (d *Daemon) refreshAlertsFromData(
 		}
 	}
 	if len(ws.orphanCharges) > 0 {
-		// K-7: a charged orphan also needs the 10 s pass to release its capacity once it empties.
+		// A charged orphan also needs the 10 s pass to release its capacity once it empties.
 		ws.hasChargedLeases = true
 	}
 	if !hadCharged && ws.hasChargedLeases {

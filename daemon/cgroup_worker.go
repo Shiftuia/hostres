@@ -803,8 +803,9 @@ func (d *Daemon) cgroupWorkerLoop() {
 		}
 	}
 
-	// The first steady-state pass runs as soon as reclaim_done commits. It also covers every orphan
-	// recovery kept charged; later orphan changes belong to the live reconcile.
+	// The first steady-state pass runs as soon as reclaim_done commits and covers every orphan recovery
+	// recorded. After it, each 10 s pass covers the charged orphans too, so a charged orphan that empties
+	// frees its capacity within one pass; only an uncharged orphan waits for the 10 min live reconcile.
 	var orphans []string
 	if snap := d.snap.Load(); snap != nil {
 		for _, u := range snap.unleasedSlices {
@@ -1139,7 +1140,8 @@ func (d *Daemon) runPhaseBOnce() bool {
 	}
 }
 
-// withChargedOrphans adds every charged orphan slice to names, sorted and without duplicates (K-7).
+// withChargedOrphans adds every charged orphan slice to names, sorted and without duplicates: a charged
+// orphan holds capacity, so it must not wait for the 10 min reconcile once it empties.
 func withChargedOrphans(names []string, charges map[string]orphanCharge) []string {
 	seen := make(map[string]bool, len(names)+len(charges))
 	for _, n := range names {
@@ -1156,7 +1158,7 @@ func withChargedOrphans(names []string, charges map[string]orphanCharge) []strin
 }
 
 // runPeriodicReinspectOnce is the steady-state pass: every charged lease, then the given orphans and
-// every charged orphan (K-7), one unit at a time, each committed before the next is read. It runs right after reclaim_done and then
+// every charged orphan, one unit at a time, each committed before the next is read. It runs right after reclaim_done and then
 // every 10 s.
 func (d *Daemon) runPeriodicReinspectOnce(orphans ...string) {
 	snap := d.snap.Load()

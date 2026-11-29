@@ -127,7 +127,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	stopAcquire()
 	code = runCommand(cmd, "hostres run", stderr, signals, serviceUnit)
 	if code == 0 && serviceUnit != "" {
-		// A unit stop can kill hostres exec before it confirms; systemd then reports exit 0 (K-1).
+		// A unit stop can kill hostres exec before it confirms; systemd then reports exit 0, so a
+		// missing confirmed_at is what shows the command never ran.
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		view, err := lease.Refresh(readCtx)
 		cancel()
