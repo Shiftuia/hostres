@@ -41,7 +41,7 @@ func ctxT(t testing.TB) context.Context {
 func openFaro(t testing.TB, c *client.Client, ttl int) *client.Session {
 	t.Helper()
 	tok := contractv1.Secret(tenantTokens["faro"])
-	s, err := c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: contractv1.TenantFaro, Holder: "faro", TTLS: ttl, TenantToken: &tok})
+	s, err := c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: "faro", Holder: "faro", TTLS: ttl, TenantToken: &tok})
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestClientTypedErrors(t *testing.T) {
 	wantCode(t, err, contractv1.ErrorCodeLeaseReleased)
 
 	bad := contractv1.Secret(strings32('b'))
-	_, err = c.OpenSession(ctx, contractv1.SessionOpen{Tenant: contractv1.TenantFaro, Holder: "faro", TenantToken: &bad})
+	_, err = c.OpenSession(ctx, contractv1.SessionOpen{Tenant: "faro", Holder: "faro", TenantToken: &bad})
 	wantCode(t, err, contractv1.ErrorCodeUnauthorized)
 
 	if err := s.Close(ctx, contractv1.OutcomeSuccess); err != nil {

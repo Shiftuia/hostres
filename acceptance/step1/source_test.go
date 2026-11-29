@@ -254,15 +254,15 @@ func TestSchemaEnumsAreTypedConstants(t *testing.T) {
 	}
 }
 
-// sharedEnums are the common.schema.json enums that package policy uses (Class, Tenant, Mode, Resource,
+// sharedEnums are the common.schema.json enums that package policy uses (Class, Mode, Resource,
 // WaitReason, EndReason in Go). They live in the leaf contractv1/enum.
-var sharedEnums = []string{"class", "tenant", "mode", "resource", "wait_reason", "end_reason"}
+var sharedEnums = []string{"class", "mode", "resource", "wait_reason", "end_reason"}
 
 // TestSharedEnumsLiveInLeafPackage: the enums that package policy shares with the contract are declared in the
 // validator-free leaf package contractv1/enum, and contractv1 aliases them.
 //   - contractv1/enum has non-test Go files. They import nothing from this module, nothing whose path names
 //     jsonschema, and no os, io, net or regexp package (step 2's TestPolicyDepsArePure checks the whole closure).
-//   - For each of class, tenant, mode, resource, wait_reason and end_reason in common.schema.json $defs, the leaf
+//   - For each of class, mode, resource, wait_reason and end_reason in common.schema.json $defs, the leaf
 //     declares a named type whose string constants are exactly the enum values.
 //   - contractv1 declares a type alias (`type X = enum.T`) for each of those leaf types, so contractv1.Class and
 //     the leaf type are one type and callers of contractv1 keep compiling.

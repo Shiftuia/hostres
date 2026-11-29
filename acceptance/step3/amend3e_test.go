@@ -360,7 +360,7 @@ func TestClientRetryAfterDelivery(t *testing.T) {
 		var s *client.Session
 		d := newDriver(t, h.clk, true) // a backoff wait, if any, is driven, so a blind retry shows as a 2nd request
 		d.start(func() (err error) {
-			s, err = c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: contractv1.TenantFaro, Holder: "faro", TTLS: 300, TenantToken: &tok})
+			s, err = c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: "faro", Holder: "faro", TTLS: 300, TenantToken: &tok})
 			return err
 		})
 		d.until(nil)

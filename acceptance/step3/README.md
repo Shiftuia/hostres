@@ -136,7 +136,7 @@ The tests also pin these details of the slots API and client.
 7. **Health and crash-only on failed commits (D-093, amendment 4a8).**
    - After a failed writer commit, the daemon stops crash-only: `Daemon.Run` returns a non-nil fatal error, the daemon stops serving (requests receive 503 `daemon stopping` or a closed connection), and nothing is granted after the failure. A fresh daemon on the same database recovers the committed state with `status` `ok` and `db_writable` `ok`.
    - On a fresh slots daemon with these fakes, no check is `failed` and the status is `ok`.
-   - After a wall/boot divergence over 2 s, `clock_monotonic` is `failed`, and one `clock_rebased` is committed at the latest by the next call.
+   - After a wall-clock step, health stays `ok` and no check is `failed`. There is no `clock_monotonic` check and no `clock_rebased` event (D-109).
 8. **Long-poll.** `wait_s` runs on the daemon's boot clock.
 9. **GC timing.** GC is due once 24 h of boot clock have passed since the last run, or since the start.
 10. **Slots lock delay** (FR-51). It starts only when a GPU lease ends `expired`. It lasts until that lease's `ended_at` + `gpu_lock_delay_s`, and `status.capacity.gpu.lock_delay_until` shows it. A clean release has no delay.
@@ -150,7 +150,7 @@ The tests also pin these details of the slots API and client.
 | `TestS5CancelBySessionAndRequestID` (5a, 5b, 5c) | scenarios_test.go | **S-5**; FR-10, FR-15, FR-24 |
 | `TestS6VariantsReplayAfterLostReply` | scenarios_test.go | **S-6**; FR-10, FR-14 |
 | `TestS7RequestIDReusedInNewSession` | scenarios_test.go | **S-7**; FR-3, FR-10, FR-25 |
-| `TestS10BackwardWallClockStep` (7 points) | scenarios_test.go | **S-10**; docs/ARCHITECTURE.md §4; FR-4, FR-7, FR-14, FR-38 |
+| `TestS10BackwardWallClockStep` (7 points; deadlines and waits unchanged, every commit succeeds, no divergence event) | scenarios_test.go | **S-10**; docs/ARCHITECTURE.md §4; FR-4, FR-7, FR-14, FR-38 |
 | `TestS11TerminalEventsCarryUsage` (4 holding paths, queued endings, invalid examples) | scenarios_test.go | **S-11** steps 1–3 without draining; FR-26, FR-65, FR-87, FR-91 |
 | `TestClientProjectionReadsTheViewOnATrigger` | client_test.go | **S-11 step 4**; docs/ARCHITECTURE.md §8; FR-26 |
 | `TestS12LookupByRequestAfterLostSubmit` (steps 1–4, 12b–12e) | scenarios_test.go | **S-12**; FR-25, FR-27; NFR-14 |
@@ -171,6 +171,8 @@ The tests also pin these details of the slots API and client.
 | `TestEventStreamAndCursor` | api_test.go | docs/ARCHITECTURE.md §8; FR-9, FR-86 |
 | `TestSlotsGrant` | api_test.go | FR-13, FR-44, FR-78, FR-79 |
 | `TestReplayIsCanonicalAfterDefaults`, `TestEnqueueRules` | api_test.go | FR-10, FR-11, FR-12 |
+| `TestArbitraryTenantWithTokenFile`, `TestTenantNeedsItsTokenFile`, `TestAdhocInteractiveIsRejectedAndStored` | tenants_test.go | FR-2, FR-12, FR-37; D-109 (criteria 13, 14) |
+| `TestDaemonLogsJSONLines` | logging_test.go | FR-92; D-109 (criterion 15) |
 | `TestClientSessionAndLease` | client_test.go | FR-96, FR-44; docs/ARCHITECTURE.md §3 |
 | `TestClientTypedErrors` | client_test.go | docs/ARCHITECTURE.md §3 (typed errors) |
 | `TestClientReplayAndCancelByRequest` | client_test.go | replay idempotency; FR-10, FR-24 |
@@ -202,6 +204,17 @@ Slots mode never enters `draining`, so each step that depends on a populated sli
 | S-11 | The holding paths are `granted→released` (client release and session close), `granted→expired` (session expiry and host reboot), plus the queued endings and steps 3–4. The `draining` paths and `draining→revoked` are step 4. |
 | S-13 | Steps 1–3, with L granted and confirmed; D (draining) is step 4. |
 | S-14 | Steps 1–3 and 14b–14d, with real restarts. |
+
+## Amendment D-109 (free tenant names, no clock_rebased, slog logs)
+Criteria 13 to 15 extend the pinned semantics above. Tests are written before the code and are expected to fail until it exists.
+13. **Free tenant names (FR-2).** Tenants are plain strings in the tests. A session open for any name other than `adhoc` needs the token file `$STATE_DIR/tokens/<tenant>`.
+    - A made-up tenant (`reports`) with a token file and the right token opens a session. Its `session.tenant`, its `sessions.tenant` row, its leases' view and `leases.tenant` row, and the `session_opened` event payload carry that name.
+    - Interactive from `reports` is a normal request: granted when it fits, and queued with `interactive_tenant_limit` when the tenant already holds `interactive_max_per_tenant` interactive leases. The limit is keyed by the tenant name (FR-37).
+    - An unknown tenant, a wrong token, and a name containing `/`, a backslash or `.` (`a.b`, `.hidden`, `..`, `sub/x`, `../outside`, `/etc/passwd`, `a\b`, including names for which such a file exists) get 401 `unauthorized`. A 256-byte name gets 401, or 400 from the 64-character schema bound. In every case no `sessions` row and no `session_opened` event is added.
+14. **Adhoc and interactive (FR-12).** Tenant `adhoc` (no token) requesting `interactive` gets 422 `lease_rejected` with a stored lease `rejected(class_not_allowed)`, also on replay (same lease id). `faro`, `variants`, `video-studio` and `reports` are not rejected for `interactive`. `adhoc` may use every other class.
+15. **Logs (FR-92).** The daemon logs JSON lines through `log/slog`. Stub API: `daemon.Options.Logger *slog.Logger` (nil means the daemon's own handler on stderr). With a logger injected: every line is one JSON object with `level` and `msg`; one line mentions the start; each committed event has exactly one line carrying its `seq`, `epoch` and, where the event has them, `lease_id`, `lease_seq` and `session_id`; an injected commit failure logs one `ERROR` line with `commit` in `msg` and one `ERROR` line with `fatal` in `msg`. The `ts` member and stderr as the destination are checked on the real binary in step 5 (`TestDaemonLogsJSONLinesToStderr`). The harness sets the option by reflection (`setLogger`), so the package compiles before the field exists.
+
+S-10 no longer asserts `clock_rebased`: its helper `checkRebased` is gone, and the five wall-step points, the TTL and wait-timeout points and S-14d keep their deadline, wait and usage assertions.
 
 ## Not covered here (later steps)
 - cgroup mode, `not_placed`, `draining`, phase B, slices, receipts measured from cgroupfs, and the GPU scan of `/proc/*/fd`: step 4.

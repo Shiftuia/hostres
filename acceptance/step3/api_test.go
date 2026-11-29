@@ -866,11 +866,13 @@ func TestReplayIsCanonicalAfterDefaults(t *testing.T) {
 }
 
 // TestEnqueueRules: requests that can never fit, or that use a class the tenant may not, are stored rejected and
-// answered lease_rejected, also on replay. Spec: docs/ARCHITECTURE.md §5; FR-11, FR-12; lease/rejected-infeasible.
+// answered lease_rejected, also on replay. Only tenant adhoc may not use interactive (FR-12, D-109); every tenant with
+// a token may. Spec: docs/ARCHITECTURE.md §5; FR-11, FR-12; lease/rejected-infeasible.
 func TestEnqueueRules(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
 	v := h.open("variants", 600)
+	ad := h.open("adhoc", 600)
 	for _, c := range []struct {
 		s      sess
 		req    map[string]any
@@ -878,7 +880,7 @@ func TestEnqueueRules(t *testing.T) {
 	}{
 		{f, leaseReq("cpu", "work", 13, 0, "none"), "infeasible"},
 		{f, leaseReq("mem", "work", 1, 37889, "none"), "infeasible"},
-		{f, leaseReq("cls", "interactive", 1, 0, "none"), "class_not_allowed"},
+		{ad, leaseReq("cls", "interactive", 1, 0, "none"), "class_not_allowed"},
 	} {
 		r := h.submit(c.s, c.req)
 		wantErr(t, r, "lease_rejected")
@@ -893,6 +895,10 @@ func TestEnqueueRules(t *testing.T) {
 	}
 	ok := h.submitOK(v, leaseReq("vi", "interactive", 6, 6144, "exclusive"))
 	wantState(t, ok, "granted", "")
+	fi := h.submitOK(f, leaseReq("fi", "interactive", 1, 0, "none")) // faro may ask for interactive now (FR-12)
+	if fi["state"] == "rejected" {
+		t.Fatalf("interactive from faro was rejected: %s", dump(fi))
+	}
 
 	nog := newStoppedHarness(t)
 	nog.gpu = false

@@ -63,8 +63,16 @@ var classRank = map[contractv1.Class]int{
 
 func ptr[T any](v T) *T { return &v }
 
-func need(class contractv1.Class, tenant contractv1.Tenant, cpu int, mem int64, gpu bool) policy.Need {
-	return policy.Need{Class: class, Tenant: tenant, CPU: cpu, MemMiB: mem, GPU: gpu}
+func need(class contractv1.Class, tenant string, cpu int, mem int64, gpu bool) policy.Need {
+	n := policy.Need{Class: class, CPU: cpu, MemMiB: mem, GPU: gpu}
+	setTenant(&n, tenant)
+	return n
+}
+
+// setTenant sets Need.Tenant by reflection so the tests compile whether the field is the old enum type or a plain
+// string (D-109: tenant is a free string). Remove it once the field is a string.
+func setTenant(n *policy.Need, tenant string) {
+	reflect.ValueOf(n).Elem().FieldByName("Tenant").SetString(tenant)
 }
 
 // ended records how a lease left the queue.

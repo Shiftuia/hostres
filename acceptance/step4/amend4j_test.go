@@ -338,7 +338,7 @@ func TestLateStopJobKeepsReplacementCharged(t *testing.T) {
 // would still have zero committed warnings when it reads the final lease.
 // The probe uses an independent SQLite reader and never needs a writer command.
 func TestLargeInspectionsCommitAcrossTurns(t *testing.T) {
-	const leases = 50 // NFR-9 workload
+	const leases = 50 // 50 non-terminal leases
 	for _, phase := range []string{"periodic", "recovery"} {
 		t.Run(phase, func(t *testing.T) {
 			h := newHarness(t)

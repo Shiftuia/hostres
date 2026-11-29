@@ -49,7 +49,7 @@ var Decoders = map[string]func([]byte) (any, error){
 For every string enum that a message can carry outside conditional rules, `contractv1` (or one of its leaves `contractv1/enum` and `contractv1/types`, see below) declares a named type whose string constants (`const X T = "v"` or `const X = T("v")`) are **exactly** the enum's values. The type name can be anything. There are 24 such enums today: actor, class, end_reason, error_code, gpu, lease_state, mode, outcome, reason_code, resource, session_end_reason, session_state, severity, switch_key, tenant and wait_reason (all from `common.schema.json`); event `kind`; health `status`, `checks[].check` and `checks[].result`; release-receipt `state` and `end_reason`; status `capacity.gpu.scan.scan_scope`; and switch-record `source`. The enums inside event payloads (`cause`, `reset_cause`, `operation`) are reached only through the `allOf` rules on `kind`, so they need not be typed. The decoders still reject unknown values there (`TestUnknownEnumValuesRejected` covers `payload/cause`).
 
 ### The enum leaf package (amendment 2c)
-The enums that package `policy` shares with the contract live in the validator-free leaf `github.com/Shiftuia/hostres/contractv1/enum`: class, tenant, mode, resource, wait_reason and end_reason, the Go types `Class`, `Tenant`, `Mode`, `Resource`, `WaitReason` and `EndReason`. Any other enum `policy` comes to need joins them.
+The enums that package `policy` shares with the contract live in the validator-free leaf `github.com/Shiftuia/hostres/contractv1/enum`: class, mode, resource, wait_reason and end_reason (tenant is a free string since D-109), the Go types `Class`, `Mode`, `Resource`, `WaitReason` and `EndReason`. Any other enum `policy` comes to need joins them.
 - The leaf imports nothing from this module, nothing whose path names jsonschema, and no `os`, `io`, `net` or `regexp` package.
 - `contractv1` aliases each leaf type (`type Class = enum.Class`) and may re-export its constants, so `contractv1.ClassWork` keeps compiling.
 - `make contracts` must still reproduce `contractv1/` byte for byte, the leaf included (`TestGeneratedCodeIsCurrent`).
@@ -93,7 +93,9 @@ faro's pure core (NFR-6) imports the hostres models without the validator. So th
 | `TestDDLUsesNoPatternMatching` | schema_rules_test.go | NFR-17 |
 | `TestNoGoFileImportsRegexp` | source_test.go | NFR-17; brief (anti-regex check as a test) |
 | `TestSchemaEnumsAreTypedConstants` | source_test.go | brief item 4 (`exhaustive` on enums); NFR-11 |
-| `TestSharedEnumsLiveInLeafPackage` | source_test.go | review 0007 leaf package (amendment 2c); NFR-15 |
+| `TestSharedEnumsLiveInLeafPackage` | source_test.go | review 0007 leaf package (amendment 2c); NFR-15; five enums, no tenant |
+| `TestTenantBoundsEqualDDLChecks` | d109_rules_test.go | NFR-18 string-bound parity (schema 1..64 characters = DDL 1..256 bytes, no enum); D-109 |
+| `TestNoClockRebasedAnywhere` | d109_rules_test.go | no `clock_rebased` in event, metrics.alerts, DDL; no `clock_monotonic` health check; FR-7; D-109 |
 | `TestTypesLeafDepsAreExactlyLeaves` | types_leaf_test.go | brief f2-03i-a (models only); NFR-6; NFR-15; NFR-17 |
 | `TestContractAliasesTypesLeaf` | types_leaf_test.go | brief f2-03i (public API kept); brief f2-03i-a (`Timestamp`, `ParseTimestamp`) |
 | `TestGoModule` | tooling_test.go | brief item 1; docs/SPEC.md S-16 step 1 |
@@ -156,6 +158,11 @@ Every mutation row was checked against the schemas, using draft 2020-12 with the
   - `TestContractAliasesTypesLeaf` pins the aliases, the plain `Timestamp` and `ParseTimestamp`.
 
   Both new tests fail until the leaf exists. No acceptance test called `Timestamp.Time()`, so none needed rewriting.
+
+## Amendment D-109
+- `tenant` is `{type: string, minLength: 1, maxLength: 64}` with no enum. `TestSchemaEnumsEqualDDLChecks` and `TestSharedEnumsLiveInLeafPackage` no longer list it, and `TestTenantBoundsEqualDDLChecks` replaces the tenant row: the schema's 1..64 characters and the DDL's `length(CAST(tenant AS BLOB)) BETWEEN 1 AND 256` (4 bytes per character) on `sessions` and `leases`.
+- `TestEventSeveritiesMatchArchitecture` expects no `clock_rebased` among the warnings. `TestNoClockRebasedAnywhere` checks the kind enum, `metrics.alerts`, the health checks, the DDL and the raw schema text.
+- The `TestUnknownEnumValuesRejected` rows for tenant moved to the bound rows of `TestFormatAndBoundViolationsRejected` (empty, 65 characters, a number).
 
 ## Not covered here (later steps)
 - The cross-field invariants of `grant` (for example env `HOSTRES_SLICE` = `slice`, and the thread variables = `threads`). The schema leaves them to Go tests of the daemon's grant code (step 3 and step 4).

@@ -230,7 +230,7 @@ func TestRunWaitTimeout(t *testing.T) {
 func TestRunRejected(t *testing.T) {
 	c := newCLI(t, cgroupMode())
 	for _, flags := range [][]string{
-		resources("interactive", 1, 0, "none"), // FR-12: adhoc may not ask for interactive
+		resources("interactive", 1, 0, "none"), // FR-12: tenant adhoc may not ask for interactive
 		resources("work", 13, 0, "none"),       // FR-11: above the CPU capacity
 	} {
 		pl := c.newPayload(payloadSpec{})

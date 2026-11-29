@@ -19,10 +19,12 @@ var (
 	prod        = contractv1.ClassProd
 	work        = contractv1.ClassWork
 	bg          = contractv1.ClassBg
-	variants    = contractv1.TenantVariants
-	faro        = contractv1.TenantFaro
-	studio      = contractv1.TenantVideoStudio
-	adhoc       = contractv1.TenantAdhoc
+	// Tenants are free strings (D-109). Untyped constants compile whatever type policy.Need.Tenant has.
+	variants = "variants"
+	faro     = "faro"
+	studio   = "video-studio"
+	adhoc    = "adhoc"
+	reports  = "reports" // a made-up tenant: hostres knows no service names
 )
 
 func grantedIDs(d policy.Decisions) []string {
@@ -59,8 +61,8 @@ func TestWaitReasonPrecedenceMatchesContract(t *testing.T) {
 }
 
 // TestAdmit: the enqueue rules. cpu > C, mem > B, or a GPU on a host without one → infeasible; interactive from a
-// tenant other than variants → class_not_allowed; everything else is enqueued (nil), whatever is charged now.
-// Spec: docs/ARCHITECTURE.md §5; FR-11, FR-12; contracts/README.md (switch cpu_capacity_tokens).
+// tenant adhoc → class_not_allowed (every other tenant may ask for interactive); everything else is enqueued (nil),
+// whatever is charged now. Spec: docs/ARCHITECTURE.md §5; FR-11, FR-12 (D-109); contracts/README.md (switch cpu_capacity_tokens).
 func TestAdmit(t *testing.T) {
 	base := newWorld(t, contractv1.ModeSlots).s
 	base.CPUCapacity = 6
@@ -80,8 +82,9 @@ func TestAdmit(t *testing.T) {
 		{"GPU on a host without one", noGPU, need(bg, adhoc, 0, 0, true), ptr(contractv1.EndReasonInfeasible)},
 		{"GPU-less request on a host without one", noGPU, need(bg, adhoc, 1, 0, false), nil},
 		{"interactive from variants", base, need(interactive, variants, 2, 1_024, true), nil},
-		{"interactive from faro", base, need(interactive, faro, 1, 0, false), ptr(contractv1.EndReasonClassNotAllowed)},
-		{"interactive from video-studio", base, need(interactive, studio, 1, 0, false), ptr(contractv1.EndReasonClassNotAllowed)},
+		{"interactive from faro", base, need(interactive, faro, 1, 0, false), nil},
+		{"interactive from video-studio", base, need(interactive, studio, 1, 0, false), nil},
+		{"interactive from a made-up tenant", base, need(interactive, reports, 1, 0, false), nil},
 		{"interactive from adhoc", base, need(interactive, adhoc, 1, 0, false), ptr(contractv1.EndReasonClassNotAllowed)},
 		{"variants may use other classes", base, need(bg, variants, 1, 0, false), nil},
 	}

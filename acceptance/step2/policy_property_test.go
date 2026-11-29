@@ -58,11 +58,12 @@ var classes = []contractv1.Class{interactive, prod, work, bg}
 
 func randomNeed(r *rand.Rand) policy.Need {
 	class := classes[r.IntN(len(classes))]
-	tenant := []contractv1.Tenant{faro, studio, adhoc, variants}[r.IntN(4)]
-	if class == interactive {
-		tenant = variants
+	tenant := []string{faro, studio, adhoc, variants, reports}[r.IntN(5)]
+	if class == interactive && tenant == adhoc {
+		tenant = variants // adhoc may not ask for interactive (FR-12); the other tenants may
 	}
-	n := policy.Need{Class: class, Tenant: tenant}
+	n := policy.Need{Class: class}
+	setTenant(&n, tenant)
 	if r.IntN(10) < 8 {
 		n.CPU = 1 + r.IntN(10)
 	}
@@ -143,7 +144,7 @@ func runScript(t testing.TB, mode contractv1.Mode, script []event, extra *rand.R
 			next++
 			if r := policy.Admit(cloneSnapshot(w.s), e.n); r != nil {
 				wantInfeasible := e.n.CPU > w.s.CPUCapacity || e.n.MemMiB > w.s.MemBudgetMiB || (e.n.GPU && !w.s.HasGPU)
-				wantClass := e.n.Class == interactive && e.n.Tenant != variants
+				wantClass := e.n.Class == interactive && string(e.n.Tenant) == adhoc
 				if !(*r == contractv1.EndReasonInfeasible && wantInfeasible) && !(*r == contractv1.EndReasonClassNotAllowed && wantClass) {
 					t.Errorf("t=%d: Admit(%+v) = %s with C=%d B=%d", w.now, e.n, *r, w.s.CPUCapacity, w.s.MemBudgetMiB)
 				}

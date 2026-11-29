@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -47,6 +48,7 @@ var tenantTokens = map[string]string{
 	"faro":         strings.Repeat("fa", 16),
 	"video-studio": strings.Repeat("5d", 16),
 	"variants":     strings.Repeat("7a", 16),
+	"reports":      strings.Repeat("9c", 16), // a made-up tenant (D-109): any name with a token file is a tenant
 }
 
 // Boot ids of the fake procfs: the first boot and the one after a reboot.
@@ -81,6 +83,7 @@ type harness struct {
 	runCancel context.CancelFunc
 	runDone   chan runResult
 	cli, adm  *http.Client
+	logSink   io.Writer // when set, daemon.Options.Logger writes JSON lines here (FR-92)
 }
 
 // shortDir makes a directory for the sockets with a path well under the 108-byte sun_path limit.
@@ -162,7 +165,23 @@ func (h *harness) options() daemon.Options {
 		h.gate.inner = proc
 		proc = h.gate
 	}
-	return daemon.Options{Store: h.st, Clock: h.clk, ProcFS: proc, DevFS: devFS(h.gpu)}
+	o := daemon.Options{Store: h.st, Clock: h.clk, ProcFS: proc, DevFS: devFS(h.gpu)}
+	if h.logSink != nil {
+		h.setLogger(&o)
+	}
+	return o
+}
+
+// setLogger sets daemon.Options.Logger (*slog.Logger, FR-92) by reflection so the package compiles before the
+// field exists; the test that uses it then fails with a clear message instead of breaking the build.
+func (h *harness) setLogger(o *daemon.Options) {
+	h.t.Helper()
+	f := reflect.ValueOf(o).Elem().FieldByName("Logger")
+	want := reflect.TypeOf((*slog.Logger)(nil))
+	if !f.IsValid() || f.Type() != want {
+		h.t.Fatal("daemon.Options has no field `Logger *slog.Logger` (FR-92, D-109)")
+	}
+	f.Set(reflect.ValueOf(slog.New(slog.NewJSONHandler(h.logSink, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 }
 
 // tryStart opens the store if needed and starts a daemon; it returns Start's error (the daemon is kept only on

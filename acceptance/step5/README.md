@@ -109,6 +109,7 @@ hostres revoke     [--actor A] [--reason R] [--note TEXT] <lease-id>
 | `TestCLIStatusAndMetrics`, `TestCLIPauseResumeAndSwitch`, `TestCLIRevoke`, `TestCLIOperatorErrors` | FR-70–FR-75 |
 | `TestDaemonServesAndRestarts`, `TestDaemonMinimalConfigWithoutNotify`, `TestDaemonRejectsInvalidConfig` | 0024 item 1; FR-6, FR-60, FR-64, FR-72, FR-76 |
 | `TestDaemonWatchdog` | 0024 item 1; NFR-13 |
+| `TestDaemonLogsJSONLinesToStderr` | D-109; FR-92 (stderr is JSON lines with `ts`, `level`, `msg`; one line per committed event with its `epoch`, `seq`, `lease_id` and `session_id`) |
 | `TestRunSignalKilledCommand`, `TestRunUnitStoppedFromOutside`, `TestExecSupervisesItsCommand` | 0024 item 2; FR-21, FR-45 |
 | `TestRunInterruptStopsUnit`, `TestRunPropagatesSIGTERM`, `TestRunInteractiveCtrlC`, `TestRunCancelledWhileQueued` | 0024 item 3; FR-45, FR-46 |
 | `TestRunSlotsConfirmDenied` | 0024 item 4; FR-46 |

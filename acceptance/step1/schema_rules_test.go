@@ -277,7 +277,7 @@ func kindsWith(severities map[string]string, want ...string) []string {
 // archAlertKinds and archWarningKinds are the lists of docs/ARCHITECTURE.md §8.
 var (
 	archAlertKinds   = []string{"enforcement_error", "gpu_unleased_detected"}
-	archWarningKinds = []string{"clock_rebased", "hold_overdue", "lease_confirm_denied", "lease_mem_throttled", "lease_wait_long", "lease_zombie", "orphan_slice", "writer_stall"}
+	archWarningKinds = []string{"hold_overdue", "lease_confirm_denied", "lease_mem_throttled", "lease_wait_long", "lease_zombie", "orphan_slice", "writer_stall"}
 )
 
 // TestEventSeveritiesMatchArchitecture: the severity fixed per kind in event.schema.json is the one docs/ARCHITECTURE.md §8 lists.
@@ -391,10 +391,8 @@ func TestSchemaEnumsEqualDDLChecks(t *testing.T) {
 		enum          any
 		source        string
 	}{
-		{"sessions", "tenant", common("tenant"), "common tenant"},
 		{"sessions", "state", common("session_state"), "common session_state"},
 		{"sessions", "end_reason", common("session_end_reason"), "common session_end_reason"},
-		{"leases", "tenant", common("tenant"), "common tenant"},
 		{"leases", "class", common("class"), "common class"},
 		{"leases", "gpu", common("gpu"), "common gpu"},
 		{"leases", "state", common("lease_state"), "common lease_state"},

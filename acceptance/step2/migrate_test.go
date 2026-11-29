@@ -225,10 +225,8 @@ func TestMigratedEnumsEqualContract(t *testing.T) {
 		enum          any
 		source        string
 	}{
-		{"sessions", "tenant", common("tenant"), "common tenant"},
 		{"sessions", "state", common("session_state"), "common session_state"},
 		{"sessions", "end_reason", common("session_end_reason"), "common session_end_reason"},
-		{"leases", "tenant", common("tenant"), "common tenant"},
 		{"leases", "class", common("class"), "common class"},
 		{"leases", "gpu", common("gpu"), "common gpu"},
 		{"leases", "state", common("lease_state"), "common lease_state"},

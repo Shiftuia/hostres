@@ -46,7 +46,7 @@ Behaviour:
 ### `github.com/Shiftuia/hostres/policy`
 This is pure code. It imports nothing from os, io, net, syscall, embed, log, runtime, unsafe, path/filepath, database/sql, math/rand, crypto/rand, x/sys, go-systemd or godbus. It imports only `cmp`, `slices` and `github.com/Shiftuia/hostres/contractv1/enum`, and `go list -deps ./policy` contains no `os`, `io`, `net`, `regexp` or jsonschema package (amendment 2c). The enum types live in that validator-free leaf, and `contractv1` aliases them, so `contractv1.Class` below is the same type as `enum.Class`. It calls no clock function of package `time`. All times are **boot-clock milliseconds**, and ids are opaque strings.
 ```go
-type Need struct { Class contractv1.Class; Tenant contractv1.Tenant; CPU int; MemMiB int64; GPU bool }
+type Need struct { Class contractv1.Class; Tenant string; CPU int; MemMiB int64; GPU bool } // Tenant: a free string (D-109); the tests set it through setTenant, so a leftover enum type still compiles
 type Charged struct { ID string; Seq int64; Need Need; GrantedMs int64; MaxHoldS *int } // granted or draining
 type Queued struct {
 	ID string; Seq int64; Need Need
@@ -86,7 +86,7 @@ type Decisions struct {
 type Recovered struct { LeaseID string; Cancel bool; Fold Fold }
 
 func Pass(s Snapshot, nowMs int64) Decisions
-func Admit(s Snapshot, n Need) *contractv1.EndReason // nil = enqueue; else infeasible | class_not_allowed
+func Admit(s Snapshot, n Need) *contractv1.EndReason // nil = enqueue; else infeasible | class_not_allowed (only tenant "adhoc" asking for interactive, FR-12)
 func Recover(queued []Queued, nowMs int64, reset bool) []Recovered // reclaim phase A, policy part
 func ExitFold(q Queued, nowMs int64) Fold    // a queue exit outside a pass: grant commit, cancel, session end
 func Waited(q Queued, nowMs int64) int64     // Σ Folded + now − mark
@@ -152,7 +152,8 @@ These rules are where the original design left room. The following rules pin the
 | `TestPolicyIsPure` | source_test.go | NFR-15, NFR-5; docs/ARCHITECTURE.md §4 |
 | `TestPolicyInputHasNoWallClock` | source_test.go | docs/ARCHITECTURE.md §4; FR-7; S-14d |
 | `TestWaitReasonPrecedenceMatchesContract` | policy_rules_test.go | docs/ARCHITECTURE.md §5; FR-35 |
-| `TestAdmit` | policy_rules_test.go | FR-11, FR-12 |
+| `TestAdmit` | policy_rules_test.go | FR-11, FR-12 (only `adhoc` is rejected for interactive; `faro`, `video-studio` and a made-up tenant are not) |
+| `TestMigratedTenantBoundsAndInteractiveRule` | tenant_ddl_test.go | D-109; FR-12; NFR-18 (DDL accepts 1..256 bytes, refuses 0 and 257, and a queued interactive adhoc lease) |
 | `TestRankAndWeights` | policy_rules_test.go | docs/ARCHITECTURE.md §1; FR-30, FR-40, FR-42 |
 | `TestQueueOrderClassThenSeq` | policy_rules_test.go | FR-30 |
 | `TestSafeFirstFitAndInteractiveReservation` | policy_rules_test.go | S-1 steps 2, 6; FR-32, FR-33, FR-35 |
@@ -230,6 +231,10 @@ All of these tests were compiled and run against a throwaway reference `policy` 
   - **Leaf package.** `TestPolicyIsPure` allows only `cmp`, `slices` and `contractv1/enum`. `TestPolicyDepsArePure` checks the closure.
 
   Tightened, not new: `TestPolicyProperties`, `TestPolicyCadenceIndependent` and `TestCgroupOnePreparationAtATime` (through `checkPass`), and `TestPolicyIsPure`. No test was weakened. The one relaxation is that `blocked_by` in a kept wait may name a lease that is gone, if the published wait named it; R3-5 asks for that.
+
+## Amendment D-109
+- `tenant` is a bounded free string, so `TestMigratedEnumsEqualContract` no longer lists tenant. `TestMigratedTenantBoundsAndInteractiveRule` pins the DDL: `sessions.tenant` and `leases.tenant` accept 1 to 256 bytes (also 128 two-byte characters) and refuse 0 and 257; a queued interactive lease from `adhoc` is refused by the table CHECK, a `rejected` one and any interactive lease from another tenant are stored.
+- The policy tests use string tenants (`faro`, `video-studio`, `variants`, `adhoc`, and `reports`, which is made up). `TestAdmit` and `TestPolicyProperties` expect `class_not_allowed` only for `adhoc` and interactive. The interactive limit (FR-37) is counted per tenant name.
 
 ## Not covered here (later steps)
 - How the daemon turns decisions into rows and events (step 3).

@@ -53,7 +53,7 @@ func equalStrings(a, b []string) bool {
 func s8Start(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t, contractv1.ModeCgroup)
-	d := w.submit("A", need(contractv1.ClassWork, contractv1.TenantFaro, 1, 0, false), nil)
+	d := w.submit("A", need(contractv1.ClassWork, faro, 1, 0, false), nil)
 	if d.Prepare != "A" {
 		t.Fatalf("S-8 step 1: the pass picked %q, want A", d.Prepare)
 	}
@@ -64,7 +64,7 @@ func s8Start(t *testing.T) *world {
 var tryOnce = ptr(0)
 
 func bNeed(cpu int) policy.Need {
-	return need(contractv1.ClassProd, contractv1.TenantVideoStudio, cpu, 0, true)
+	return need(contractv1.ClassProd, studio, cpu, 0, true)
 }
 
 // TestS8TryOnceBehindAPreparation: S-8 steps 1–3. B (prod, 4 tokens, GPU, try once) arrives while A is prepared:
@@ -197,7 +197,7 @@ func TestS8dOwnPreparationFindsNoSlice(t *testing.T) {
 func TestS8eTimedOutBehindTwoPreparations(t *testing.T) {
 	w := s8Start(t)
 	w.at(100)
-	w.submit("C", need(contractv1.ClassProd, contractv1.TenantFaro, 2, 0, false), nil)
+	w.submit("C", need(contractv1.ClassProd, faro, 2, 0, false), nil)
 	wantOnly(t, "S-8e: C", w.waitOf("C").Reasons, gp, "A")
 	w.at(200)
 	w.submit("B", bNeed(4), tryOnce)
@@ -232,8 +232,8 @@ func TestS8eTimedOutBehindTwoPreparations(t *testing.T) {
 func s14Start(t *testing.T, mode contractv1.Mode) *world {
 	t.Helper()
 	w := newWorld(t, mode)
-	w.hold("W", need(contractv1.ClassWork, contractv1.TenantFaro, 4, 0, false), nil)
-	w.submit("L", need(contractv1.ClassWork, contractv1.TenantFaro, 12, 0, false), ptr(60))
+	w.hold("W", need(contractv1.ClassWork, faro, 4, 0, false), nil)
+	w.submit("L", need(contractv1.ClassWork, faro, 12, 0, false), ptr(60))
 	r := w.waitOf("L").Reasons
 	if len(r) == 0 || r[0].Reason != cpuC {
 		t.Fatalf("S-14 step 1: L reasons %v, want primary cpu_capacity", reasonNames(r))

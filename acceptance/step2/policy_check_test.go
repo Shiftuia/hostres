@@ -30,7 +30,7 @@ type postState struct {
 	mem        int64
 	gpuHolders []string
 	availLow   int64 // MemAvailable minus every grant of this pass and the preparing lease: the lowest reading
-	interCount map[contractv1.Tenant]int
+	interCount map[string]int
 	seqOf      map[string]int64
 }
 
@@ -71,7 +71,7 @@ func (p *postState) fits(n policy.Need) bool {
 }
 
 func (p *postState) tenantLimited(n policy.Need) bool {
-	return n.Class == contractv1.ClassInteractive && p.interCount[n.Tenant] >= p.s.InteractiveMaxPerTenant
+	return n.Class == contractv1.ClassInteractive && p.interCount[string(n.Tenant)] >= p.s.InteractiveMaxPerTenant
 }
 
 // reservedBefore returns the kinds reserved by requests ordered before q that did not leave with a grant or a pick:
@@ -127,7 +127,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		byID[q.ID] = q
 		pos[q.ID] = i
 	}
-	p := &postState{s: s, now: now, interCount: map[contractv1.Tenant]int{}, seqOf: map[string]int64{}}
+	p := &postState{s: s, now: now, interCount: map[string]int{}, seqOf: map[string]int64{}}
 	for _, c := range s.Charged {
 		p.seqOf[c.ID] = c.Seq
 	}
@@ -235,10 +235,10 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 			p.gpuHolders = append(p.gpuHolders, c.ID)
 		}
 		if c.Need.Class == contractv1.ClassInteractive {
-			p.interCount[c.Need.Tenant]++
+			p.interCount[string(c.Need.Tenant)]++
 		}
 	}
-	preInter := map[contractv1.Tenant]int{}
+	preInter := map[string]int{}
 	for k, v := range p.interCount {
 		preInter[k] = v
 	}
@@ -246,7 +246,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 	if prePrep != "" {
 		extra = append(extra, byID[prePrep])
 		if byID[prePrep].Need.Class == contractv1.ClassInteractive {
-			preInter[byID[prePrep].Need.Tenant]++
+			preInter[string(byID[prePrep].Need.Tenant)]++
 		}
 	}
 	p.availLow = s.MemAvailableMiB
@@ -260,7 +260,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 			p.gpuHolders = append(p.gpuHolders, q.ID)
 		}
 		if q.Need.Class == contractv1.ClassInteractive {
-			p.interCount[q.Need.Tenant]++
+			p.interCount[string(q.Need.Tenant)]++
 		}
 	}
 	for _, q := range p.fresh {
@@ -295,9 +295,9 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		if s.Paused[q.Need.Class] {
 			fail("granted or picked %s of paused class %s (FR-70)", q.ID, q.Need.Class)
 		}
-		if q.Need.Class == contractv1.ClassInteractive && p.interCount[q.Need.Tenant] > s.InteractiveMaxPerTenant {
+		if q.Need.Class == contractv1.ClassInteractive && p.interCount[string(q.Need.Tenant)] > s.InteractiveMaxPerTenant {
 			fail("granted %s: tenant %s now holds %d interactive leases > interactive_max_per_tenant %d (FR-37)",
-				q.ID, q.Need.Tenant, p.interCount[q.Need.Tenant], s.InteractiveMaxPerTenant)
+				q.ID, q.Need.Tenant, p.interCount[string(q.Need.Tenant)], s.InteractiveMaxPerTenant)
 		}
 		if q.Need.GPU && s.Mode == contractv1.ModeSlots && now < s.GPULockDelayUntilMs {
 			fail("granted GPU lease %s during the slots-mode lock delay (FR-51)", q.ID)
@@ -401,7 +401,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 		if has(contractv1.WaitReasonEnforcementUnavailable) != enf {
 			fail("%s: enforcement_unavailable listed = %v, want %v (FR-48, FR-77)", q.ID, has(contractv1.WaitReasonEnforcementUnavailable), enf)
 		}
-		if q.Need.Class == contractv1.ClassInteractive && preInter[q.Need.Tenant] >= s.InteractiveMaxPerTenant && !has(contractv1.WaitReasonInteractiveTenantLimit) {
+		if q.Need.Class == contractv1.ClassInteractive && preInter[string(q.Need.Tenant)] >= s.InteractiveMaxPerTenant && !has(contractv1.WaitReasonInteractiveTenantLimit) {
 			fail("%s: tenant at interactive_max_per_tenant but no interactive_tenant_limit (FR-37)", q.ID)
 		}
 		if q.WaitTimeoutS != nil && *q.WaitTimeoutS == 0 {
@@ -415,7 +415,7 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 			switch r.Reason {
 			case contractv1.WaitReasonInteractiveTenantLimit:
 				if !p.tenantLimited(q.Need) {
-					fail("%s: interactive_tenant_limit, but its tenant holds %d interactive leases (max %d)", q.ID, p.interCount[q.Need.Tenant], s.InteractiveMaxPerTenant)
+					fail("%s: interactive_tenant_limit, but its tenant holds %d interactive leases (max %d)", q.ID, p.interCount[string(q.Need.Tenant)], s.InteractiveMaxPerTenant)
 				}
 			case contractv1.WaitReasonReservedForEarlier:
 				if r.Resource == nil || !needsKind(q.Need, *r.Resource) || len(p.reservedBefore(order, q)[*r.Resource]) == 0 {
