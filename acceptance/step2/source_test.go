@@ -140,7 +140,6 @@ func hasPathPrefix(path, prefix string) bool {
 // TestOnlyStoreOpensTheDatabase: outside store/ (and db/, which may hold the embedded migration files), no
 // non-test Go file imports a SQLite driver or goose, or calls database/sql's Open or OpenDB. With
 // TestStoreExposesNoRawHandle and TestReadCannotWrite this pins "every state change goes through the writer".
-// Spec: docs/SPEC.md NFR-2 (the daemon is the only writer; every state change is committed through it); NFR-2.
 func TestOnlyStoreOpensTheDatabase(t *testing.T) {
 	files := moduleGoFiles(t)
 	storeFiles := 0
@@ -202,7 +201,7 @@ func mentionsRawHandle(expr ast.Node, sqlName string) bool {
 
 // TestStoreExposesNoRawHandle: no exported function, method, struct field, interface method, variable or type of
 // the hand-written store code (store/..., generated files excepted) has a type naming *sql.DB, *sql.Conn or
-// *sql.Tx. So no caller can write around Write. Spec: docs/ARCHITECTURE.md §4, §9; NFR-2; brief f2-02a.
+// *sql.Tx. So no caller can write around Write.
 func TestStoreExposesNoRawHandle(t *testing.T) {
 	checked := 0
 	for _, gf := range moduleGoFiles(t) {
@@ -307,7 +306,6 @@ func exportedPartMentions(expr ast.Expr, sqlName string) bool {
 }
 
 // TestStoreUsesGoose: go.mod requires github.com/pressly/goose/v3 and a non-test file under store/ imports it.
-// Spec: NFR-2 ("the schema changes only through goose migrations"); docs/SPEC.md S-16 step 2.
 func TestStoreUsesGoose(t *testing.T) {
 	const goose = "github.com/pressly/goose/v3"
 	inMod := false
@@ -343,7 +341,6 @@ func sqlcConfig(t testing.TB) (name, text string) {
 // TestQueriesAreSqlcGenerated: the module root holds an sqlc config for the sqlite engine whose schema is
 // db/migrations; store/... holds committed sqlc output; the Makefile has a `queries` target; sqlc is pinned
 // (a `tool` line naming sqlc in go.mod, or `go run github.com/sqlc-dev/sqlc/...@v<version>` in the Makefile).
-// Spec: brief f2-02a ("sqlc-generated queries"); AGENTS.md (stack).
 func TestQueriesAreSqlcGenerated(t *testing.T) {
 	name, text := sqlcConfig(t)
 	if !strings.Contains(text, "sqlite") {
@@ -406,7 +403,6 @@ func TestQueriesAreSqlcGenerated(t *testing.T) {
 
 // TestQueriesAreCurrent copies the work tree (tracked and untracked, not ignored; no .git) into a temporary
 // directory, runs `make queries` there, and requires store/ to come out byte-identical. Skipped with -short.
-// Spec: brief f2-02a ("sqlc-generated queries"); same rule as step 1's TestGeneratedCodeIsCurrent.
 func TestQueriesAreCurrent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs make queries in a copy of the tree; skipped with -short")
@@ -518,8 +514,6 @@ var policyImports = []string{"cmp", "slices", modulePath + "/contractv1/enum"}
 
 // TestPolicyIsPure: every non-test file under policy/ imports only cmp, slices and contractv1/enum, so no IO, OS,
 // randomness, database, D-Bus or schema-validator package, and calls no clock function of package time.
-// Spec: NFR-15 (the pure core imports no IO package); NFR-5; docs/ARCHITECTURE.md §4 (scheduler is a pure function);
-// brief f2-02a ("no IO, no clock reads"); brief f2-02c item 8.
 func TestPolicyIsPure(t *testing.T) {
 	files := 0
 	for _, gf := range moduleGoFiles(t) {
@@ -560,7 +554,7 @@ func TestPolicyIsPure(t *testing.T) {
 // TestPolicyDepsArePure: `go list -deps ./policy` (the whole transitive closure, standard library included)
 // contains no os, io, net or regexp package, nor any package below them, and no package whose path names
 // jsonschema. Source checks see only direct imports; this one sees what contractv1 used to pull in (review 0007:
-// jsonschema/v6, os, io, net/url, regexp). Spec: NFR-15; NFR-17; brief f2-02c item 8.
+// jsonschema/v6, os, io, net/url, regexp).
 func TestPolicyDepsArePure(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skipf("go not on PATH: %v", err)
@@ -594,7 +588,7 @@ func TestPolicyDepsArePure(t *testing.T) {
 }
 
 // TestPolicyInputHasNoWallClock: no type reachable from policy.Snapshot holds a time.Time, so wall-clock steps
-// cannot reach a decision; the policy sees only boot-clock milliseconds. Spec: docs/ARCHITECTURE.md §4; FR-7; S-14d;
+// cannot reach a decision; the policy sees only boot-clock milliseconds.
 // S-10.
 func TestPolicyInputHasNoWallClock(t *testing.T) {
 	timeType := reflect.TypeFor[time.Time]()

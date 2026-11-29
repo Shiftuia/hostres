@@ -1,6 +1,6 @@
 package acceptance_test
 
-// FR-92: the daemon logs JSON lines through log/slog. The harness injects the logger through
+// the daemon logs JSON lines through log/slog. The harness injects the logger through
 // daemon.Options.Logger (*slog.Logger); the field is set by reflection (setLogger in helpers_test.go), so this file
 // compiles before the field exists and the test then fails with a clear message. Step 5's
 // TestDaemonLogsJSONLinesToStderr checks the real binary's stderr, where the key is ts.
@@ -53,7 +53,7 @@ func logNum(m map[string]any, key string) (int64, bool) {
 // TestDaemonLogsJSONLines: every line is a JSON object with level and msg; the start is logged; each committed
 // event has exactly one line with its seq, epoch and the ids that apply; an injected commit failure logs a commit
 // error line and a fatal exit line at level ERROR. The ts member is the daemon handler's job and is checked on the
-// real binary in step 5. Spec: FR-92; docs/ARCHITECTURE.md (Read surfaces: logs); D-093; D-109.
+// real binary in step 5.
 func TestDaemonLogsJSONLines(t *testing.T) {
 	sink := &syncBuffer{}
 	h := newStoppedHarness(t)
@@ -119,7 +119,7 @@ func TestDaemonLogsJSONLines(t *testing.T) {
 		}
 	}
 
-	// A commit failure: one commit-error line and one fatal-exit line, both at level ERROR (D-093).
+	// A commit failure: one commit-error line and one fatal-exit line, both at level ERROR.
 	L2 := str(t, h.submitOK(f, leaseReq("L2", "work", 1, 0, "none")), "lease_id")
 	h.st.FailNextCommit(errInjected)
 	wantErr(t, h.release(f, L2, "success"), "internal")

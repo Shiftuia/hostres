@@ -1,7 +1,7 @@
 package acceptance_test
 
 // Tooling of step 1: the Go module, make targets, scripts/check.sh, the lint config, the generator pin, and the
-// "generated code is current" check. File checks are plain string scans (no regex, NFR-17).
+// "generated code is current" check. File checks are plain string scans (no regex).
 
 import (
 	"bytes"
@@ -68,7 +68,6 @@ func stopsOnError(script string) bool {
 }
 
 // TestGoModule: the module is github.com/Shiftuia/hostres and targets Go 1.27.
-// Spec: brief f2-01a item 1; docs/SPEC.md S-16 step 1; AGENTS.md (stack: Go).
 func TestGoModule(t *testing.T) {
 	var module, goVersion string
 	for line := range strings.SplitSeq(readRepoFile(t, "go.mod"), "\n") {
@@ -89,7 +88,6 @@ func TestGoModule(t *testing.T) {
 }
 
 // TestMakeTargets: the Makefile has the targets `contracts` (generate contractv1) and `check` (run scripts/check.sh).
-// Spec: brief f2-01a items 2 and 4.
 func TestMakeTargets(t *testing.T) {
 	lines := strings.Split(readRepoFile(t, "Makefile"), "\n")
 	for _, target := range []string{"contracts", "check"} {
@@ -110,7 +108,7 @@ func TestMakeTargets(t *testing.T) {
 
 // TestCheckScriptRunsStepsInOrder: scripts/check.sh is executable, stops at the first failure (set -e), and runs,
 // outside comments and in this order: make contracts, git diff --exit-code on contractv1, go vet ./...,
-// golangci-lint run, go test ./..., and scripts/check-contracts.py. Spec: brief f2-01a item 4.
+// golangci-lint run, go test ./..., and scripts/check-contracts.py.
 func TestCheckScriptRunsStepsInOrder(t *testing.T) {
 	const rel = "scripts/check.sh"
 	info, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(rel)))
@@ -166,8 +164,7 @@ func TestCheckScriptRunsStepsInOrder(t *testing.T) {
 }
 
 // TestLintConfig: golangci-lint is configured with forbidigo or depguard forbidding regexp, and with exhaustive,
-// and tests are not excluded. Spec: brief f2-01a item 4; NFR-17. (TestNoGoFileImportsRegexp enforces the
-// regexp ban independently of this file.)
+// and tests are not excluded.
 func TestLintConfig(t *testing.T) {
 	var name, text string
 	for _, candidate := range []string{".golangci.yml", ".golangci.yaml"} {
@@ -195,7 +192,7 @@ func TestLintConfig(t *testing.T) {
 }
 
 // TestGeneratorIsPinned: the generator is pinned, either as a `tool` directive in go.mod (version in go.mod and
-// go.sum) or as `go run <module>@v<version>` in the Makefile. Spec: brief f2-01a item 2 ("a pinned generator").
+// go.sum) or as `go run <module>@v<version>` in the Makefile.
 func TestGeneratorIsPinned(t *testing.T) {
 	for _, line := range codeLines(readRepoFile(t, "go.mod")) {
 		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "tool" {
@@ -211,7 +208,7 @@ func TestGeneratorIsPinned(t *testing.T) {
 }
 
 // TestContractPackageHasGeneratedCode: contractv1 holds committed generated Go code, marked by the standard
-// "// Code generated ... DO NOT EDIT." line before the package clause. Spec: brief f2-01a item 2.
+// "// Code generated ... DO NOT EDIT." line before the package clause.
 func TestContractPackageHasGeneratedCode(t *testing.T) {
 	dir := filepath.Join(repoRoot, "contractv1")
 	entries, err := os.ReadDir(dir)
@@ -247,7 +244,6 @@ func TestContractPackageHasGeneratedCode(t *testing.T) {
 // temporary directory, runs `make contracts` there, and requires contractv1/ to come out byte-identical: no file
 // changed, added or removed. So `make contracts` must work without git metadata and without network once the
 // module cache holds the pinned generator. Skipped with -short; scripts/check.sh runs generate-and-diff anyway.
-// Spec: brief f2-01a item 2 ("re-running generation on a clean tree produces no diff").
 func TestGeneratedCodeIsCurrent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs make contracts in a copy of the tree; skipped with -short")

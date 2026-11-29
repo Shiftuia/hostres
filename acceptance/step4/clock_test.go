@@ -357,7 +357,7 @@ func (d *driver) wait() error {
 	return d.result
 }
 
-// devFS builds the fake /dev: with a GPU it holds dri/renderD128 (docs/ARCHITECTURE.md §1: RX 580 at renderD128).
+// devFS builds the fake /dev: with a GPU it holds dri/renderD128 (the pilot host's RX 580 is renderD128).
 func devFS(gpu bool) fstest.MapFS {
 	if !gpu {
 		return fstest.MapFS{"null": {Mode: fs.ModeDevice | fs.ModeCharDevice}}

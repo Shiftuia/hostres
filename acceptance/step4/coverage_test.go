@@ -1,8 +1,8 @@
 package acceptance_test
 
-// Step 4a-2: the rest of docs/SPEC.md S-16 step 4 and the alerts and resets that cgroup mode owns: the GPU scan
-// (FR-52), lease_mem_throttled (FR-89), lease_zombie (FR-18) with hold_overdue (FR-23), the phase-B slice rule
-// with orphan slices (FR-62) and its live form, and the reset on a user-manager restart (FR-61).
+// Step 4a-2: the rest of the step-4 gate and the alerts and resets that cgroup mode owns: the GPU scan,
+// lease_mem_throttled, lease_zombie with hold_overdue, the phase-B slice rule
+// with orphan slices and its live form, and the reset on a user-manager restart.
 
 import (
 	"fmt"
@@ -35,7 +35,7 @@ func holderOf(t testing.TB, holders []map[string]any, pid int64) map[string]any 
 }
 
 // TestGPUScanReportsUnleasedHolders: every 30 s same-uid holders of /dev/dri/renderD* outside a charged GPU lease
-// slice are listed and alerted; they never block a grant. Spec: FR-52; docs/SPEC.md FR-50–FR-52, docs/ARCHITECTURE.md §8;
+// slice are listed and alerted; they never block a grant.
 // status.schema.json capacity.gpu.scan; README pinned rules 12, 13.
 func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 	h := newHarness(t)
@@ -108,7 +108,6 @@ func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 
 // TestMemThrottledOnce: a charged lease whose memory.events high or max grows emits exactly one
 // lease_mem_throttled. The lease is otherwise unaffected and its receipt keeps the totals.
-// Spec: docs/SPEC.md FR-87 and FR-89, and throttle_payload in event.schema.json.
 func TestMemThrottledOnce(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -156,8 +155,7 @@ func wantAlertSince(t testing.TB, ev map[string]any, start time.Time, threshold 
 }
 
 // TestDrainAndHoldAlerts: lease_zombie after drain_alert_s in draining and hold_overdue after max_hold_s, each
-// exactly once, warning, nothing killed or changed; the drain alert is re-armed across a restart. Spec: FR-18,
-// FR-23; docs/ARCHITECTURE.md §§7–8.
+// exactly once, warning, nothing killed or changed; the drain alert is re-armed across a restart.
 func TestDrainAndHoldAlerts(t *testing.T) {
 	drain := func(t *testing.T, h *harness, f sess) (string, string, time.Time) {
 		l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
@@ -247,7 +245,7 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 
 // TestPhaseBSliceRule: reclaim phase B keeps a charged lease's slice, re-creates a granted lease's missing slice,
 // verifies both, stops an empty lease slice with no lease, reports a populated one as orphan_slice and never
-// stops it, never touches res.slice or the class slices, and re-arms the watches. Spec: FR-62, FR-85; docs/ARCHITECTURE.md §7 phase B; event.schema.json reclaim_payload, orphan_slice.
+// stops it, never touches res.slice or the class slices, and re-arms the watches.
 func TestPhaseBSliceRule(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -318,7 +316,6 @@ func TestPhaseBSliceRule(t *testing.T) {
 
 // TestLiveReconcileOrphans: the 10-min live slice rule reports a populated lease slice with no charged lease as
 // orphan_slice (a late unit re-created the slice of an ended lease, S-2a step 3) and stops it once it is empty.
-// Spec: FR-62; docs/SPEC.md FR-68, docs/ARCHITECTURE.md §7.
 func TestLiveReconcileOrphans(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)
@@ -356,7 +353,6 @@ func TestLiveReconcileOrphans(t *testing.T) {
 // TestManagerRestartReset: a different user-manager identity in the same boot is a reset (every unit died):
 // sessions expired(host_reboot), queued cancelled(host_reboot), charged expired(host_reboot) with a reset
 // receipt whose wall_ms is the boot-clock hold time; reset_cause manager_restarted.
-// Spec: docs/SPEC.md FR-61 and FR-87, and docs/ARCHITECTURE.md §7.
 func TestManagerRestartReset(t *testing.T) {
 	for _, c := range []struct {
 		name  string

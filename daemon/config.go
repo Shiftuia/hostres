@@ -1,4 +1,4 @@
-// Package daemon implements the hostres resource broker daemon (docs/ARCHITECTURE.md).
+// Package daemon implements the hostres resource broker daemon.
 package daemon
 
 import (
@@ -57,7 +57,7 @@ func LoadConfig(path, stateDir, socketDir string) (Config, error) {
 }
 
 // DefaultConfig returns the documented defaults from contracts/README.md.
-// Mode is intentionally empty (FR-76: mode must be chosen explicitly).
+// Mode is intentionally empty (the mode must be chosen explicitly).
 func DefaultConfig() Config {
 	host, _ := os.Hostname()
 	return Config{
@@ -73,7 +73,7 @@ func DefaultConfig() Config {
 	}
 }
 
-// Options injects external ports and dependencies into the daemon (docs/ARCHITECTURE.md §9).
+// Options injects external ports and dependencies into the daemon.
 type Options struct {
 	Store      *store.Store // nil opens hostres.db after acquiring the state lock
 	Clock      clock.Clock
@@ -84,7 +84,7 @@ type Options struct {
 	CgroupRoot string        // that directory's path as /proc/<pid>/cgroup names it
 	Watcher    CgroupWatcher // inotify on CgroupFS
 	PidWatcher PidWatcher    // pidfds of peer-bound sessions
-	Logger     *slog.Logger  // JSON lines (FR-92); nil means NewLogger(os.Stderr)
+	Logger     *slog.Logger  // JSON lines; nil means NewLogger(os.Stderr)
 }
 
 func validateConfig(cfg Config) error {

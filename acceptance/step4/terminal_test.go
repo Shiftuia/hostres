@@ -11,7 +11,6 @@ import (
 )
 
 // TestS11TerminalEventsCarryUsage: S-11 steps 1–2 with draining (steps 3–4 are step 3's and unchanged).
-// Spec: docs/SPEC.md (Leases), S-11; FR-26, FR-65, FR-87, FR-91.
 func TestS11TerminalEventsCarryUsage(t *testing.T) {
 	u := usage{cpuUsec: 2_500_000, peak: 1 << 30, high: 3, max: 0, oomKill: 0, cpuPSI: 900, memPSI: 40}
 

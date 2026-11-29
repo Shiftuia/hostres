@@ -111,8 +111,8 @@ func newMiniCgroupHost() *miniCgroupHost {
 		caller: root + "/app.slice/test.service",
 		units:  make(map[string]map[string]any),
 		cgFiles: map[string]string{
-			"cgroup.controllers":     "cpu memory pids\n",
-			"cgroup.subtree_control": "cpu memory pids\n",
+			"cgroup.controllers":      "cpu memory pids\n",
+			"cgroup.subtree_control":  "cpu memory pids\n",
 			"init.scope/cgroup.procs": "100\n",
 		},
 		events: make(chan CgroupEvent, 64),
@@ -140,12 +140,12 @@ func (m *miniCgroupHost) StartTransientUnit(_ context.Context, name, _ string, p
 		return 0, ErrUnitExists
 	}
 	pm := map[string]any{
-		"ActiveState": "active",
-		"LoadState":   "loaded",
+		"ActiveState":  "active",
+		"LoadState":    "loaded",
 		"FragmentPath": "",
-		"CPUWeight":   uint64(100),
-		"MemoryHigh":  uint64(math.MaxUint64),
-		"MemoryMax":   uint64(math.MaxUint64),
+		"CPUWeight":    uint64(100),
+		"MemoryHigh":   uint64(math.MaxUint64),
+		"MemoryMax":    uint64(math.MaxUint64),
 	}
 	for _, p := range props {
 		pm[p.Name] = p.Value
@@ -237,8 +237,8 @@ func (m *miniCgroupHost) ListUnits(_ context.Context) ([]UnitStatus, error) {
 	return out, nil
 }
 
-func (m *miniCgroupHost) Add(_ string) error      { return nil }
-func (m *miniCgroupHost) Remove(_ string) error   { return nil }
+func (m *miniCgroupHost) Add(_ string) error         { return nil }
+func (m *miniCgroupHost) Remove(_ string) error      { return nil }
 func (m *miniCgroupHost) Events() <-chan CgroupEvent { return m.events }
 
 type miniCgroupFS struct{ h *miniCgroupHost }
@@ -281,12 +281,12 @@ func (f miniProcFS) Lstat(name string) (fs.FileInfo, error) {
 }
 
 // TestS2dEndToEndReservationAndNotPlaced verifies end-to-end in cgroup mode:
-// 1. In the s2Setup state (L: work 2 CPU granted, M: work 11 CPU queued on cpu_capacity),
-//    submitting N (work 1 CPU) commits rev 1 queued with reserved_for_earlier on cpu blocked_by [M]
-//    (docs/ARCHITECTURE.md §5 safe first-fit; policy/pass.go:308-310).
-// 2. A parked long-poll on N wakes immediately when M is cancelled and N is granted (rev 2);
-//    likewise a higher-class (prod 1 CPU) lease is granted ahead of M immediately.
-// 3. Confirming L from all 5 unplaced caller cgroups (S-2d) returns 403 not_placed and leaves L unchanged.
+//  1. In the s2Setup state (L: work 2 CPU granted, M: work 11 CPU queued on cpu_capacity),
+//     submitting N (work 1 CPU) commits rev 1 queued with reserved_for_earlier on cpu blocked_by [M]
+//     (safe first-fit in policy.Pass).
+//  2. A parked long-poll on N wakes immediately when M is cancelled and N is granted (rev 2);
+//     likewise a higher-class (prod 1 CPU) lease is granted ahead of M immediately.
+//  3. Confirming L from all 5 unplaced caller cgroups (S-2d) returns 403 not_placed and leaves L unchanged.
 func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	sockParent, err := os.MkdirTemp("", "hrcg")
 	if err != nil {
@@ -432,7 +432,7 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	}
 	mID := mView["lease_id"].(string)
 
-	// 2. Submit N (work, 1 CPU): docs/ARCHITECTURE.md §5 safe first-fit requires N to stay queued
+	// 2. Submit N (work, 1 CPU): safe first-fit requires N to stay queued
 	//    with reserved_for_earlier on cpu blocked_by [M].
 	code, nView := doJSON(http.MethodPost, "/v1/leases", gSec, map[string]any{
 		"request_id": "N", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",

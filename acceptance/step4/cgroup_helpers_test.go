@@ -27,10 +27,10 @@ func ctxT(t testing.TB) context.Context {
 	return ctx
 }
 
-// leaseHex is the lease UUID as 32 hex digits (docs/ARCHITECTURE.md §1).
+// leaseHex is the lease UUID as 32 hex digits.
 func leaseHex(id string) string { return strings.ReplaceAll(id, "-", "") }
 
-// leaseSlice is the slice name docs/ARCHITECTURE.md §1 derives: res-<class>-L<hex>.slice.
+// leaseSlice is the lease slice name: res-<class>-L<hex>.slice.
 func leaseSlice(class, id string) string { return "res-" + class + "-L" + leaseHex(id) + ".slice" }
 
 // sliceCgroup is the slice's path in the cgroup namespace, as /proc/<pid>/cgroup shows it.
@@ -124,7 +124,7 @@ func (h *harness) instanceOfSeq(seq int64) string {
 	return h.dbString("SELECT d.instance_id FROM events e JOIN daemon_starts d ON d.epoch = e.epoch WHERE e.seq = ?", seq)
 }
 
-// awaitPhaseB waits for the reclaim_done of the running daemon (docs/ARCHITECTURE.md §7: phase B committed).
+// awaitPhaseB waits for the reclaim_done of the running daemon (phase B committed).
 func (h *harness) awaitPhaseB() map[string]any {
 	h.t.Helper()
 	inst := h.instance()
@@ -139,7 +139,7 @@ func (h *harness) epoch() int64 {
 	return h.dbInt("SELECT epoch FROM daemon_starts WHERE instance_id = ?", h.instance())
 }
 
-// verifiedInThisStart reads leases.verified_epoch (docs/SPEC.md FR-20; DDL) against the current epoch.
+// verifiedInThisStart reads leases.verified_epoch (DDL) against the current epoch.
 func (h *harness) verifiedInThisStart(id string) bool {
 	h.t.Helper()
 	return h.dbInt("SELECT coalesce(verified_epoch, 0) FROM leases WHERE id = ?", id) == h.epoch()
@@ -207,7 +207,7 @@ func recv(t testing.TB, ch <-chan reply, what string) reply {
 	return reply{}
 }
 
-// recvCrash waits for an async submit whose writer commit failed under crash-only (D-093): the daemon stops
+// recvCrash waits for an async submit whose writer commit failed under crash-only: the daemon stops
 // serving and exits fatally, so the caller sees either HTTP 500 internal or a transport error, never 2xx.
 func recvCrash(t testing.TB, ch <-chan reply, what string) {
 	t.Helper()
@@ -242,7 +242,7 @@ func (h *harness) leaseIDOf(s sess, requestID string) string {
 
 type execCall struct{ argv, env []string }
 
-// execRecorder is the fake Exec seam (docs/ARCHITECTURE.md §9): it records the exec and returns nil, as if the payload
+// execRecorder is the fake Exec seam: it records the exec and returns nil, as if the payload
 // had replaced the process; no real exec happens in these tests.
 type execRecorder struct {
 	mu    sync.Mutex
@@ -361,7 +361,7 @@ func confirmDenied(t testing.TB, evs []map[string]any, leaseID, cause, state str
 	}
 }
 
-// measuredUsage checks a receipt read from the slice (docs/ARCHITECTURE.md §7) against what the fake slice reported.
+// measuredUsage checks a receipt read from the slice against what the fake slice reported.
 func measuredUsage(t testing.TB, got any, want usage) int64 {
 	t.Helper()
 	u, ok := got.(map[string]any)

@@ -1,7 +1,7 @@
 package acceptance_test
 
 // K-1 (review 0025 F1): a service-mode hostres run whose unit ends with status 0 although hostres exec never
-// confirmed (docs/SPEC.md FR-20, FR-21, FR-45).
+// confirmed.
 
 import (
 	"syscall"
@@ -10,7 +10,7 @@ import (
 
 // AC-K1: in service mode, a unit that ends with exit status 0 while the lease has no confirmed_at means the command
 // never ran. systemd reports a first process killed by SIGTERM as success, so hostres run must read the lease
-// itself: without confirmed_at it releases `failure` and exits 77 (lost before cmd starts, FR-46). With
+// itself: without confirmed_at it releases `failure` and exits 77 (lost before cmd starts). With
 // confirmed_at set, exit 0 stays `success`.
 func TestRunServiceExitZeroWithoutConfirm(t *testing.T) {
 	t.Run("unconfirmed exits 77 and releases failure", func(t *testing.T) {

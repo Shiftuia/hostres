@@ -2,8 +2,8 @@ package acceptance_test
 
 // Harness for the Ф2 step 3 acceptance tests: one slots-mode daemon in-process on unix sockets in a short temp
 // directory, a test-owned fake clock and fake procfs, and a store opened by the test so it can inject commit
-// failures (docs/ARCHITECTURE.md §9). Every request body sent and every reply received is validated through contractv1
-// (NFR-3). No regex (NFR-17), no network beyond the unix sockets.
+// failures. Every request body sent and every reply received is validated through contractv1.
+// No regex, no network beyond the unix sockets.
 
 import (
 	"bufio"
@@ -43,12 +43,12 @@ const (
 
 var errInjected = errors.New("injected commit failure (acceptance step 3)")
 
-// Tenant tokens written to $STATE_DIR/tokens/<tenant> (docs/ARCHITECTURE.md §2). 32 characters each.
+// Tenant tokens written to $STATE_DIR/tokens/<tenant>. 32 characters each.
 var tenantTokens = map[string]string{
 	"faro":         strings.Repeat("fa", 16),
 	"video-studio": strings.Repeat("5d", 16),
 	"variants":     strings.Repeat("7a", 16),
-	"reports":      strings.Repeat("9c", 16), // a made-up tenant (D-109): any name with a token file is a tenant
+	"reports":      strings.Repeat("9c", 16), // a made-up tenant: any name with a token file is a tenant
 }
 
 // Boot ids of the fake procfs: the first boot and the one after a reboot.
@@ -83,7 +83,7 @@ type harness struct {
 	runCancel context.CancelFunc
 	runDone   chan runResult
 	cli, adm  *http.Client
-	logSink   io.Writer // when set, daemon.Options.Logger writes JSON lines here (FR-92)
+	logSink   io.Writer // when set, daemon.Options.Logger writes JSON lines here
 }
 
 // shortDir makes a directory for the sockets with a path well under the 108-byte sun_path limit.
@@ -172,7 +172,7 @@ func (h *harness) options() daemon.Options {
 	return o
 }
 
-// setLogger sets daemon.Options.Logger (*slog.Logger, FR-92) by reflection so the package compiles before the
+// setLogger sets daemon.Options.Logger (*slog.Logger) by reflection so the package compiles before the
 // field exists; the test that uses it then fails with a clear message instead of breaking the build.
 func (h *harness) setLogger(o *daemon.Options) {
 	h.t.Helper()
@@ -260,7 +260,7 @@ func (h *harness) start() {
 	h.d, h.runCancel, h.runDone = d, cancel, done
 }
 
-// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only, D-093).
+// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only).
 // The store remains open for read-only DB inspection until h.stop() or h.restartAfterCrash().
 func (h *harness) awaitFatal() {
 	h.t.Helper()
@@ -297,7 +297,7 @@ func (h *harness) assertNotServing() {
 	}
 }
 
-// assertNoGrantsAfter verifies that no lease_granted event was committed after beforeFail (crash-only, D-093).
+// assertNoGrantsAfter verifies that no lease_granted event was committed after beforeFail (crash-only).
 func (h *harness) assertNoGrantsAfter(beforeFail int64) {
 	h.t.Helper()
 	if n := h.dbInt("SELECT count(*) FROM events WHERE seq > ? AND kind = 'lease_granted'", beforeFail); n != 0 {
@@ -609,7 +609,7 @@ func (h *harness) release(s sess, id, outcome string) reply {
 		map[string]any{"outcome": outcome}, "release-receipt.schema.json")
 }
 
-// confirm is hostres exec's call: no bearer (docs/SPEC.md FR-20/FR-21; contracts/README.md).
+// confirm is hostres exec's call: no bearer.
 func (h *harness) confirm(id string) reply {
 	h.t.Helper()
 	return h.do(clientSocket, "POST", "/v1/leases/"+id+"/confirm", "", "", nil, "lease.schema.json")
@@ -1048,7 +1048,7 @@ func (h *harness) instance() string {
 }
 
 // checkTerminalEvent: the lease's one terminal event of kind validates (readSSE), comes from fromState, and
-// carries the same end_reason, waits and usage as the lease view (FR-26, FR-87; S-11).
+// carries the same end_reason, waits and usage as the lease view.
 func checkTerminalEvent(t testing.TB, h *harness, s sess, leaseID, kind, fromState string) map[string]any {
 	t.Helper()
 	view := h.getLease(s, leaseID)

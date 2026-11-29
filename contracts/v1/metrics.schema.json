@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/metrics.schema.json",
   "title": "GET /v1/metrics reply",
-  "description": "Minimal summary that faro and HQ poll (docs/ARCHITECTURE.md §8): holdings and queue length now, and counters since the current daemon start (instance_id, started_at), which a restart resets. Quantiles and time integrals are deferred (docs/ARCHITECTURE.md §8); each terminal lease view holds its own wait per reason.",
+  "description": "Minimal summary that faro and HQ poll: holdings and queue length now, and counters since the current daemon start (instance_id, started_at), which a restart resets. Quantiles and time integrals are deferred; each terminal lease view holds its own wait per reason.",
   "type": "object",
   "additionalProperties": false,
   "required": ["host_id", "mode", "instance_id", "now", "started_at", "last_event_seq", "classes", "capacity", "alerts"],

@@ -1,4 +1,4 @@
-// Command hostres is the single static binary for the hostres daemon and CLI (docs/SPEC.md NFR-1).
+// Command hostres is the single static binary for the hostres daemon and CLI.
 package main
 
 import (

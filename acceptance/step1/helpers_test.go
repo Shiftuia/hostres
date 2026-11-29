@@ -1,7 +1,7 @@
 package acceptance_test
 
-// Shared helpers for the Ф2 step 1 acceptance tests (docs/ARCHITECTURE.md §9, docs/SPEC.md S-16 step 1).
-// Everything here reads repository files only; nothing here uses regular expressions (NFR-17).
+// Shared helpers for the Ф2 step 1 acceptance tests.
+// Everything here reads repository files only; nothing here uses regular expressions.
 
 import (
 	"bytes"

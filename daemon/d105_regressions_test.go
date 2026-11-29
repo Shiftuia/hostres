@@ -12,7 +12,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// D-105: a client that goes away between a request transaction's last statement and its commit
+// a client that goes away between a request transaction's last statement and its commit
 // does not stop the daemon, and the transaction commits.
 func TestD105_ClientDisconnectBeforeCommitKeepsDaemonRunning(t *testing.T) {
 	var disconnect atomic.Pointer[context.CancelFunc]

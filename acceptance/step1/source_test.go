@@ -21,7 +21,6 @@ import (
 // TestNoGoFileImportsRegexp parses every .go file of the module, tests included, and fails on any import of
 // regexp or a package below it. It walks the tree as the go command does: it skips directories whose names
 // start with "." or "_", testdata, vendor, and nested modules (directories with their own go.mod).
-// Spec: NFR-17 (no package of this module imports regexp); brief f2-01a ("an anti-regex check ... must be a test").
 func TestNoGoFileImportsRegexp(t *testing.T) {
 	root := filepath.Clean(repoRoot)
 	fset := token.NewFileSet()
@@ -231,8 +230,7 @@ func reachableStringEnums(t *testing.T) map[string]string {
 // TestSchemaEnumsAreTypedConstants: for every string enum a message can carry (24 today: the enums of
 // common.schema.json that messages use, event kind, and the inline enums of health, release-receipt, status and
 // switch-record), package contractv1 or one of its leaves contractv1/enum and contractv1/types declares a named
-// type whose string constants are exactly the enum values. Any type name is accepted. Spec: brief f2-01a item 4 (`exhaustive` on enums needs typed
-// enums); NFR-11; brief f2-02c item 8 (the shared enums move to the leaf).
+// type whose string constants are exactly the enum values. Any type name is accepted.
 func TestSchemaEnumsAreTypedConstants(t *testing.T) {
 	enums := reachableStringEnums(t)
 	if len(enums) == 0 {
@@ -266,8 +264,6 @@ var sharedEnums = []string{"class", "mode", "resource", "wait_reason", "end_reas
 //     declares a named type whose string constants are exactly the enum values.
 //   - contractv1 declares a type alias (`type X = enum.T`) for each of those leaf types, so contractv1.Class and
 //     the leaf type are one type and callers of contractv1 keep compiling.
-//
-// Spec: brief f2-02c item 8 (binding decision of review 0007); NFR-15; NFR-11.
 func TestSharedEnumsLiveInLeafPackage(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(leafDir))); err != nil {
 		t.Fatalf("no package %s: %v (the shared enums move to a validator-free leaf, review 0007)", leafDir, err)
@@ -366,7 +362,6 @@ func allIn(values []string, set map[string]bool) bool {
 // TestDecodersMapIsNotExported parses the non-test files of contractv1 and fails if any package-level
 // declaration exports the identifier Decoders. The map was mutable, so any importer could replace a decoder for
 // every other user of it; the registry is reached through DecoderFor and Decode* only (K-11).
-// Spec: docs/status.md K-11; NFR-11 (a decoder cannot be swapped by an importer).
 func TestDecodersMapIsNotExported(t *testing.T) {
 	dir := filepath.Join(repoRoot, "contractv1")
 	fset := token.NewFileSet()

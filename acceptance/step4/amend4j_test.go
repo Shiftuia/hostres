@@ -389,7 +389,7 @@ func TestLargeInspectionsCommitAcrossTurns(t *testing.T) {
 	}
 }
 
-// NFR-14 permits a legacy table during migration. After retention there is
+// Retention permits a legacy table during migration. After retention there is
 // neither a lease nor an outstanding operation to own a per-slice fence.
 func TestRetiredSliceDoesNotKeepGenerationHistory(t *testing.T) {
 	h := newHarness(t)

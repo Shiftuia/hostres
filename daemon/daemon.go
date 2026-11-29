@@ -82,10 +82,10 @@ type Daemon struct {
 	eventSyncCh         chan chan struct{}
 	gpuScanWorkCh       chan struct{}
 
-	// Monotonic operation token counter for D-Bus preparation/cleanup ownership (D-097).
+	// Monotonic operation token counter for D-Bus preparation/cleanup ownership.
 	opIDSeq atomic.Uint64
 
-	// Crash-only failure signaling (D-093, R6-8).
+	// Crash-only failure signaling (R6-8).
 	fatalCh   chan error
 	fatalOnce sync.Once
 
@@ -630,7 +630,7 @@ func (d *Daemon) storeWrite(ctx context.Context, fn func(store.Tx) error) error 
 	// Store.Write commits only after its callback returns nil. Validation and
 	// statement errors leave through the callback before reaching that boundary.
 	// A failed commit is fatal, so the commit must not see a request's
-	// cancellation (D-105). Statements in fn keep their own context: a canceled
+	// cancellation. Statements in fn keep their own context: a canceled
 	// one fails there and rolls back.
 	var committing bool
 	var lines [][]any
@@ -710,7 +710,7 @@ func (d *Daemon) getSSEPageSize() int {
 
 // readBootIDCtx reads /proc/sys/kernel/random/boot_id interruptibly during startup
 // before checkModeSwitchConflict (R4-4). Decision-relevant meminfo and cgroupfs reads
-// run synchronously inside runPhaseA (D-097, 0018).
+// run synchronously inside runPhaseA.
 func readBootIDCtx(ctx context.Context, procFS fs.FS) (string, error) {
 	type result struct {
 		bootID string
@@ -730,7 +730,7 @@ func readBootIDCtx(ctx context.Context, procFS fs.FS) (string, error) {
 }
 
 // readPhaseAHostFacts synchronously reads meminfo, GPU presence, and cgroupfs manager/delegation
-// facts inside the Phase A writer turn that consumes them (D-097, 0018).
+// facts inside the Phase A writer turn that consumes them.
 func readPhaseAHostFacts(mode contractv1.Mode, bootID string, procFS, devFS, cgFS fs.FS) (hostFacts, error) {
 	mem, err := readMemInfo(procFS)
 	if err != nil {
@@ -982,7 +982,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Probe active peer-bound sessions via PidWatcher outside any write transaction (docs/ARCHITECTURE.md §7, S-15 step 7).
+	// Probe active peer-bound sessions via PidWatcher outside any write transaction (S-15 step 7).
 	peerProbe, err := d.probePeerSessions(startCtx)
 	if err != nil {
 		d.setStartupFailure(err.Error())

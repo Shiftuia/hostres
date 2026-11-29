@@ -1,5 +1,5 @@
 // Package policy implements the pure hostres scheduler, admission rules, wait accounting,
-// and reclaim policy helpers (docs/ARCHITECTURE.md §1, §5, §6, §7; NFR-5, NFR-15).
+// and reclaim policy helpers.
 //
 // Writer invariant (R3-7): the single writer enqueues a request (MarkMs = now, Published = nil)
 // and runs its first Pass on the same boot-clock reading inside one transaction, so Published is
@@ -159,10 +159,10 @@ func MemLimits(memMiB int64, maxPct int) (highMiB, maxMiB int64) {
 	return memMiB, (memMiB*int64(maxPct) + 99) / 100
 }
 
-// adhocTenant is the token-less tenant; it may not request interactive (docs/SPEC.md FR-12).
+// adhocTenant is the token-less tenant; it may not request interactive.
 const adhocTenant = "adhoc"
 
-// Admit checks static enqueue rules against snapshot capacity and class permissions (docs/SPEC.md FR-11/FR-12).
+// Admit checks static enqueue rules against snapshot capacity and class permissions.
 // It returns nil if the request may be enqueued, or the rejection EndReason otherwise.
 func Admit(s Snapshot, n Need) *enum.EndReason {
 	if n.Class == enum.ClassInteractive && n.Tenant == adhocTenant {
@@ -185,7 +185,7 @@ func Waited(q Queued, nowMs int64) int64 {
 	return sum
 }
 
-// Eligible returns waited time minus time attributed to class_paused, clamped at 0 (FR-31).
+// Eligible returns waited time minus time attributed to class_paused, clamped at 0.
 func Eligible(q Queued, nowMs int64) int64 {
 	waited := Waited(q, nowMs)
 	paused := q.Folded[enum.WaitReasonClassPaused]
@@ -199,7 +199,7 @@ func Eligible(q Queued, nowMs int64) int64 {
 	return el
 }
 
-// ExitFold computes the fold for a lease leaving the queue outside a pass (docs/ARCHITECTURE.md §5).
+// ExitFold computes the fold for a lease leaving the queue outside a pass.
 // It enforces the R3-7 invariant: a positive fold duration must always carry a non-empty primary
 // reason (the writer enqueues and runs the first pass on one boot-clock reading).
 func ExitFold(q Queued, nowMs int64) Fold {
@@ -213,7 +213,7 @@ func ExitFold(q Queued, nowMs int64) Fold {
 	return Fold{Reason: q.Published[0].Reason, Ms: ms}
 }
 
-// Recover computes the reclaim phase A policy actions for queued leases (docs/ARCHITECTURE.md §5, §7).
+// Recover computes the reclaim phase A policy actions for queued leases.
 func Recover(queued []Queued, nowMs int64, reset bool) []Recovered {
 	order := sortedQueued(queued)
 	out := make([]Recovered, len(order))

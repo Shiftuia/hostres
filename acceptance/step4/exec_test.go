@@ -1,7 +1,7 @@
 package acceptance_test
 
-// hostres exec's own rules (argv, env, the binary), the cgroup grant and slice shape of docs/ARCHITECTURE.md §1, and the
-// docs/ARCHITECTURE.md §9 seam rule: its hook works, and a whole lease life uses every port, with cgroupfs and the designated procfs reads allowed inside a write transaction.
+// hostres exec's own rules (argv, env, the binary), the cgroup grant and slice shape, and the
+// seam rule: its hook works, and a whole lease life uses every port, with cgroupfs and the designated procfs reads allowed inside a write transaction.
 
 import (
 	"context"
@@ -20,8 +20,7 @@ import (
 )
 
 // TestExecArgvAndEnv: exit 2 for bad argv or a missing or malformed HOSTRES_LEASE, before any daemon call and
-// without exec; 77 for a confirm on an unknown lease. Spec: docs/SPEC.md FR-21 and docs/ARCHITECTURE.md §3;
-// docs/SPEC.md FR-20/FR-21.
+// without exec; 77 for a confirm on an unknown lease.
 func TestExecArgvAndEnv(t *testing.T) {
 	h := newHarness(t)
 	p := newProxy(t, h)
@@ -63,7 +62,7 @@ func TestExecArgvAndEnv(t *testing.T) {
 }
 
 // TestExecBinary: the static binary has the exec subcommand: `hostres exec` with bad env exits 2 and never
-// starts cmd. Spec: docs/SPEC.md NFR-1 and FR-21.
+// starts cmd.
 func TestExecBinary(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "hostres")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/hostres")
@@ -85,8 +84,7 @@ func TestExecBinary(t *testing.T) {
 }
 
 // TestCgroupGrantAndSliceShape: class slices at start, lease slice name and properties, the grant record and env,
-// health and status in cgroup mode. Spec: docs/SPEC.md FR-40/FR-44/FR-91;
-// grant.schema.json cross-field rules; FR-13, FR-44, FR-78.
+// health and status in cgroup mode.
 func TestCgroupGrantAndSliceShape(t *testing.T) {
 	h := newHarness(t)
 	for name, w := range map[string]uint64{"res.slice": 400, "res-interactive.slice": 1000, "res-prod.slice": 300,
@@ -159,7 +157,7 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 	}
 }
 
-// D-097 permits cgroupfs, meminfo and pinned placement reads inside Store.Write. The other guarded ports still fail the seam check.
+// The writer owns cgroupfs, meminfo and pinned placement reads, so they may run inside Store.Write. The other guarded ports still fail the seam check.
 func TestSeamRuleHook(t *testing.T) {
 	h := newHarness(t)
 	h.host.mu.Lock()
@@ -195,7 +193,7 @@ func TestSeamRuleHook(t *testing.T) {
 
 // TestLeaseLifecyclePortBoundaries: one lease life on the fakes, a restart included, uses every port, and
 // the seam rule (which fails the test from inside guard) never fires. With the writer blocked by a held D-Bus
-// call the heartbeat would hang: S-3 step 3 checks that. Spec: docs/ARCHITECTURE.md §4, §6, §7, §9.
+// call the heartbeat would hang: S-3 step 3 checks that.
 func TestLeaseLifecyclePortBoundaries(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)

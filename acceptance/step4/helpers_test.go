@@ -3,8 +3,8 @@ package acceptance_test
 // Harness for the Ф2 step 4 acceptance tests, carried over from acceptance/step3 and extended for cgroup mode:
 // one daemon in-process on unix sockets in a short temp directory, the test-owned fake clock and host
 // (host_test.go: Systemd, CgroupFS, ProcFS, the notifier, PidWatcher), and a store opened by the test so it can
-// inject commit failures (docs/ARCHITECTURE.md §9). Every request body sent and every reply received is validated through
-// contractv1 (NFR-3). No regex (NFR-17), no network beyond the unix sockets.
+// inject commit failures. Every request body sent and every reply received is validated through
+// contractv1. No regex, no network beyond the unix sockets.
 
 import (
 	"bufio"
@@ -42,7 +42,7 @@ const (
 
 var errInjected = errors.New("injected commit failure (acceptance step 4)")
 
-// Tenant tokens written to $STATE_DIR/tokens/<tenant> (docs/ARCHITECTURE.md §2). 32 characters each.
+// Tenant tokens written to $STATE_DIR/tokens/<tenant>. 32 characters each.
 var tenantTokens = map[string]string{
 	"faro":         strings.Repeat("fa", 16),
 	"video-studio": strings.Repeat("5d", 16),
@@ -238,7 +238,7 @@ func (h *harness) start() {
 	}
 }
 
-// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only, D-093).
+// awaitFatal waits for Daemon.Run to return a non-nil fatal error within livenessLimit (crash-only).
 // The store remains open for read-only DB inspection until h.stop() or h.restartAfterCrash().
 func (h *harness) awaitFatal() {
 	h.t.Helper()
@@ -586,7 +586,7 @@ func (h *harness) release(s sess, id, outcome string) reply {
 		map[string]any{"outcome": outcome}, "release-receipt.schema.json")
 }
 
-// confirm is hostres exec's call: no bearer (docs/SPEC.md FR-20/FR-21; contracts/README.md).
+// confirm is hostres exec's call: no bearer.
 func (h *harness) confirm(id string) reply {
 	h.t.Helper()
 	return h.do(clientSocket, "POST", "/v1/leases/"+id+"/confirm", "", "", nil, "lease.schema.json")
@@ -611,7 +611,7 @@ func (h *harness) revoke(id string) reply {
 		map[string]any{"actor": "cli", "reason_code": "test"}, "lease.schema.json")
 }
 
-// doExpectCrash sends a request whose writer commit is expected to fail under crash-only (D-093): the daemon
+// doExpectCrash sends a request whose writer commit is expected to fail under crash-only: the daemon
 // stops serving and exits fatally, so the caller sees either HTTP 500 internal or a transport error, never 2xx.
 func (h *harness) doExpectCrash(sock sockKind, method, path, secret, reqSchema string, body any) {
 	h.t.Helper()
@@ -871,7 +871,7 @@ func wantState(t testing.TB, view map[string]any, state, endReason string) {
 	}
 }
 
-// resetUsage checks a reset receipt (measured=false, counters null; docs/SPEC.md FR-87) and returns its wall_ms.
+// resetUsage checks a reset receipt (measured=false, counters null) and returns its wall_ms.
 func resetUsage(t testing.TB, usage any) int64 {
 	t.Helper()
 	u, ok := usage.(map[string]any)
@@ -1093,7 +1093,7 @@ func (h *harness) instance() string {
 }
 
 // checkTerminalEvent: the lease's one terminal event of kind validates (readSSE), comes from fromState, and
-// carries the same end_reason, waits and usage as the lease view (FR-26, FR-87; S-11).
+// carries the same end_reason, waits and usage as the lease view.
 func checkTerminalEvent(t testing.TB, h *harness, s sess, leaseID, kind, fromState string) map[string]any {
 	t.Helper()
 	view := h.getLease(s, leaseID)

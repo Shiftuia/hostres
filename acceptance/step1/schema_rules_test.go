@@ -1,6 +1,6 @@
 package acceptance_test
 
-// The schema-level part of the docs/ARCHITECTURE.md §9 contract test, which replaces scripts/check-contracts.py and the enum
+// The schema-level part of the contract test, which replaces scripts/check-contracts.py and the enum
 // comparison of scripts/check-migration.py: no regex keyword in any schema, known formats only, $id and $ref
 // resolution, metrics.alerts = the warning and alert event kinds, and schema enums = DDL CHECK lists.
 // These tests read repository files only and do not depend on the implementation.
@@ -32,7 +32,7 @@ func walkSchema(node any, ptr string, visit func(ptr, key string, value any)) {
 }
 
 // TestSchemasUseNoRegexKeyword: no schema uses `pattern` or `patternProperties` (a property that happens to be
-// named so is fine). Spec: NFR-17; contracts/README.md ("No regex"); docs/ARCHITECTURE.md §9.
+// named so is fine).
 func TestSchemasUseNoRegexKeyword(t *testing.T) {
 	for name, schema := range loadSchemas(t) {
 		walkSchema(schema, "#", func(ptr, key string, _ any) {
@@ -44,12 +44,12 @@ func TestSchemasUseNoRegexKeyword(t *testing.T) {
 }
 
 // knownFormats are the formats the strict decoders assert. The validator is jsonschema/v6 with these registered
-// as project formats, each checked by structure without regex (docs/ARCHITECTURE.md §2). uuidv7 is the broker
+// as project formats, each checked by structure without regex. uuidv7 is the broker
 // identity format (review 0005, R-3); uuid stays for identities the broker does not mint (boot_id).
 var knownFormats = map[string]bool{"date-time": true, "uuid": true, "uuidv7": true, "hostname": true, "uri": true}
 
 // TestSchemaFormatsAreKnown: every `format` is one the strict decoders check (date-time, uuid, uuidv7, hostname,
-// uri). Spec: contracts/README.md (formats checked by structure); NFR-17; docs/ARCHITECTURE.md §2; review 0005 R-3.
+// uri).
 func TestSchemaFormatsAreKnown(t *testing.T) {
 	for name, schema := range loadSchemas(t) {
 		walkSchema(schema, "#", func(ptr, key string, value any) {
@@ -119,8 +119,7 @@ func resolvedFormat(schemas map[string]any, file string, node any) (format, at s
 // TestBrokerIdentitiesAreUUIDv7: every broker identity resolves to `format: uuidv7`: the common $defs uuid,
 // lease_id, session_id, event_id and instance_id, and every property in any schema named so (or *_lease_id and
 // the like). boot_id resolves to the generic `format: uuid`, and no other node uses `format: uuid`, so no broker
-// identity is left generic. Spec: review 0005 R-3 (identities are UUIDv7: version nibble 7, variant 8/9/a/b);
-// common.schema.json descriptions ("UUIDv7 identity").
+// identity is left generic.
 func TestBrokerIdentitiesAreUUIDv7(t *testing.T) {
 	schemas := loadSchemas(t)
 	for _, def := range brokerIdentityDefs {
@@ -159,7 +158,7 @@ func TestBrokerIdentitiesAreUUIDv7(t *testing.T) {
 // TestSchemasUseNoExtensionKeyword: no schema uses an `x-` keyword. Every rule a decoder enforces is a standard
 // draft 2020-12 keyword or a registered format, so a plain draft 2020-12 validator with the project formats sees
 // the whole contract. Member names under properties, $defs, dependentRequired and dependentSchemas are names,
-// not keywords. Spec: review 0005 R-3 (the `x-format` workaround is removed); docs/ARCHITECTURE.md §9; docs/ARCHITECTURE.md §2.
+// not keywords.
 func TestSchemasUseNoExtensionKeyword(t *testing.T) {
 	schemas := loadSchemas(t)
 	for _, name := range slices.Sorted(maps.Keys(schemas)) {
@@ -177,7 +176,7 @@ func TestSchemasUseNoExtensionKeyword(t *testing.T) {
 }
 
 // TestSchemaIDsAndRefs: each schema is draft 2020-12, its $id is the contract base plus its file name, and every
-// $ref resolves inside contracts/v1. Spec: contracts/README.md (layout); docs/ARCHITECTURE.md §9.
+// $ref resolves inside contracts/v1.
 func TestSchemaIDsAndRefs(t *testing.T) {
 	schemas := loadSchemas(t)
 	for name, schema := range schemas {
@@ -274,14 +273,13 @@ func kindsWith(severities map[string]string, want ...string) []string {
 	return out
 }
 
-// archAlertKinds and archWarningKinds are the lists of docs/ARCHITECTURE.md §8.
+// archAlertKinds and archWarningKinds are the fixed alert and warning kinds of the spec.
 var (
 	archAlertKinds   = []string{"enforcement_error", "gpu_unleased_detected"}
 	archWarningKinds = []string{"hold_overdue", "lease_confirm_denied", "lease_mem_throttled", "lease_wait_long", "lease_zombie", "orphan_slice", "writer_stall"}
 )
 
-// TestEventSeveritiesMatchArchitecture: the severity fixed per kind in event.schema.json is the one docs/ARCHITECTURE.md §8 lists.
-// Spec: docs/ARCHITECTURE.md §8 (severity fixed per kind); FR-86.
+// TestEventSeveritiesMatchArchitecture: the severity fixed per kind in event.schema.json is the one the spec lists.
 func TestEventSeveritiesMatchArchitecture(t *testing.T) {
 	sev := eventSeverities(t, loadSchemas(t))
 	if got := kindsWith(sev, "alert"); !slices.Equal(got, archAlertKinds) {
@@ -293,7 +291,6 @@ func TestEventSeveritiesMatchArchitecture(t *testing.T) {
 }
 
 // TestMetricsAlertsAreWarningAndAlertKinds: metrics.alerts has exactly the warning and alert event kinds.
-// Spec: NFR-18; docs/ARCHITECTURE.md §9; FR-90.
 func TestMetricsAlertsAreWarningAndAlertKinds(t *testing.T) {
 	schemas := loadSchemas(t)
 	want := kindsWith(eventSeverities(t, schemas), "warning", "alert")
@@ -381,7 +378,7 @@ func splitSQLList(s string) []string {
 }
 
 // TestSchemaEnumsEqualDDLChecks: every enum CHECK of the migration lists exactly the values of the matching enum in
-// contracts/v1. Spec: NFR-18; docs/ARCHITECTURE.md §9; contracts/README.md ("Change an enum here, and the DDL CHECK changes").
+// contracts/v1.
 func TestSchemaEnumsEqualDDLChecks(t *testing.T) {
 	schemas := loadSchemas(t)
 	common := func(name string) any { return dig(schemas[commonSchema], "$defs", name, "enum") }
@@ -429,7 +426,7 @@ func TestSchemaEnumsEqualDDLChecks(t *testing.T) {
 }
 
 // TestDDLSeverityMatchesEventSchema: the events severity CHECK (CASE WHEN kind IN (...)) fixes the same severity
-// per kind as event.schema.json. Spec: NFR-18; docs/ARCHITECTURE.md §8.
+// per kind as event.schema.json.
 func TestDDLSeverityMatchesEventSchema(t *testing.T) {
 	sev := eventSeverities(t, loadSchemas(t))
 	up, _ := migrationSQL(t)
@@ -475,7 +472,7 @@ func TestDDLSeverityMatchesEventSchema(t *testing.T) {
 	}
 }
 
-// TestDDLUsesNoPatternMatching: the migration uses no GLOB, LIKE or REGEXP outside comments. Spec: NFR-17.
+// TestDDLUsesNoPatternMatching: the migration uses no GLOB, LIKE or REGEXP outside comments.
 func TestDDLUsesNoPatternMatching(t *testing.T) {
 	up, down := migrationSQL(t)
 	sql := up + down

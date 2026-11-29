@@ -36,7 +36,7 @@ func TestGrantP99DuringCloseAndRescan(t *testing.T) {
 	p99 := times[98] // nearest rank, ceil(0.99 * 100)
 	budget := 100 * time.Millisecond
 	if raceEnabled {
-		// Use NFR-7's real-systemd budget as a sanity bound under instrumentation.
+		// Use the 1 s real-systemd budget as a sanity bound under instrumentation.
 		budget = time.Second
 	}
 	t.Logf("%d end-to-end grants, p99 %s (race=%t, limit <%s)", samples, p99, raceEnabled, budget)

@@ -1,6 +1,6 @@
 package acceptance_test
 
-// The contract test for S-16 step 1 in docs/SPEC.md. Every example under contracts/examples/ goes through the
+// The contract test. Every example under contracts/examples/ goes through the
 // strict decoder registered for its schema. Valid examples decode into a generated type and round-trip to
 // semantically equal JSON. The registered decoder must reject every invalid example.
 
@@ -10,7 +10,6 @@ import (
 )
 
 // TestRegistryCoversEveryMessageSchema pins the registry: one strict decoder per message schema of contracts/v1.
-// Spec: brief f2-01a item 3; docs/ARCHITECTURE.md §9 (contract test); NFR-3 (every message validates against contracts/v1).
 func TestRegistryCoversEveryMessageSchema(t *testing.T) {
 	want := messageSchemas(t)
 	for _, name := range want {
@@ -27,7 +26,7 @@ func TestRegistryCoversEveryMessageSchema(t *testing.T) {
 }
 
 // TestEverySchemaHasExamples keeps the contract test complete: each examples directory names a schema, and each
-// message schema has at least one valid example. Spec: contracts/README.md (layout); docs/ARCHITECTURE.md §9; NFR-3.
+// message schema has at least one valid example.
 func TestEverySchemaHasExamples(t *testing.T) {
 	schemas := map[string]bool{}
 	for _, name := range schemaFiles(t) {
@@ -50,8 +49,6 @@ func TestEverySchemaHasExamples(t *testing.T) {
 }
 
 // TestValidExamplesDecodeAndRoundTrip is the valid half of the contract test.
-// Spec: brief f2-01a item 3 (decode with unknown fields disallowed, re-encode to semantically equal JSON);
-// docs/ARCHITECTURE.md §9; NFR-3; NFR-11.
 func TestValidExamplesDecodeAndRoundTrip(t *testing.T) {
 	schemas := loadSchemas(t)
 	typeOf := map[reflect.Type]string{} // generated type -> the schema it decodes
@@ -95,8 +92,7 @@ func TestValidExamplesDecodeAndRoundTrip(t *testing.T) {
 }
 
 // TestInvalidExamplesRejected is the invalid half of the contract test: every invalid-*.json is rejected by the
-// strict decoder of its schema, as required by docs/ARCHITECTURE.md §9.
-// Spec: brief f2-01a item 3; docs/ARCHITECTURE.md §9; NFR-3; NFR-11.
+// strict decoder of its schema.
 func TestInvalidExamplesRejected(t *testing.T) {
 	n := 0
 	for _, ex := range loadExamples(t) {

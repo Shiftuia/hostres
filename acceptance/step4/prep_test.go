@@ -36,7 +36,7 @@ func opsOn(calls []sdCall) []string {
 	return out
 }
 
-// TestS3LostDBusReply: S-3 and 3b–3e. Spec: docs/SPEC.md S-3, docs/ARCHITECTURE.md §9; FR-48, FR-49.
+// TestS3LostDBusReply: S-3 and 3b–3e.
 func TestS3LostDBusReply(t *testing.T) {
 	t.Run("S-3 inspection decides", func(t *testing.T) {
 		h := newHarness(t)
@@ -241,7 +241,7 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatalf("charged tokens %d during the cleanup hold, want 10 (W 6 + L 4)", c)
 		}
 		// Both probes precede L (work) in the pass. Submit the fitting probe first so neither
-		// sees an earlier CPU reservation (FR-32). N and L each need 4 tokens and only 2 are free.
+		// sees an earlier CPU reservation. N and L each need 4 tokens and only 2 are free.
 		n2 := h.submitOK(g, leaseReq("N2", "prod", 1, 0, "none"))
 		N2 := str(t, n2, "lease_id")
 		wantState(t, n2, "queued", "")
@@ -289,9 +289,9 @@ func TestS3LostDBusReply(t *testing.T) {
 	})
 }
 
-// TestS4FailedGrantCommit: S-4 under crash-only on failed writer commits (D-093). When the grant commit fails,
+// TestS4FailedGrantCommit: S-4 under crash-only on failed writer commits. When the grant commit fails,
 // Daemon.Run exits fatally without stopping the slice or issuing any further grant or preparation; a fresh daemon
-// on the same database and host state cleans up the leftover slice and grants L. Spec: D-093; docs/ARCHITECTURE.md §6, §7;
+// on the same database and host state cleans up the leftover slice and grants L.
 // README pinned rule 20.
 func TestS4FailedGrantCommit(t *testing.T) {
 	h := newHarness(t)
@@ -350,7 +350,6 @@ func TestS4FailedGrantCommit(t *testing.T) {
 }
 
 // TestS8TryOnceBehindAPreparation: S-8 and 8b–8e at daemon level, on the fake Systemd's held JobRemoved.
-// Spec: docs/SPEC.md S-8, docs/ARCHITECTURE.md §6; FR-14, FR-33, FR-35.
 func TestS8TryOnceBehindAPreparation(t *testing.T) {
 	hold := jobPlan{holdJob: 8 * time.Second}
 	setup := func(t *testing.T, plans ...jobPlan) (*harness, sess, sess, string, <-chan reply) {

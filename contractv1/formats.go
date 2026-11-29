@@ -23,7 +23,7 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-// isUUID checks canonical lowercase 8-4-4-4-12 UUID format without regex (NFR-17).
+// isUUID checks canonical lowercase 8-4-4-4-12 UUID format without regex.
 func isUUID(s string) bool {
 	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
 		return false
@@ -42,7 +42,7 @@ func isUUIDv7(s string) bool {
 }
 
 // isDateTime checks RFC 3339 with uppercase T, explicit offset (Z or ±HH:MM in
-// 00..23:00..59), and arbitrary-length fractional digits, without regex (NFR-17).
+// 00..23:00..59), and arbitrary-length fractional digits, without regex.
 func isDateTime(s string) bool {
 	if len(s) < 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {
 		return false

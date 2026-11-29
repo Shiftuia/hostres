@@ -1,4 +1,4 @@
--- hostres schema v1 (docs/ARCHITECTURE.md §4). One writer: the daemon. *_at_ms columns are Unix epoch milliseconds (INTEGER), recorded
+-- hostres schema v1 (docs/SPEC.md). One writer: the daemon. *_at_ms columns are Unix epoch milliseconds (INTEGER), recorded
 -- for display only: no CHECK compares two of them and no decision reads them (FR-7). Durations that
 -- decisions use come from the boot clock (monotonic, survives a daemon restart within one boot) and are stored as
 -- durations (lease_waits.wait_ms) plus one boot-clock mark per queued lease (leases.wait_mark_boot_ms).
@@ -104,7 +104,7 @@ CREATE TABLE leases (
     cpu_weight          INTEGER CHECK (cpu_weight IS NULL OR cpu_weight BETWEEN 1 AND 10000),
     mem_high_mib        INTEGER CHECK (mem_high_mib IS NULL OR mem_high_mib >= 1),
     mem_max_mib         INTEGER CHECK (mem_max_mib IS NULL OR mem_max_mib >= mem_high_mib),
-    -- persisted cgroup recovery state (docs/ARCHITECTURE.md §7): survives restarts
+    -- persisted cgroup recovery state: survives restarts
     counters_lost       INTEGER NOT NULL DEFAULT 0 CHECK (counters_lost IN (0, 1)),
     enforcement_failed  INTEGER NOT NULL DEFAULT 0 CHECK (enforcement_failed IN (0, 1)),
     cgroup_dev          INTEGER CHECK (cgroup_dev IS NULL OR cgroup_dev >= 0),
@@ -141,7 +141,7 @@ CREATE TABLE leases (
     CHECK (mode IS NULL OR mode = 'cgroup' OR (cpu_weight IS NULL AND mem_high_mib IS NULL AND mem_max_mib IS NULL)),
     CHECK ((mem_high_mib IS NULL) = (mem_max_mib IS NULL)),
     CHECK (zombie_alerted_at_ms IS NULL OR state IN ('draining', 'released', 'expired', 'revoked')),
-    -- state <=> end_reason pairs (docs/SPEC.md); draining holds the pending reason
+    -- state <=> end_reason pairs; draining holds the pending reason
     CHECK (state <> 'draining'  OR end_reason IN ('client_release', 'session_closed', 'session_expired')),
     CHECK (state <> 'released'  OR end_reason IN ('client_release', 'session_closed')),
     CHECK (state <> 'expired'   OR end_reason IN ('session_expired', 'host_reboot')),
@@ -234,7 +234,7 @@ BEGIN
 END;
 -- +goose StatementEnd
 
--- Audited runtime switches; the current value of a key is its row with the highest seq. Defaults: contracts/README.md.
+-- Audited runtime switches; the current value of a key is its row with the highest seq. Defaults: docs/SPEC.md.
 -- Every other knob is config, read at start (FR-71/FR-72).
 CREATE TABLE switches (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -256,7 +256,7 @@ CREATE VIEW switches_current AS
 SELECT s.* FROM switches s
 WHERE s.seq = (SELECT max(seq) FROM switches WHERE key = s.key);
 
--- Persisted cgroup orphan slices (docs/ARCHITECTURE.md §7): survive same-boot restarts and block mode changes while charged.
+-- Persisted cgroup orphan slices: survive same-boot restarts and block mode changes while charged.
 CREATE TABLE orphan_slices (
     unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),
     lease_id            TEXT    REFERENCES leases (id),
@@ -266,7 +266,7 @@ CREATE TABLE orphan_slices (
     CHECK (charged = 0 OR lease_id IS NOT NULL)
 ) STRICT;
 
--- Persisted in-flight grant preparations and cleanup holds (docs/ARCHITECTURE.md §7): inspected by phase B on same-boot restart
+-- Persisted in-flight grant preparations and cleanup holds: inspected by phase B on same-boot restart
 -- and block mode changes until cleared.
 CREATE TABLE slice_preparations (
     unit                TEXT    PRIMARY KEY CHECK (length(unit) BETWEEN 1 AND 256),

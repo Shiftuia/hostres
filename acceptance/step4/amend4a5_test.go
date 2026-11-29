@@ -1,10 +1,10 @@
 package acceptance_test
 
-// Amendments 4a5 (review 0011) and 4a7 (review 0012, D-093).
+// Amendments 4a5 (review 0011) and 4a7 (review 0012).
 //   - T-1: in 3f (prep_test.go), the cleanup hold charges capacity; it is not a global EnforcementDown.
 //   - T-2: a cleanup that cannot stop the slice (populated, unreadable, StopUnit failing). R7-2: release the
 //     hold, report orphan_slice, keep the capacity charged, and alert while the cleanup keeps failing.
-//   - 4a7 / D-093: crash-only on failed writer commits (replacing the old rollback tests from T-3 / R7-1).
+//   - 4a7: crash-only on failed writer commits (replacing the old rollback tests from T-3 / R7-1).
 //   - 4a7 / review 0012 blocker 1: a populated orphan keeps its capacity charge across restart and failed stops.
 //   - 4a7 / review 0012 finding 6: periodic reinspection keeps throttle growth when a drain empties in the same pass.
 //   - T-4: a try-once preparation that fails closed under a hold; a preparation that waits behind a cleanup stop.
@@ -91,8 +91,7 @@ func failClosed(t *testing.T, h *harness, g, v sess, plan jobPlan, before func(s
 }
 
 // TestUnstoppableCleanup: T-2 and R7-2. The cleanup of a failed preparation finds a slice it must not or cannot
-// stop. Spec: review 0011 R7-2, docs/SPEC.md FR-18/FR-73, FR-62, docs/ARCHITECTURE.md §6; FR-62;
-// README pinned rules 18, 19.
+// stop.
 func TestUnstoppableCleanup(t *testing.T) {
 	// The prod probe precedes L's CPU reservation. It can use one of the two free tokens
 	// as soon as the hold releases, while the orphan still accounts for L's four tokens.
@@ -192,7 +191,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 	})
 }
 
-// TestCrashOnlyFailedCommit: D-093 (amendment 4a7, replacing the old rollback tests from 4a5).
+// TestCrashOnlyFailedCommit: crash-only (amendment 4a7, replacing the old rollback tests from 4a5).
 // Whenever a writer commit to SQLite fails:
 //   - (a) Daemon.Run returns a non-nil fatal error within livenessLimit, stops serving, and issues no grant,
 //     preparation, or stop after the failure;
@@ -200,7 +199,6 @@ func TestUnstoppableCleanup(t *testing.T) {
 //
 // Covers every scenario of the old rollback tests: preparation in flight, cleanup in flight, a populated orphan,
 // an unreadable orphan, repeated StopUnit failures with an alert pending, and try-once with a hold.
-// Spec: D-093, review 0012 findings 2–5; README rule 20.
 func TestCrashOnlyFailedCommit(t *testing.T) {
 	t.Run("preparation in flight", func(t *testing.T) {
 		t.Parallel()
@@ -478,7 +476,6 @@ func (h *harness) makeChargedOrphan(s sess, requestID string, cpu int, gpu strin
 // TestOrphanKeepsCapacityCharge: pins review 0012 blocker 1. A failed GPU+CPU preparation whose slice becomes a
 // populated orphan keeps its declared capacity charge across a same-boot restart AND across failed StopUnit
 // retries in live reconcile until cleanup confirms the slice is gone.
-// Spec: review 0012 blocker 1, D-093; README pinned rule 19.
 func TestOrphanKeepsCapacityCharge(t *testing.T) {
 	t.Run("after a same-boot restart", func(t *testing.T) {
 		h := newHarness(t)
@@ -590,7 +587,7 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 // for a draining lease whose memory.events high counter grows before its last process exits, the 10 s periodic
 // reinspection sees both the increased counter and the empty drain in the same pass and must keep the growth
 // (emit lease_mem_throttled and increment the alert counter before ending the drain).
-// Spec: FR-89; docs/ARCHITECTURE.md §7;
+//
 // README pinned rules 14, 21.
 func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 	h := newHarness(t)
@@ -610,7 +607,7 @@ func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 	h.host.growMemEventsUnseen(slice, 5, 0, 0, int64(1100*mib))
 	h.host.unitExitsUnseen(slice, "faro-run.service")
 
-	h.clk.Advance(10 * time.Second) // periodic authoritative reinspection (D-083)
+	h.clk.Advance(10 * time.Second) // periodic authoritative reinspection
 	lv := h.awaitState(f, L, "released")
 	if num(t, lv, "usage", "mem_high_events") != 5 {
 		t.Fatalf("terminal receipt mem_high_events %v, want 5", get(lv, "usage", "mem_high_events"))
@@ -626,8 +623,7 @@ func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 
 // TestTryOnceUnderCleanupHold: T-4. A try-once whose own preparation fails closed ends timed_out(wait_timeout)
 // at once (R6-13), and its cleanup hold still holds and is then released, so a terminal lease leaks nothing. A
-// preparation of a lease whose slice is still being stopped waits for that stop. Spec: review 0011 T-4;
-// docs/SPEC.md FR-14, docs/ARCHITECTURE.md §6; README pinned rules 9, 17, 18.
+// preparation of a lease whose slice is still being stopped waits for that stop.
 func TestTryOnceUnderCleanupHold(t *testing.T) {
 	t.Run("try-once fails closed under a hold", func(t *testing.T) {
 		h := newHarness(t)
@@ -702,8 +698,7 @@ func TestTryOnceUnderCleanupHold(t *testing.T) {
 
 // TestMemEventsBaselineSurvivesRescan: R7-3. memory.events grows while the notifier loses the event, and the
 // notifier then signals the overflow. The rescan re-verifies the slices; it compares against the baseline
-// instead of overwriting it, so the throttle alert is raised, and raised only once. Spec: review 0011 R7-3
-// (R6-17); FR-89; docs/ARCHITECTURE.md §7; README pinned rules 14, 21.
+// instead of overwriting it, so the throttle alert is raised, and raised only once.
 func TestMemEventsBaselineSurvivesRescan(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 600)

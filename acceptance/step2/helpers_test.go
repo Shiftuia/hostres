@@ -1,7 +1,7 @@
 package acceptance_test
 
-// Shared helpers for the Ф2 step 2 acceptance tests (docs/SPEC.md S-16 step 2). File and SQL handling is plain string
-// scanning; nothing in this package uses regular expressions (NFR-17). The schema and DDL helpers are copied from
+// Shared helpers for the Ф2 step 2 acceptance tests. File and SQL handling is plain string
+// scanning; nothing in this package uses regular expressions. The schema and DDL helpers are copied from
 // acceptance/step1 (a different package), trimmed to what step 2 needs.
 
 import (

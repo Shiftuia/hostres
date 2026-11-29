@@ -8,7 +8,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// NewLogger returns the daemon's JSON-lines logger with the keys ts, level and msg (docs/SPEC.md FR-92).
+// NewLogger returns the daemon's JSON-lines logger with the keys ts, level and msg.
 func NewLogger(w io.Writer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
@@ -21,7 +21,7 @@ func NewLogger(w io.Writer) *slog.Logger {
 }
 
 // eventLogTx carries the attributes of the events a write transaction inserts, so storeWrite logs them
-// only after the commit succeeds (FR-92). It never sees a secret: only ids, seqs and the kind.
+// only after the commit succeeds. It never sees a secret: only ids, seqs and the kind.
 type eventLogTx struct {
 	store.Tx
 	lines *[][]any

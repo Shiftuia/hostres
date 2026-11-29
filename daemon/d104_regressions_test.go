@@ -24,7 +24,7 @@ func (t execHookTx) ExecContext(ctx context.Context, query string, args ...any) 
 	return t.Tx.ExecContext(ctx, query, args...)
 }
 
-// D-104 (review 0022 #2): a client that goes away after session_closed commits does not stop the
+// Review 0022 #2: a client that goes away after session_closed commits does not stop the
 // remaining lease ends, and they carry the outcome it asked for.
 func TestD104_CloseFinishesAfterClientDisconnects(t *testing.T) {
 	ctx, disconnect := context.WithCancel(context.Background())

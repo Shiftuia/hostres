@@ -32,8 +32,7 @@ func (h *harness) repliesSoFar() int {
 	return len(h.replies)
 }
 
-// TestS9RestartWhileDBusIsDown: S-9. Spec: docs/SPEC.md S-9/S-15, S-9;
-// docs/ARCHITECTURE.md §3 (exit 69); FR-21, FR-63, FR-77.
+// TestS9RestartWhileDBusIsDown: S-9.
 func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 120)
@@ -81,7 +80,7 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	h.wantLeaseDuringRecovery(M, "queued")
 	h.wantLeaseDuringRecovery(L, "granted")
 
-	// D-095 puts the releases after recovery. Wait for N's preparation too, so the
+	// Releases defer until recovery completes. Wait for N's preparation too, so the
 	// ledger around L's release contains only reads and calls made by the release.
 	reclaimed := h.restoreDBus()
 	cancelled := cancelQueued()
@@ -125,8 +124,7 @@ func wantS9ReleaseReceipt(t *testing.T, r reply, lease map[string]any, state, re
 	}
 }
 
-// TestS13ResetReceipt: S-13 steps 1–3 in cgroup mode with a draining lease, and 13b, 13c. Spec: docs/ARCHITECTURE.md §7,
-// terminal accounting (V-8); FR-61, FR-62, FR-87.
+// TestS13ResetReceipt: S-13 steps 1–3 in cgroup mode with a draining lease, and 13b, 13c.
 func TestS13ResetReceipt(t *testing.T) {
 	t.Run("S-13 host reboot", func(t *testing.T) {
 		h := newHarness(t) // step 1
@@ -258,7 +256,6 @@ func TestS13ResetReceipt(t *testing.T) {
 }
 
 // TestS15ConfirmWaitsForSliceVerification: S-15 steps 1–4, 15b, 15c and step 7 (the seam rule for phase A).
-// Spec: docs/ARCHITECTURE.md §§3, 6–7 and 9; FR-20, FR-62, FR-63.
 func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 	setup := func(t *testing.T) (*harness, sess, map[string]any, string, string) {
 		h := newHarness(t) // step 1
@@ -429,7 +426,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 }
 
 // wantGaveUpAfter30s: hostres exec kept retrying its 503 and exited (69) 30 s or a little more after the first one
-// (docs/ARCHITECTURE.md §3: retry after retry_after_s for at most 30 s).
+// (it retries after retry_after_s for at most 30 s).
 func wantGaveUpAfter30s(t testing.TB, h *harness, p *faultProxy, id string) {
 	t.Helper()
 	cs := p.requests("POST", "/v1/leases/"+id+"/confirm")

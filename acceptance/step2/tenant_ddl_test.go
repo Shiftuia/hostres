@@ -1,6 +1,6 @@
 package acceptance_test
 
-// D-109 DDL rules for tenant: a free string bounded to 1..256 bytes by a CHECK, and the single class rule left,
+// DDL rules for tenant: a free string bounded to 1..256 bytes by a CHECK, and the single class rule left,
 // that a stored interactive lease from tenant adhoc is only ever rejected.
 
 import (
@@ -13,7 +13,7 @@ import (
 )
 
 // TestMigratedTenantBoundsAndInteractiveRule: the schema side of the string bound is step 1's
-// TestSchemaStringBoundsEqualDDLChecks. Spec: D-109; FR-12; NFR-18; db/migrations/0001_init.sql.
+// TestSchemaStringBoundsEqualDDLChecks.
 func TestMigratedTenantBoundsAndInteractiveRule(t *testing.T) {
 	s, _ := migratedStore(t)
 	var epoch int64

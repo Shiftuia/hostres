@@ -1,19 +1,19 @@
 package acceptance_test
 
-// Property tests of the policy (NFR-6), with a hand-rolled seeded generator (math/rand/v2; no third-party property
+// Property tests of the policy, with a hand-rolled seeded generator (math/rand/v2; no third-party property
 // library, the gate requires none). Each run drives the model writer through a random script of submits, releases,
 // cancels, preparation ends, switch changes (capacity, pause), MemAvailable readings, enforcement outages, GPU lock
 // delays, daemon restarts in the same boot and resets, with the policy's timers in between. Every pass goes through
 // checkPass, which holds the required invariants:
-//   - Σ granted cpu ≤ capacity (and memory budget, live floor)      → checkPass §4
-//   - at most one GPU holder                                       → checkPass §4
-//   - FIFO inside a class                                          → checkPass §7
-//   - no lower class granted while a higher-class head that fits waits → checkPass §7, §8
+//   - Σ granted cpu ≤ capacity (and memory budget, live floor)      → checkPass rule 4
+//   - at most one GPU holder                                       → checkPass rule 4
+//   - FIFO inside a class                                          → checkPass rule 7
+//   - no lower class granted while a higher-class head that fits waits → checkPass rules 7 and 8
 //   - waited_ms = Σ wait_ms_by_reason (= the whole queued time)    → world.leave
-//   - a lease in its own preparation is never timed out            → checkPass §5
+//   - a lease in its own preparation is never timed out            → checkPass rule 5
 //   - the same input gives the same decisions (and slice order does not matter, and Pass does not modify its
 //     input)                                                       → world.pass
-// TestPolicyCadenceIndependent adds FR-39: extra passes at random times change no outcome.
+// TestPolicyCadenceIndependent adds cadence independence: extra passes at random times change no outcome.
 //
 // A failure names the seed; rerun one with  go test ./acceptance/step2 -run 'TestPolicyProperties/<mode>/seed=<n>'.
 
@@ -60,7 +60,7 @@ func randomNeed(r *rand.Rand) policy.Need {
 	class := classes[r.IntN(len(classes))]
 	tenant := []string{faro, studio, adhoc, variants, reports}[r.IntN(5)]
 	if class == interactive && tenant == adhoc {
-		tenant = variants // adhoc may not ask for interactive (FR-12); the other tenants may
+		tenant = variants // adhoc may not ask for interactive; the other tenants may
 	}
 	n := policy.Need{Class: class}
 	setTenant(&n, tenant)
@@ -157,7 +157,7 @@ func runScript(t testing.TB, mode contractv1.Mode, script []event, extra *rand.R
 			}
 			c := w.s.Charged[e.a%len(w.s.Charged)]
 			if c.Need.GPU && mode == contractv1.ModeSlots && e.b%2 == 0 {
-				w.s.GPULockDelayUntilMs = w.now + 15_000 // the holder ended expired (FR-51)
+				w.s.GPULockDelayUntilMs = w.now + 15_000 // the holder ended expired
 			}
 			w.release(c.ID)
 		case evCancel:
@@ -224,9 +224,8 @@ func propertyRuns(t *testing.T) int {
 	return 300
 }
 
-// TestPolicyProperties runs random scripts in both modes; checkPass and the model writer assert the NFR-6
-// invariants on every pass. Spec: NFR-6, NFR-5; FR-13, FR-14, FR-30, FR-32, FR-33, FR-35, FR-36, FR-39, FR-43,
-// FR-50; docs/ARCHITECTURE.md §5.
+// TestPolicyProperties runs random scripts in both modes; checkPass and the model writer assert the
+// invariants on every pass.
 func TestPolicyProperties(t *testing.T) {
 	for _, mode := range []contractv1.Mode{contractv1.ModeSlots, contractv1.ModeCgroup} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -244,7 +243,7 @@ func TestPolicyProperties(t *testing.T) {
 
 // TestPolicyCadenceIndependent: the same script run with extra passes at random times (no input change) ends every
 // lease the same way, at the same time, with the same wait_ms_by_reason, and leaves the same folded totals on the
-// leases still queued. Spec: FR-39 ("whatever the pass cadence"); docs/SPEC.md FR-39; NFR-5.
+// leases still queued.
 func TestPolicyCadenceIndependent(t *testing.T) {
 	for _, mode := range []contractv1.Mode{contractv1.ModeSlots, contractv1.ModeCgroup} {
 		t.Run(string(mode), func(t *testing.T) {

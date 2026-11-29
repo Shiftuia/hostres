@@ -52,7 +52,7 @@ type attemptDialState struct {
 	connected atomic.Bool
 }
 
-// RetryPolicy configures connect-failure and 503 daemon_recovering retries (docs/ARCHITECTURE.md §3).
+// RetryPolicy configures connect-failure and 503 daemon_recovering retries.
 type RetryPolicy struct {
 	ConnectBackoff []time.Duration
 	RecoverMaxWait time.Duration
@@ -77,7 +77,7 @@ type Options struct {
 	Retry    RetryPolicy
 }
 
-// Cursor identifies a position in the hostres event stream (docs/ARCHITECTURE.md §8).
+// Cursor identifies a position in the hostres event stream.
 type Cursor struct {
 	Instance uuid.UUID
 	Seq      int64
@@ -654,7 +654,7 @@ func (c *Client) OpenSession(ctx context.Context, req contractv1.SessionOpen) (*
 	return s, nil
 }
 
-// ResumeSession resumes a stored session via heartbeat (docs/SPEC.md FR-6).
+// ResumeSession resumes a stored session via heartbeat.
 // The session's negotiated TTL is taken from the heartbeat response and used to schedule heartbeats at ttl_s/3.
 func (c *Client) ResumeSession(ctx context.Context, id uuid.UUID, secret string) (*Session, error) {
 	reqBytes, err := marshalAndValidate("heartbeat-request.schema.json", contractv1.HeartbeatRequest{})
@@ -702,7 +702,7 @@ func (c *Client) Health(ctx context.Context) (contractv1.Health, error) {
 	return *v.(*contractv1.Health), nil
 }
 
-// Confirm calls POST /v1/leases/{id}/confirm (used by hostres exec, docs/SPEC.md FR-20/FR-21).
+// Confirm calls POST /v1/leases/{id}/confirm (used by hostres exec).
 // It enforces a boot-clock overall deadline (RecoverMaxWait, default 30 s) from the very first
 // attempt so an accepted connection that sends no headers cannot hang confirm indefinitely (R6-19).
 func (c *Client) Confirm(ctx context.Context, id uuid.UUID) (contractv1.LeaseView, error) {
@@ -731,7 +731,7 @@ func (r *Reader) Lease(ctx context.Context, id uuid.UUID) (contractv1.LeaseView,
 	return *v.(*contractv1.LeaseView), nil
 }
 
-// ByRequest reads GET /v1/sessions/{sid}/lease?request_id=K (docs/SPEC.md FR-27).
+// ByRequest reads GET /v1/sessions/{sid}/lease?request_id=K.
 func (r *Reader) ByRequest(ctx context.Context, requestID string) (contractv1.LeaseView, error) {
 	path := "/v1/sessions/" + r.sid.String() + "/lease?request_id=" + url.QueryEscape(requestID)
 	v, err := r.c.doJSON(ctx, http.MethodGet, path, r.secret, nil, "lease.schema.json", true)

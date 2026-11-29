@@ -1,7 +1,7 @@
 package acceptance_test
 
-// Round 2, review 0024 item 1: `hostres daemon` (docs/SPEC.md FR-64, FR-72, FR-76, NFR-13; contracts/README.md
-// "Config"). The real binary runs in slots mode with every path under a temp directory and no D-Bus address, so
+// Round 2, review 0024 item 1: `hostres daemon` (single instance, explicit mode, sd_notify and the
+// config rules). The real binary runs in slots mode with every path under a temp directory and no D-Bus address, so
 // it touches nothing of the host's. A UNIX datagram socket stands in for systemd's NOTIFY_SOCKET.
 //
 // The daemon runs on real time: WATCHDOG_USEC is a few seconds here. The tests share nothing and run in parallel.
@@ -240,7 +240,7 @@ func TestDaemonServesAndRestarts(t *testing.T) {
 	cli.wantCode(0)
 	w.command(w.env(), "status", "--json").wantCode(0)
 
-	// A second daemon on the same state directory exits non-zero and disturbs nothing (FR-64).
+	// A second daemon on the same state directory exits non-zero and disturbs nothing.
 	n := w.notify()
 	second := w.command(w.env("NOTIFY_SOCKET="+n.path), "daemon")
 	if code := second.code(); code == 0 {
@@ -283,7 +283,7 @@ func TestDaemonServesAndRestarts(t *testing.T) {
 		t.Fatal("nothing was stored under the home directory (the state directory must survive a reboot)")
 	}
 
-	// A clean restart, then a killed daemon (the watchdog's way), keep the session and its lease (FR-6, FR-60).
+	// A clean restart, then a killed daemon (the watchdog's way), keep the session and its lease.
 	check := func(stage string) {
 		t.Helper()
 		if r := api.heartbeat(s); r.status != 200 {
@@ -303,7 +303,7 @@ func TestDaemonServesAndRestarts(t *testing.T) {
 	terminate(p)
 }
 
-// Only mode is required (FR-76); host_id defaults to the hostname. Without NOTIFY_SOCKET the daemon still runs.
+// Only mode is required; host_id defaults to the hostname. Without NOTIFY_SOCKET the daemon still runs.
 func TestDaemonMinimalConfigWithoutNotify(t *testing.T) {
 	t.Parallel()
 	w := newDaemonWorld(t)
@@ -326,7 +326,7 @@ func TestDaemonMinimalConfigWithoutNotify(t *testing.T) {
 	terminate(p)
 }
 
-// NFR-13: after READY the daemon sends WATCHDOG=1 at half of the watchdog interval systemd gives it.
+// after READY the daemon sends WATCHDOG=1 at half of the watchdog interval systemd gives it.
 func TestDaemonWatchdog(t *testing.T) {
 	t.Parallel()
 	w := newDaemonWorld(t)
@@ -355,7 +355,7 @@ func TestDaemonWatchdog(t *testing.T) {
 	terminate(p)
 }
 
-// FR-72, FR-76: an invalid or missing config fails the load. The daemon exits non-zero with a message, never
+// an invalid or missing config fails the load. The daemon exits non-zero with a message, never
 // reports READY and serves nothing.
 func TestDaemonRejectsInvalidConfig(t *testing.T) {
 	t.Parallel()

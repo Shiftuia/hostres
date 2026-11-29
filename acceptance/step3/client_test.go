@@ -1,9 +1,9 @@
 package acceptance_test
 
-// Tests of the Go client package (docs/ARCHITECTURE.md §3) against the in-process slots daemon: typed
+// Tests of the Go client package against the in-process slots daemon: typed
 // errors that map to the contract error codes, replay idempotency and cancel by request, waiting, resuming a
 // session after a restart, and event-cursor resume across a daemon restart and across a DB restore (a new
-// instance_id forces a resync). Spec: FR-96, docs/SPEC.md FR-86, docs/ARCHITECTURE.md §3 and docs/SPEC.md FR-21.
+// instance_id forces a resync).
 
 import (
 	"context"
@@ -73,7 +73,6 @@ func wantCode(t testing.TB, err error, code contractv1.ErrorCode) {
 func intp(v int) *int { return &v }
 
 // TestClientSessionAndLease: open, submit, env, release, final usage, close; status, metrics and health decode.
-// Spec: FR-96, FR-44; docs/ARCHITECTURE.md §3.
 func TestClientSessionAndLease(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -120,7 +119,7 @@ func TestClientSessionAndLease(t *testing.T) {
 }
 
 // TestClientTypedErrors: every non-2xx reply surfaces as a *client.Error with the reply's code and tombstone
-// fields; the sentinels match with errors.Is. Spec: docs/ARCHITECTURE.md §3 (Error, Err*); FR-96.
+// fields; the sentinels match with errors.Is.
 func TestClientTypedErrors(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -191,7 +190,6 @@ func TestClientTypedErrors(t *testing.T) {
 
 // TestClientReplayAndCancelByRequest: Submit of a stored request is idempotent (same lease id and seq); Cancel
 // replays and releases with abandoned, and a repeat answers replay=true; a later Submit gets the terminal view.
-// Spec: docs/SPEC.md S-5/S-6; FR-10, FR-15, FR-24; S-5a through the client.
 func TestClientReplayAndCancelByRequest(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -233,7 +231,6 @@ func TestClientReplayAndCancelByRequest(t *testing.T) {
 }
 
 // TestClientAcquireWaitsForTheGrant: Acquire = Submit + long-poll; it returns once the lease is granted.
-// Spec: docs/ARCHITECTURE.md §3 (Acquire, Wait); FR-22, FR-33, FR-34.
 func TestClientAcquireWaitsForTheGrant(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -268,7 +265,7 @@ func TestClientAcquireWaitsForTheGrant(t *testing.T) {
 }
 
 // TestClientResumeSessionAfterRestart: a client that stored its session id and secret resumes after a daemon
-// restart with a heartbeat; its lease is unchanged. Spec: docs/SPEC.md FR-6, docs/ARCHITECTURE.md §7; FR-6, FR-60.
+// restart with a heartbeat; its lease is unchanged.
 func TestClientResumeSessionAfterRestart(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -291,7 +288,6 @@ func TestClientResumeSessionAfterRestart(t *testing.T) {
 
 // TestClientUnavailable: connect failures, and 503 daemon_recovering for longer than 30 s, are ErrUnavailable;
 // a 503 that clears within 30 s is retried transparently. Waits run on Options.Clock.
-// Spec: docs/ARCHITECTURE.md §3 ("Unreachable", 503 rule); FR-63.
 func TestClientUnavailable(t *testing.T) {
 	t.Run("no daemon at the endpoint", func(t *testing.T) {
 		clk := newFakeClock()
@@ -386,7 +382,7 @@ func cursorOf(t testing.TB, ev contractv1.EventRecord) client.Cursor {
 }
 
 // TestClientCursorResumesAcrossRestart: the cursor (instance_id, seq) of the last imported event resumes the
-// stream after a daemon restart, with no gap and no repeat. Spec: docs/SPEC.md FR-86; FR-86, FR-9.
+// stream after a daemon restart, with no gap and no repeat.
 func TestClientCursorResumesAcrossRestart(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -421,7 +417,7 @@ func TestClientCursorResumesAcrossRestart(t *testing.T) {
 // TestClientCursorUnknownAfterRestore: after the DB is restored from a backup that predates the client's
 // cursor, the daemon has a new instance_id and answers cursor_unknown even where the cursor's seq now exists
 // (written by the new instance); the client surfaces ErrCursorUnknown and resyncs from Cursor{}, deduplicating
-// on (host_id, event_id). Spec: docs/SPEC.md FR-86; error/cursor-unknown.
+// on (host_id, event_id).
 func TestClientCursorUnknownAfterRestore(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -540,7 +536,7 @@ func copyFile(t testing.TB, src, dst string) {
 
 // TestClientProjectionReadsTheViewOnATrigger: S-11 step 4. A client that keeps a lease projection gets
 // lease_expired from the stream, reads GET /v1/leases/L and stores rev and confirmed_at from the view; the event
-// payload has neither. Spec: docs/ARCHITECTURE.md §8; FR-26; contracts/README.md ("a lease transition event is a trigger").
+// payload has neither.
 func TestClientProjectionReadsTheViewOnATrigger(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("faro", 60)
@@ -581,7 +577,6 @@ func TestClientProjectionReadsTheViewOnATrigger(t *testing.T) {
 
 // TestClientInheritedCovers: Inherited reads HOSTRES_* from the environment; Covers compares a request with the
 // inherited lease on cpu, memory and GPU, so a nested holder decides without a daemon call (no child leases).
-// Spec: docs/SPEC.md FR-19/FR-47; FR-19, FR-47; docs/ARCHITECTURE.md §3 (Inherited).
 func TestClientInheritedCovers(t *testing.T) {
 	t.Setenv("HOSTRES_LEASE", "0193a6f2-5555-7aaa-8bbb-ccccdddd0005")
 	t.Setenv("HOSTRES_CPU", "8")
@@ -618,8 +613,7 @@ func TestClientInheritedCovers(t *testing.T) {
 	}
 }
 
-// TestClientAdmin: SetSwitch and Revoke on admin.sock. Spec: docs/ARCHITECTURE.md §3 (Admin); FR-70,
-// FR-73, FR-74.
+// TestClientAdmin: SetSwitch and Revoke on admin.sock.
 func TestClientAdmin(t *testing.T) {
 	h := newHarness(t)
 	a, err := client.NewAdmin(client.Options{Endpoint: "unix://" + h.adminSock(), Clock: h.clk})

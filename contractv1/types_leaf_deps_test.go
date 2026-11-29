@@ -16,7 +16,7 @@ import (
 
 // TestTypesLeafDeps verifies that the models-only leaf package contractv1/types pulls in
 // no validator, IO, network, regexp, or stdlib packages at all: its go list -deps closure
-// is strictly {contractv1/enum, contractv1/types} on both host and darwin/arm64 (docs/ARCHITECTURE.md §2).
+// is strictly {contractv1/enum, contractv1/types} on both host and darwin/arm64.
 func TestTypesLeafDeps(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {

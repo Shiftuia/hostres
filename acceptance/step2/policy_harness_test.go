@@ -1,8 +1,8 @@
 package acceptance_test
 
-// The policy test harness: a model of the single writer (docs/ARCHITECTURE.md §5, §6, §7) that holds a policy.Snapshot,
+// The policy test harness: a model of the single writer that holds a policy.Snapshot,
 // runs policy.Pass on every event and timer, applies the decisions exactly as the writer commits them, and checks
-// every pass against the documented policy rules (checkPass). Scenario tests (S-8, S-14) and the property tests (NFR-6) both drive
+// every pass against the documented policy rules (checkPass). Scenario tests and the property tests both drive
 // it. Times are boot-clock milliseconds; ids are opaque strings to the policy.
 
 import (
@@ -19,12 +19,12 @@ import (
 )
 
 const (
-	prepareBoundMs = 10_000 // docs/ARCHITECTURE.md §6: one preparation, bounded at 10 s
-	tryOnceBoundMs = 10_000 // docs/ARCHITECTURE.md §5: try once ends at 10 000 ms waited before it is picked
-	retryAfterMs   = 5_000  // docs/SPEC.md FR-48: next attempt after 5 s
+	prepareBoundMs = 10_000 // one preparation, bounded at 10 s
+	tryOnceBoundMs = 10_000 // try once ends at 10 000 ms waited before it is picked
+	retryAfterMs   = 5_000  // next attempt after 5 s
 )
 
-// precedence is the wait_reason enum in precedence order (docs/ARCHITECTURE.md §5; common.schema.json order, which
+// precedence is the wait_reason enum in precedence order (common.schema.json order, which
 // TestWaitReasonPrecedenceMatchesContract pins).
 var precedence = []contractv1.WaitReason{
 	contractv1.WaitReasonDaemonRecovering,
@@ -70,7 +70,7 @@ func need(class contractv1.Class, tenant string, cpu int, mem int64, gpu bool) p
 }
 
 // setTenant sets Need.Tenant by reflection so the tests compile whether the field is the old enum type or a plain
-// string (D-109: tenant is a free string). Remove it once the field is a string.
+// string (tenant is a free string). Remove it once the field is a string.
 func setTenant(n *policy.Need, tenant string) {
 	reflect.ValueOf(n).Elem().FieldByName("Tenant").SetString(tenant)
 }
@@ -148,7 +148,7 @@ func (w *world) hold(id string, n policy.Need, maxHoldS *int) {
 	w.charge(policy.Charged{ID: id, Seq: w.seq, Need: n, GrantedMs: w.now, MaxHoldS: maxHoldS})
 }
 
-// submit enqueues a request that passes admission, then runs the pass of that tick (FR-34). The enqueue and its
+// submit enqueues a request that passes admission, then runs the pass of that tick. The enqueue and its
 // first pass use one boot-clock reading (README "What the implementation must provide", R3-7).
 func (w *world) submit(id string, n policy.Need, timeoutS *int) policy.Decisions {
 	w.t.Helper()
@@ -254,7 +254,7 @@ func (w *world) pass() policy.Decisions {
 
 // checkIdempotent: once a pass is applied, a second pass at the same instant with no other input change decides
 // nothing: no timeout, grant or pick, and no published wait change. This is what makes the attribution independent
-// of the pass cadence (FR-39) and the wait status a pure function of the snapshot (docs/SPEC.md FR-39): every wait
+// of the pass cadence and the wait status a pure function of the snapshot: every wait
 // status a pass publishes is computed on the state after that pass's grants and pick.
 func (w *world) checkIdempotent() {
 	w.t.Helper()
@@ -323,7 +323,7 @@ func (w *world) leave(id, how string, f policy.Fold, wait []policy.Reason) polic
 	folded := maps.Clone(q.Folded)
 	addFold(folded, f)
 	e := ended{how: how, at: w.now, folded: folded, wait: wait}
-	if how != "cancelled-reset" { // a reset cancels with the folded totals only (FR-61); every other exit conserves
+	if how != "cancelled-reset" { // a reset cancels with the folded totals only; every other exit conserves
 		if got, want := e.waited(), w.now-w.enq[id]; got != want {
 			w.t.Errorf("t=%d: %s leaves the queue with Σ wait_ms_by_reason = %d, want its whole queued time %d "+
 				"(waited_ms = Σ wait_ms_by_reason, FR-39)", w.now, id, got, want)
@@ -368,8 +368,8 @@ func (w *world) apply(d policy.Decisions) {
 }
 
 // prepDone ends the preparation in flight (cgroup mode). ok = the slice was made and verified: the writer rechecks
-// class not paused and fit (FR-49) and commits the grant with its exit fold; otherwise the request waits
-// enforcement_unavailable and its next attempt is after 5 s. A pass runs in the same tick (FR-34).
+// class not paused and fit and commits the grant with its exit fold; otherwise the request waits
+// enforcement_unavailable and its next attempt is after 5 s. A pass runs in the same tick.
 func (w *world) prepDone(ok bool) policy.Decisions {
 	w.t.Helper()
 	w.prepEnd(ok)
@@ -393,7 +393,7 @@ func (w *world) prepEnd(ok bool) {
 		moved := w.leave(id, "granted", f, nil)
 		w.charge(w.chargedFrom(moved))
 	case ok:
-		// The recheck failed: no grant, the lease stays queued (FR-49).
+		// The recheck failed: no grant, the lease stays queued.
 	default:
 		q.RetryAtMs = w.now + retryAfterMs
 	}
@@ -428,7 +428,7 @@ func (w *world) release(id string) policy.Decisions {
 }
 
 // charge adds a granted lease. Its processes start and use their declared memory, so the next MemAvailable
-// reading is lower by that much (the per-pass reduction of docs/SPEC.md FR-43, then holds across passes too).
+// reading is lower by that much (the per-pass reduction of the live-floor rule, then holds across passes too).
 func (w *world) charge(c policy.Charged) {
 	w.s.Charged = append(w.s.Charged, c)
 	w.s.MemAvailableMiB -= c.Need.MemMiB
@@ -439,7 +439,7 @@ func (w *world) cancel(id string) policy.Decisions {
 	w.t.Helper()
 	q := w.queued(id)
 	if w.s.Preparing != nil && w.s.Preparing.LeaseID == id {
-		w.s.Preparing = nil // the recheck at the end of its preparation will fail (FR-49, S-3d)
+		w.s.Preparing = nil // the recheck at the end of its preparation will fail
 	}
 	f := policy.ExitFold(cloneQueued(*q), w.now)
 	w.checkFoldRule("cancel", id, *q, f)
@@ -447,7 +447,7 @@ func (w *world) cancel(id string) policy.Decisions {
 	return w.pass()
 }
 
-// restart is reclaim phase A at the current clock (docs/ARCHITECTURE.md §7): the in-memory preparation is gone, policy.Recover
+// restart is reclaim phase A at the current clock: the in-memory preparation is gone, policy.Recover
 // folds each queued lease's crash interval (same boot) or cancels it (reset), and in cgroup mode grants then wait
 // for phase B. The first pass after phase A runs at once (S-14 step 3).
 func (w *world) restart(reset bool) policy.Decisions {
@@ -627,7 +627,7 @@ func normalize(d policy.Decisions) policy.Decisions {
 	return d
 }
 
-// digest is (reason, resource, blocked_by) of every reason, in order: what decides a published change (FR-36).
+// digest is (reason, resource, blocked_by) of every reason, in order: what decides a published change.
 func digest(rs []policy.Reason) string {
 	var b strings.Builder
 	for _, r := range rs {
@@ -678,7 +678,7 @@ func reasonNames(rs []policy.Reason) []contractv1.WaitReason {
 	return out
 }
 
-// queueOrder sorts leases by class rank, then seq (docs/SPEC.md FR-30).
+// queueOrder sorts leases by class rank, then seq.
 func queueOrder(qs []policy.Queued) []policy.Queued {
 	out := slices.Clone(qs)
 	slices.SortFunc(out, func(a, b policy.Queued) int {

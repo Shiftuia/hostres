@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/lease-request.schema.json",
   "title": "POST /v1/leases request",
-  "description": "A lease request on behalf of the calling session (tenant comes from the session). It declares the holder's whole need: all resources are granted at once or not at all, and there are no nested or child leases (docs/SPEC.md FR-13/FR-19). Idempotency key: (session, request_id); the replay check compares the SHA-256 of this request after defaults are applied and re-encoded canonically, so spelling a default out or reordering keys is still a replay. A client stores the request it sends before the first submit and replays it byte-for-byte; it never recomputes a field (for example wait_timeout_s) for a retry. Rules checked at enqueue (docs/SPEC.md FR-11) return lease_rejected with an end_reason.",
+  "description": "A lease request on behalf of the calling session (tenant comes from the session). It declares the holder's whole need: all resources are granted at once or not at all, and there are no nested or child leases. Idempotency key: (session, request_id); the replay check compares the SHA-256 of this request after defaults are applied and re-encoded canonically, so spelling a default out or reordering keys is still a replay. A client stores the request it sends before the first submit and replays it byte-for-byte; it never recomputes a field (for example wait_timeout_s) for a retry. Rules checked at enqueue return lease_rejected with an end_reason.",
   "type": "object",
   "additionalProperties": false,
   "required": ["request_id", "class", "cpu_tokens", "mem_mib", "gpu"],
@@ -13,7 +13,7 @@
     "mem_mib": { "description": "Declared memory in MiB; MemoryHigh = mem_mib, MemoryMax = mem_mib x mem_max_pct/100.", "type": "integer", "minimum": 0, "maximum": 1048576 },
     "gpu": { "$ref": "common.schema.json#/$defs/gpu" },
     "max_hold_s": { "description": "Declared upper bound on hold time; used for ETAs and the hold_overdue alert. Never enforced by killing.", "type": "integer", "minimum": 1, "maximum": 604800 },
-    "wait_timeout_s": { "description": "null or absent = wait without bound; 0 = try once: it waits behind another request's grant preparation for at most 10 s of waited time, and once picked its own preparation (at most 10 s more) decides (docs/SPEC.md FR-14). Compared with the lease's waited_ms, which survives a daemon restart; a replay does not restart it. A lease in its own preparation is never timed out.", "type": ["integer", "null"], "minimum": 0, "maximum": 604800 },
+    "wait_timeout_s": { "description": "null or absent = wait without bound; 0 = try once: it waits behind another request's grant preparation for at most 10 s of waited time, and once picked its own preparation (at most 10 s more) decides. Compared with the lease's waited_ms, which survives a daemon restart; a replay does not restart it. A lease in its own preparation is never timed out.", "type": ["integer", "null"], "minimum": 0, "maximum": 604800 },
     "holder_label": { "$ref": "common.schema.json#/$defs/label" }
   },
   "allOf": [

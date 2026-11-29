@@ -1,6 +1,6 @@
 package acceptance_test
 
-// hostres run (docs/SPEC.md FR-19, FR-45, FR-46, FR-47, FR-78; S-1 step 3; docs/ARCHITECTURE.md §3).
+// hostres run (S-1 step 3).
 
 import (
 	"net"
@@ -125,7 +125,7 @@ func TestRunCgroup(t *testing.T) {
 
 func TestRunExitCodeAndOutcome(t *testing.T) {
 	for _, m := range []opts{cgroupMode(), slotsMode()} {
-		// 75 and 77 from the command are returned as the command's own code (FR-45).
+		// 75 and 77 from the command are returned as the command's own code.
 		for _, code := range []int{1, 7, 75, 77} {
 			t.Run(string(m.mode)+"/"+strconv.Itoa(code), func(t *testing.T) {
 				c := newCLI(t, m)
@@ -230,8 +230,8 @@ func TestRunWaitTimeout(t *testing.T) {
 func TestRunRejected(t *testing.T) {
 	c := newCLI(t, cgroupMode())
 	for _, flags := range [][]string{
-		resources("interactive", 1, 0, "none"), // FR-12: tenant adhoc may not ask for interactive
-		resources("work", 13, 0, "none"),       // FR-11: above the CPU capacity
+		resources("interactive", 1, 0, "none"), // tenant adhoc may not ask for interactive
+		resources("work", 13, 0, "none"),       // above the CPU capacity
 	} {
 		pl := c.newPayload(payloadSpec{})
 		c.run(c.env(), runArgs(flags, pl.argv())...).wantCode(65)
@@ -258,7 +258,7 @@ func TestRunUnreachable(t *testing.T) {
 	}
 }
 
-// FR-46: 77 when the lease is lost before the command starts.
+// 77 when the lease is lost before the command starts.
 func TestRunLeaseLost(t *testing.T) {
 	queued := func(t *testing.T) (*cliEnv, testPayload, *proc, string) {
 		c := newCLI(t, cgroupMode())
@@ -317,7 +317,7 @@ func TestRunLeaseLost(t *testing.T) {
 	})
 }
 
-// FR-45: heartbeats. With --ttl 10 a heartbeat is due every few real seconds.
+// heartbeats. With --ttl 10 a heartbeat is due every few real seconds.
 func TestRunHeartbeats(t *testing.T) {
 	c := newCLI(t, slotsMode())
 	pl := c.newPayload(payloadSpec{Wait: "go"})
@@ -341,7 +341,7 @@ func TestRunHeartbeats(t *testing.T) {
 	c.h.wantOutcome(id, "released/client_release", "success")
 }
 
-// FR-5 through the CLI: a killed hostres run ends its session; the payload's lease stays charged until the
+// Peer binding through the CLI: a killed hostres run ends its session; the payload's lease stays charged until the
 // slice empties (cgroup) or ends at once (slots).
 func TestRunKilled(t *testing.T) {
 	for _, m := range []opts{cgroupMode(), slotsMode()} {
@@ -365,7 +365,7 @@ func TestRunKilled(t *testing.T) {
 	}
 }
 
-// FR-46: 2 on invalid flags, with nothing created.
+// 2 on invalid flags, with nothing created.
 func TestRunInvalidFlags(t *testing.T) {
 	c := newCLI(t, slotsMode())
 	pl := c.newPayload(payloadSpec{})
@@ -422,7 +422,7 @@ func inheritedEnv(c *cliEnv, endpoint, id string, cpu, mem int, gpu string) []st
 		"HOSTRES_MEM_MIB="+strconv.Itoa(mem), "HOSTRES_GPU="+gpu, "OUTER=kept")
 }
 
-// FR-19, FR-47: under an inherited lease there is never a daemon call.
+// under an inherited lease there is never a daemon call.
 func TestRunInherited(t *testing.T) {
 	const lease = "0193a5c0-0000-7000-8000-000000000001"
 	over := map[string]struct {
