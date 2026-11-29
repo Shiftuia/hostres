@@ -79,7 +79,7 @@ func TestSchemaRequiredAndEnumMutations(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", dir, err)
 		}
-		dec := Decoders[schemaName]
+		dec := decoders[schemaName]
 		for _, f := range files {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") || strings.HasPrefix(f.Name(), "invalid-") {
 				continue
@@ -137,7 +137,7 @@ func TestR4ActiveSessionSecretDrift(t *testing.T) {
 	}
 	delete(doc, "secret")
 	noSecret := mustJSON(t, doc)
-	if _, err := Decoders["session.schema.json"](noSecret); err != nil {
+	if _, err := decoders["session.schema.json"](noSecret); err != nil {
 		t.Fatalf("current schema rejected active session without secret: %v", err)
 	}
 	orig, err := fs.ReadFile(contracts.V1, "v1/session.schema.json")
@@ -346,5 +346,16 @@ func TestRegexpEngineRefusesPattern(t *testing.T) {
 				t.Fatalf("expected regex forbidden error, got %v", err)
 			}
 		})
+	}
+}
+
+// TestDecodeIgnoresDecodersMutation keeps R2-9: Decode reads the bounded registry, so swapping an
+// entry of the decoders map cannot change what Decode accepts.
+func TestDecodeIgnoresDecodersMutation(t *testing.T) {
+	orig := decoders["heartbeat-request.schema.json"]
+	decoders["heartbeat-request.schema.json"] = nil
+	t.Cleanup(func() { decoders["heartbeat-request.schema.json"] = orig })
+	if _, err := Decode("heartbeat-request.schema.json", []byte(`{}`)); err != nil {
+		t.Fatalf("Decode affected by decoders mutation: %v", err)
 	}
 }

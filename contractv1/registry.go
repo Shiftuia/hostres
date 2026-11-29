@@ -1,6 +1,6 @@
 // Package contractv1 holds the generated hostres.v1 wire models and strict decoders.
 //
-// Decode, DecodeWithLimit, DecodeReader, DecodeReaderWithLimit, and Decoders are the only
+// Decode, DecodeWithLimit, DecodeReader, DecodeReaderWithLimit, and DecoderFor are the only
 // supported wire entry points for decoding hostres.v1 messages. The generated model types live in
 // the validator-free leaf package contractv1/types (aliased here), carry no UnmarshalJSON
 // validation methods, and must not be decoded directly from untrusted bytes with json.Unmarshal.
@@ -65,9 +65,9 @@ var (
 	boundedLenientDecoders = buildDecoderMap(true)
 )
 
-// Decoders maps each message schema file name of contracts/v1 to its strict wire decoder
-// using DefaultMaxMessageBytes; prefer Decode / DecodeWithLimit / DecodeReader in new code.
-var Decoders = func() map[string]func([]byte) (any, error) {
+// decoders maps each message schema file name of contracts/v1 to its strict wire decoder
+// using DefaultMaxMessageBytes. It is unexported so no importer can replace a decoder (K-11).
+var decoders = func() map[string]func([]byte) (any, error) {
 	out := make(map[string]func([]byte) (any, error), len(boundedDecoders))
 	for name, dec := range boundedDecoders {
 		out[name] = func(data []byte) (any, error) { return dec(data, DefaultMaxMessageBytes) }
@@ -75,8 +75,15 @@ var Decoders = func() map[string]func([]byte) (any, error) {
 	return out
 }()
 
+// DecoderFor returns the strict decoder registered for a message schema file name of contracts/v1.
+// ok is false for any other name, including "common.schema.json". The registry map behind it is unexported.
+func DecoderFor(name string) (func([]byte) (any, error), bool) {
+	dec, ok := decoders[name]
+	return dec, ok
+}
+
 // Decode strictly validates and decodes a hostres.v1 message against schema using
-// DefaultMaxMessageBytes. Unlike Decoders, it reads the unexported registry directly.
+// DefaultMaxMessageBytes. Unlike DecoderFor, it reads the bounded registry directly.
 func Decode(schema string, data []byte) (any, error) {
 	return DecodeWithLimit(schema, data, DefaultMaxMessageBytes)
 }
