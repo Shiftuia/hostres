@@ -54,7 +54,7 @@ func runDaemon(ctx context.Context) error {
 	defer func() { _ = pids.Close() }()
 	opts := daemon.Options{ProcFS: proc, PidWatcher: pids, Logger: daemon.NewLogger(os.Stderr)}
 	if cfg.Mode == contractv1.ModeCgroup {
-		conn, err := systemd.DialUser(ctx)
+		conn, err := systemd.DialUser(context.WithoutCancel(ctx))
 		if err != nil {
 			return err
 		}
