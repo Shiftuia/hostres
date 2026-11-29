@@ -111,6 +111,7 @@ hostres revoke     [--actor A] [--reason R] [--note TEXT] <lease-id>
 | `TestDaemonWatchdog` | 0024 item 1; NFR-13 |
 | `TestDaemonLogsJSONLinesToStderr` | D-109; FR-92 (stderr is JSON lines with `ts`, `level`, `msg`; one line per committed event with its `epoch`, `seq`, `lease_id` and `session_id`) |
 | `TestRunSignalKilledCommand`, `TestRunUnitStoppedFromOutside`, `TestExecSupervisesItsCommand` | 0024 item 2; FR-21, FR-45 |
+| `TestExecKeepsIgnoredSignalsIgnored` | K-5; FR-21 (a signal ignored when `hostres exec` starts, as under `nohup`, is still ignored in its command; Linux, reads `SigIgn`) |
 | `TestRunInterruptStopsUnit`, `TestRunPropagatesSIGTERM`, `TestRunInteractiveCtrlC`, `TestRunCancelledWhileQueued` | 0024 item 3; FR-45, FR-46 |
 | `TestRunSlotsConfirmDenied` | 0024 item 4; FR-46 |
 

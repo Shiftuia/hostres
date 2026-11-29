@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -131,6 +132,39 @@ func TestExecSupervisesItsCommand(t *testing.T) {
 			t.Errorf("the command recorded %q (%v), want SIGTERM", got, ok)
 		}
 	})
+}
+
+// K-5 (FR-21): a signal ignored when `hostres exec` starts, as under `nohup`, stays ignored for its command.
+func TestExecKeepsIgnoredSignalsIgnored(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads SigIgn from /proc")
+	}
+	c := newCLI(t, slotsMode())
+	s := c.h.open("adhoc", 600, false)
+	id := c.h.submit(s, leaseReq("exec", "work", 1, 0, "none"))
+	c.h.awaitLeaseState(id, "granted")
+	env := c.env("HOSTRES_LEASE=" + id)
+	// The shell ignores SIGHUP and execs hostres, which inherits the ignored disposition like under nohup.
+	sh := *c
+	sh.bin = "/bin/sh"
+	p := sh.run(env, "-c", `trap '' HUP; exec "$0" "$@"`, c.bin, "exec", "--", "/bin/cat", "/proc/self/status")
+	stdout, stderr := p.wantCode(0)
+	const key = "SigIgn:"
+	var mask uint64
+	found := false
+	for _, line := range strings.Split(stdout, "\n") {
+		if rest, ok := strings.CutPrefix(line, key); ok {
+			v, err := strconv.ParseUint(strings.TrimSpace(rest), 16, 64)
+			must(t, err)
+			mask, found = v, true
+		}
+	}
+	if !found {
+		t.Fatalf("no %s line in the command's /proc status; stdout:\n%s\nstderr:\n%s", key, stdout, stderr)
+	}
+	if mask&(1<<(uint(syscall.SIGHUP)-1)) == 0 {
+		t.Errorf("the command's SigIgn is %x: SIGHUP is not ignored, but it was ignored when hostres exec started", mask)
+	}
 }
 
 // Item 3: Ctrl-C in service mode stops the unit, names it, and exits 130; the command's own status does not
