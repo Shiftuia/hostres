@@ -34,14 +34,14 @@ type allocState struct {
 	mem        int64
 	avail      int64
 	gpuCount   int
-	interCount map[enum.Tenant]int
+	interCount map[string]int
 }
 
 func newAllocState(s Snapshot, charged []Charged, prePrep *Queued) *allocState {
 	st := &allocState{
 		holders:    make([]holder, 0, len(charged)+2),
 		avail:      s.MemAvailableMiB,
-		interCount: make(map[enum.Tenant]int),
+		interCount: make(map[string]int),
 	}
 	for _, c := range charged {
 		st.addHolder(holder{

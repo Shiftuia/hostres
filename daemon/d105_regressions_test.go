@@ -32,7 +32,7 @@ func TestD105_ClientDisconnectBeforeCommitKeepsDaemonRunning(t *testing.T) {
 	disconnect.Store(&cancel)
 	h.d.sendWriter(ctx, writerReq{
 		kind:        cmdOpenSession,
-		sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "gone", TTLS: 60},
+		sessionOpen: contractv1.SessionOpen{Tenant: "adhoc", Holder: "gone", TTLS: 60},
 		peerPID:     os.Getpid(),
 	})
 

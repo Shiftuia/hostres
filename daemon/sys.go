@@ -160,7 +160,7 @@ func validateTokenStat(st unix.Stat_t, ownUID int) error {
 // readTenantTokenHash opens $STATE_DIR/tokens/<tenant> without following symlinks,
 // verifies regular file / 0600 / ownUID / <= 4 KiB on the opened fd, and returns its SHA-256 digest (R4-12).
 func readTenantTokenHash(stateDir, tenant string, ownUID int) ([]byte, error) {
-	if tenant == "" || strings.ContainsAny(tenant, "/\\.\x00") {
+	if tenant == "" || len(tenant) > 255 || strings.ContainsAny(tenant, "/\\.\x00") {
 		return nil, errors.New("invalid tenant name")
 	}
 	tokDir := filepath.Join(stateDir, "tokens")

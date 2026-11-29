@@ -42,15 +42,6 @@ const (
 	ResourceMem = enum.ResourceMem
 )
 
-type Tenant = enum.Tenant
-
-const (
-	TenantAdhoc       = enum.TenantAdhoc
-	TenantFaro        = enum.TenantFaro
-	TenantVariants    = enum.TenantVariants
-	TenantVideoStudio = enum.TenantVideoStudio
-)
-
 type WaitReason = enum.WaitReason
 
 const (

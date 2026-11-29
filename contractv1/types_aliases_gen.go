@@ -10,7 +10,6 @@ type (
 	BootID                          = types.BootID
 	ChargedLeaseState               = types.ChargedLeaseState
 	ClassMetrics                    = types.ClassMetrics
-	ClockPayload                    = types.ClockPayload
 	ConfirmDeniedPayload            = types.ConfirmDeniedPayload
 	ConfirmDeniedPayloadCause       = types.ConfirmDeniedPayloadCause
 	ContractVersion                 = types.ContractVersion
@@ -86,6 +85,7 @@ type (
 	SwitchRecordSource              = types.SwitchRecordSource
 	SwitchSeq                       = types.SwitchSeq
 	SwitchSet                       = types.SwitchSet
+	Tenant                          = types.Tenant
 	TerminalLeaseState              = types.TerminalLeaseState
 	ThrottlePayload                 = types.ThrottlePayload
 	Timestamp                       = types.Timestamp
@@ -156,7 +156,6 @@ const (
 	GPUExclusive                              = types.GPUExclusive
 	GPUNone                                   = types.GPUNone
 	HealthChecksElemCheckClassSlicesPresent   = types.HealthChecksElemCheckClassSlicesPresent
-	HealthChecksElemCheckClockMonotonic       = types.HealthChecksElemCheckClockMonotonic
 	HealthChecksElemCheckDbWritable           = types.HealthChecksElemCheckDbWritable
 	HealthChecksElemCheckDbusReachable        = types.HealthChecksElemCheckDbusReachable
 	HealthChecksElemCheckGPUScan              = types.HealthChecksElemCheckGPUScan
@@ -168,7 +167,6 @@ const (
 	HealthStatusDegraded                      = types.HealthStatusDegraded
 	HealthStatusFailing                       = types.HealthStatusFailing
 	HealthStatusOk                            = types.HealthStatusOk
-	KindClockRebased                          = types.KindClockRebased
 	KindDaemonStarted                         = types.KindDaemonStarted
 	KindEnforcementError                      = types.KindEnforcementError
 	KindGPUUnleasedCleared                    = types.KindGPUUnleasedCleared

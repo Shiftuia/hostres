@@ -23,9 +23,8 @@ import (
 )
 
 const (
-	clockDivergenceThresholdMs = 2000
-	gcIntervalMs               = 24 * 3600 * 1000
-	retentionMs                = 180 * 24 * 3600 * 1000
+	gcIntervalMs = 24 * 3600 * 1000
+	retentionMs  = 180 * 24 * 3600 * 1000
 
 	timerRetryInitialBackoffMs = 1000
 	timerRetryMaxBackoffMs     = 30_000
@@ -81,10 +80,6 @@ type writerState struct {
 	hasQueuedLeases         bool
 	lastPassNextMs          int64
 	gpuLockDelayUntilBoot   int64
-	clockAnchorWallMs       int64
-	clockAnchorBootMs       int64
-	hasRebased              bool
-	lastRebaseBootMs        int64
 	lastGCBootMs            int64
 	metricsClasses          contractv1.MetricsClasses
 	metricsAlerts           map[contractv1.Kind]int
@@ -448,8 +443,6 @@ func (d *Daemon) captureSnapshotFromDataTx(
 		hasGPU:                  ws.hasGPU,
 		renderMinor:             renderMinor,
 		gpuLockDelayUntilBoot:   ws.gpuLockDelayUntilBoot,
-		hasRebased:              ws.hasRebased,
-		lastRebaseBootMs:        ws.lastRebaseBootMs,
 		recovering:              ws.recovering,
 		preparing:               prep,
 		prepCleanup:             prepCleanup,
@@ -475,8 +468,6 @@ func (d *Daemon) captureSnapshotFromDataTx(
 		metricsSinceStart:       metricsClasses,
 		metricsAlerts:           metricsAlerts,
 		lastEventSeq:            lastEventSeq,
-		clockAnchorWallMs:       ws.clockAnchorWallMs,
-		clockAnchorBootMs:       ws.clockAnchorBootMs,
 		nextDueBootMs:           nextDue,
 	}, nil
 }
@@ -672,8 +663,6 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 		ws.renderMinor = &v
 	}
 	ws.lastValidMem = mem
-	ws.clockAnchorWallMs = nowWallMs
-	ws.clockAnchorBootMs = nowBootMs
 	ws.lastGCBootMs = nowBootMs
 	ws.lastPeriodicReinspectBootMs = nowBootMs
 	ws.modePrereqsOK = facts.modePrereqsOK
@@ -799,7 +788,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				}
 				er := contractv1.SessionEndReasonHostReboot
 				if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindSessionExpired, nil, &s.ID, contractv1.SessionPayload{
-					Tenant:    enum.Tenant(s.Tenant),
+					Tenant:    contractv1.Tenant(s.Tenant),
 					Holder:    contractv1.Label(s.Holder),
 					TTLS:      int(s.TtlS),
 					BindPeer:  s.BindPeer != 0,
@@ -848,7 +837,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 					FromState:      string(contractv1.LeaseStateQueued),
 					ToState:        contractv1.LeaseStateCancelled,
 					Class:          enum.Class(l.Class),
-					Tenant:         enum.Tenant(l.Tenant),
+					Tenant:         contractv1.Tenant(l.Tenant),
 					EndReason:      string(enum.EndReasonHostReboot),
 					WaitedMs:       &waited,
 					WaitMsByReason: &wm,
@@ -899,7 +888,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 					FromState:      l.State,
 					ToState:        contractv1.LeaseStateExpired,
 					Class:          enum.Class(l.Class),
-					Tenant:         enum.Tenant(l.Tenant),
+					Tenant:         contractv1.Tenant(l.Tenant),
 					EndReason:      string(enum.EndReasonHostReboot),
 					WaitedMs:       &waited,
 					WaitMsByReason: &wm,
@@ -937,7 +926,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 					}
 					er := contractv1.SessionEndReasonPeerExited
 					if err := insertEventTx(ctx, tx, idSrc, &ws, nowWallMs, contractv1.KindSessionExpired, nil, &s.ID, contractv1.SessionPayload{
-						Tenant:    enum.Tenant(s.Tenant),
+						Tenant:    contractv1.Tenant(s.Tenant),
 						Holder:    contractv1.Label(s.Holder),
 						TTLS:      int(s.TtlS),
 						BindPeer:  true,
@@ -1269,7 +1258,6 @@ func (d *Daemon) writerLoop() {
 			// Dispatch slow /proc/*/fd GPU scans to gpuScanWorkerLoop so they never block due work;
 			// run non-GPU due work (including synchronous cgroupfs/meminfo reads per D-097) on the writer.
 			nowBootMs := d.opts.Clock.Boot().Milliseconds()
-			nowWallMs := d.opts.Clock.Wall().UnixMilli()
 			if d.cfg.Mode == contractv1.ModeCgroup && d.ws.hasGPU && !gpuScanInFlight &&
 				d.ws.nextGPUScanBootMs > 0 && nowBootMs >= d.ws.nextGPUScanBootMs {
 				select {
@@ -1283,7 +1271,7 @@ func (d *Daemon) writerLoop() {
 				nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs
 			reconcileDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering &&
 				nowBootMs-d.ws.lastReconcileBootMs >= liveReconcileIntervalMs
-			if retryAtBootMs > 0 || periodicDue || reconcileDue || d.hasNonGPUDueWork(nowBootMs, nowWallMs) {
+			if retryAtBootMs > 0 || periodicDue || reconcileDue || d.hasNonGPUDueWork(nowBootMs) {
 				err := d.runMeasuredDueWork(d.lifeCtx)
 				d.prunePeerWatches()
 				if d.isStopping() {
@@ -1418,8 +1406,8 @@ func (d *Daemon) nextTimerDeadlineMsForLoop(ws *writerState, skipGPUScan bool) (
 	return minMs, minMs > 0
 }
 
-func (d *Daemon) hasDueWork(nowBootMs, nowWallMs int64) bool {
-	if d.hasNonPeriodicDueWork(nowBootMs, nowWallMs) {
+func (d *Daemon) hasDueWork(nowBootMs int64) bool {
+	if d.hasNonPeriodicDueWork(nowBootMs) {
 		return true
 	}
 	if d.cfg.Mode == contractv1.ModeCgroup {
@@ -1438,7 +1426,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
-	if !d.hasDueWork(nowBootMs, nowWallMs) {
+	if !d.hasDueWork(nowBootMs) {
 		return nil
 	}
 
@@ -1447,7 +1435,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 		d.ws.lastReconcileBootMs = nowBootMs
 		d.publishSnapshotNoTx()
 		d.triggerReconcile()
-		if !d.hasDueWork(nowBootMs, nowWallMs) {
+		if !d.hasDueWork(nowBootMs) {
 			return nil
 		}
 	}
@@ -1456,7 +1444,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 		nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs
 
 	// Check if ONLY periodic reinspect was due (no DB write needed here).
-	if !d.hasNonPeriodicDueWork(nowBootMs, nowWallMs) {
+	if !d.hasNonPeriodicDueWork(nowBootMs) {
 		if periodicDue {
 			d.ws.lastPeriodicReinspectBootMs = nowBootMs
 			d.publishSnapshotNoTx()
@@ -1488,21 +1476,6 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 				WHERE id = ? AND state IN ('granted', 'draining')`, lid); err != nil {
 				return err
 			}
-		}
-
-		// 1. Clock divergence check (docs/ARCHITECTURE.md §4, S-10).
-		expectedWall := next.clockAnchorWallMs + (nowBootMs - next.clockAnchorBootMs)
-		div := nowWallMs - expectedWall
-		if div > clockDivergenceThresholdMs || div < -clockDivergenceThresholdMs {
-			if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindClockRebased, nil, nil, contractv1.ClockPayload{
-				WallMinusMonoMs: int(div),
-			}); err != nil {
-				return err
-			}
-			next.clockAnchorWallMs = nowWallMs
-			next.clockAnchorBootMs = nowBootMs
-			next.hasRebased = true
-			next.lastRebaseBootMs = nowBootMs
 		}
 
 		needPass := false
@@ -1563,7 +1536,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 				return err
 			}
 			if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSessionExpired, nil, &es.id, contractv1.SessionPayload{
-				Tenant:    enum.Tenant(sessRow.Tenant),
+				Tenant:    contractv1.Tenant(sessRow.Tenant),
 				Holder:    contractv1.Label(sessRow.Holder),
 				TTLS:      int(sessRow.TtlS),
 				BindPeer:  sessRow.BindPeer != 0,
@@ -1718,13 +1691,8 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) hasNonPeriodicDueWork(nowBootMs, nowWallMs int64) bool {
+func (d *Daemon) hasNonPeriodicDueWork(nowBootMs int64) bool {
 	if d.hasPendingInvalidations() {
-		return true
-	}
-	expectedWall := d.ws.clockAnchorWallMs + (nowBootMs - d.ws.clockAnchorBootMs)
-	div := nowWallMs - expectedWall
-	if div > clockDivergenceThresholdMs || div < -clockDivergenceThresholdMs {
 		return true
 	}
 	if d.cfg.Mode != contractv1.ModeCgroup || !d.ws.recovering {
@@ -1778,8 +1746,8 @@ func (d *Daemon) hasNonPeriodicDueWork(nowBootMs, nowWallMs int64) bool {
 	return nowBootMs-d.ws.lastGCBootMs >= gcIntervalMs
 }
 
-func (d *Daemon) hasNonGPUDueWork(nowBootMs, nowWallMs int64) bool {
-	return d.hasNonPeriodicDueWork(nowBootMs, nowWallMs)
+func (d *Daemon) hasNonGPUDueWork(nowBootMs int64) bool {
+	return d.hasNonPeriodicDueWork(nowBootMs)
 }
 
 func (d *Daemon) isSessionDeadlineElapsed(sid string, nowBootMs int64) bool {
@@ -2143,7 +2111,7 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 		}
 		er := contractv1.SessionEndReasonClientClose
 		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindSessionClosed, nil, &sessRow.ID, contractv1.SessionPayload{
-			Tenant:    enum.Tenant(sessRow.Tenant),
+			Tenant:    contractv1.Tenant(sessRow.Tenant),
 			Holder:    contractv1.Label(sessRow.Holder),
 			TTLS:      int(sessRow.TtlS),
 			BindPeer:  sessRow.BindPeer != 0,
@@ -2358,7 +2326,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 
 		need := policy.Need{
 			Class:  req.leaseRequest.Class,
-			Tenant: enum.Tenant(sessRow.Tenant),
+			Tenant: sessRow.Tenant,
 			CPU:    req.leaseRequest.CPUTokens,
 			MemMiB: int64(req.leaseRequest.MemMiB),
 			GPU:    req.leaseRequest.GPU == contractv1.GPUExclusive,
@@ -2407,7 +2375,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 				FromState:      nil,
 				ToState:        contractv1.LeaseStateRejected,
 				Class:          req.leaseRequest.Class,
-				Tenant:         enum.Tenant(sessRow.Tenant),
+				Tenant:         contractv1.Tenant(sessRow.Tenant),
 				EndReason:      string(*rejectedReason),
 				WaitedMs:       &zero,
 				WaitMsByReason: &wm,
@@ -2445,7 +2413,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 			FromState: nil,
 			ToState:   contractv1.LeaseStateQueued,
 			Class:     req.leaseRequest.Class,
-			Tenant:    enum.Tenant(sessRow.Tenant),
+			Tenant:    contractv1.Tenant(sessRow.Tenant),
 			EndReason: nil,
 		}); err != nil {
 			return err
@@ -3216,7 +3184,7 @@ func (d *Daemon) endQueuedLeaseTx(
 		FromState:      string(contractv1.LeaseStateQueued),
 		ToState:        toState,
 		Class:          enum.Class(l.Class),
-		Tenant:         enum.Tenant(l.Tenant),
+		Tenant:         contractv1.Tenant(l.Tenant),
 		EndReason:      string(endReason),
 		Outcome:        outcome,
 		WaitedMs:       &waited,
@@ -3287,7 +3255,7 @@ func (d *Daemon) endGrantedLeaseTx(
 		FromState:      l.State,
 		ToState:        toState,
 		Class:          enum.Class(l.Class),
-		Tenant:         enum.Tenant(l.Tenant),
+		Tenant:         contractv1.Tenant(l.Tenant),
 		EndReason:      string(endReason),
 		Outcome:        outcome,
 		WaitedMs:       &waited,
@@ -3427,7 +3395,7 @@ func (d *Daemon) runPassTxWithData(
 			FromState:      string(contractv1.LeaseStateQueued),
 			ToState:        contractv1.LeaseStateTimedOut,
 			Class:          enum.Class(l.Class),
-			Tenant:         enum.Tenant(l.Tenant),
+			Tenant:         contractv1.Tenant(l.Tenant),
 			EndReason:      string(enum.EndReasonWaitTimeout),
 			WaitedMs:       &waited,
 			WaitMsByReason: &wm,
@@ -3477,7 +3445,7 @@ func (d *Daemon) runPassTxWithData(
 			FromState:      string(contractv1.LeaseStateQueued),
 			ToState:        contractv1.LeaseStateGranted,
 			Class:          enum.Class(l.Class),
-			Tenant:         enum.Tenant(l.Tenant),
+			Tenant:         contractv1.Tenant(l.Tenant),
 			EndReason:      nil,
 			WaitedMs:       &waited,
 			WaitMsByReason: &wm,
@@ -3916,7 +3884,7 @@ func tombstoneErr(l store.Lease) *apiError {
 func needFromLease(l store.Lease) policy.Need {
 	return policy.Need{
 		Class:  enum.Class(l.Class),
-		Tenant: enum.Tenant(l.Tenant),
+		Tenant: l.Tenant,
 		CPU:    int(l.CpuTokens),
 		MemMiB: l.MemMib,
 		GPU:    l.Gpu == string(contractv1.GPUExclusive),

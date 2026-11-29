@@ -21,7 +21,7 @@ const (
 // Need is the resource demand and scheduling class of a lease.
 type Need struct {
 	Class  enum.Class
-	Tenant enum.Tenant
+	Tenant string
 	CPU    int
 	MemMiB int64
 	GPU    bool
@@ -159,10 +159,13 @@ func MemLimits(memMiB int64, maxPct int) (highMiB, maxMiB int64) {
 	return memMiB, (memMiB*int64(maxPct) + 99) / 100
 }
 
+// adhocTenant is the token-less tenant; it may not request interactive (docs/SPEC.md FR-12).
+const adhocTenant = "adhoc"
+
 // Admit checks static enqueue rules against snapshot capacity and class permissions (docs/SPEC.md FR-11/FR-12).
 // It returns nil if the request may be enqueued, or the rejection EndReason otherwise.
 func Admit(s Snapshot, n Need) *enum.EndReason {
-	if n.Class == enum.ClassInteractive && n.Tenant != enum.TenantVariants {
+	if n.Class == enum.ClassInteractive && n.Tenant == adhocTenant {
 		r := enum.EndReasonClassNotAllowed
 		return &r
 	}

@@ -1765,7 +1765,7 @@ func TestR5_No503AfterEnqueue(t *testing.T) {
 		go func() {
 			firstDone <- h.d.sendWriter(context.Background(), writerReq{
 				kind:        cmdOpenSession,
-				sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "first", TTLS: 60},
+				sessionOpen: contractv1.SessionOpen{Tenant: "adhoc", Holder: "first", TTLS: 60},
 				peerPID:     os.Getpid(),
 			})
 		}()
@@ -1777,7 +1777,7 @@ func TestR5_No503AfterEnqueue(t *testing.T) {
 		go func() {
 			secondDone <- h.d.sendWriter(context.Background(), writerReq{
 				kind:        cmdOpenSession,
-				sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "queued", TTLS: 60},
+				sessionOpen: contractv1.SessionOpen{Tenant: "adhoc", Holder: "queued", TTLS: 60},
 				peerPID:     os.Getpid(),
 			})
 		}()
@@ -1868,7 +1868,7 @@ func TestR5_CancelledContextDoesNotMarkDBUnwritable(t *testing.T) {
 	preCancel()
 	_ = h.d.sendWriter(preCtx, writerReq{
 		kind:        cmdOpenSession,
-		sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "pre-cancel", TTLS: 60},
+		sessionOpen: contractv1.SessionOpen{Tenant: "adhoc", Holder: "pre-cancel", TTLS: 60},
 		peerPID:     os.Getpid(),
 	})
 	if hl := h.getHealth(); hl.Status != contractv1.HealthStatusOk {
@@ -1880,7 +1880,7 @@ func TestR5_CancelledContextDoesNotMarkDBUnwritable(t *testing.T) {
 	cancelTarget.Store(&midCancel)
 	_ = h.d.sendWriter(midCtx, writerReq{
 		kind:        cmdOpenSession,
-		sessionOpen: contractv1.SessionOpen{Tenant: contractv1.TenantAdhoc, Holder: "mid-cancel", TTLS: 60},
+		sessionOpen: contractv1.SessionOpen{Tenant: "adhoc", Holder: "mid-cancel", TTLS: 60},
 		peerPID:     os.Getpid(),
 	})
 	midCancel()

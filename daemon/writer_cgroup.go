@@ -467,7 +467,7 @@ func (d *Daemon) transitionToDrainingTx(
 		FromState:      string(contractv1.LeaseStateGranted),
 		ToState:        contractv1.LeaseStateDraining,
 		Class:          enum.Class(l.Class),
-		Tenant:         enum.Tenant(l.Tenant),
+		Tenant:         contractv1.Tenant(l.Tenant),
 		EndReason:      string(pendingReason),
 		Outcome:        outcome,
 		WaitedMs:       &waited,
@@ -581,7 +581,7 @@ func (d *Daemon) endGrantedLeaseWithUsageTx(
 		FromState:      l.State,
 		ToState:        toState,
 		Class:          enum.Class(l.Class),
-		Tenant:         enum.Tenant(l.Tenant),
+		Tenant:         contractv1.Tenant(l.Tenant),
 		EndReason:      string(endReason),
 		Outcome:        eventOutcome,
 		WaitedMs:       &waited,
@@ -1472,7 +1472,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				FromState:      string(contractv1.LeaseStateQueued),
 				ToState:        contractv1.LeaseStateGranted,
 				Class:          enum.Class(l.Class),
-				Tenant:         enum.Tenant(l.Tenant),
+				Tenant:         contractv1.Tenant(l.Tenant),
 				EndReason:      nil,
 				WaitedMs:       &waited,
 				WaitMsByReason: &wm,
@@ -1905,7 +1905,7 @@ func leaseFitsNow(s policy.Snapshot, l store.Lease) bool {
 		if c.Need.GPU {
 			gpuUsed++
 		}
-		if c.Need.Class == enum.ClassInteractive && c.Need.Tenant == enum.Tenant(l.Tenant) {
+		if c.Need.Class == enum.ClassInteractive && c.Need.Tenant == l.Tenant {
 			interUsed++
 		}
 	}

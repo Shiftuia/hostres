@@ -34,7 +34,6 @@ var sharedEnums = []enumSpec{
 	{defKey: "end_reason", goType: "EndReason"},
 	{defKey: "mode", goType: "Mode"},
 	{defKey: "resource", goType: "Resource"},
-	{defKey: "tenant", goType: "Tenant"},
 	{defKey: "wait_reason", goType: "WaitReason"},
 }
 

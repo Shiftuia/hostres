@@ -345,7 +345,7 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 		}
 
 		_, err = c.OpenSession(context.Background(), contractv1.SessionOpen{
-			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+			Tenant: "adhoc", Holder: "test", TTLS: 60,
 		})
 		if !errors.Is(err, client.ErrOutcomeUnknown) {
 			t.Fatalf("OpenSession drop = %v, want ErrOutcomeUnknown", err)
@@ -389,7 +389,7 @@ func TestR4_8_NoBlindRetryOfNonIdempotentCalls(t *testing.T) {
 		go clk.autoAdvance(stop)
 
 		_, err = c.OpenSession(context.Background(), contractv1.SessionOpen{
-			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+			Tenant: "adhoc", Holder: "test", TTLS: 60,
 		})
 		if !errors.Is(err, client.ErrUnavailable) {
 			t.Fatalf("OpenSession dial failure = %v, want ErrUnavailable", err)
@@ -736,7 +736,7 @@ func TestR4_14_BoundedResponseBodiesAndSSE(t *testing.T) {
 		ep := startUnixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte(`id: 1` + "\n" +
-				`data: {"seq":1,"event_id":"` + testEventID + `","at":"2026-11-27T09:00:00.000Z","instance_id":"` + testInstanceID + `","host_id":"testhost","kind":"clock_rebased","severity":"warning","payload":{"wall_minus_mono_ms":2500}}` + "\n\n" +
+				`data: {"seq":1,"event_id":"` + testEventID + `","at":"2026-11-27T09:00:00.000Z","instance_id":"` + testInstanceID + `","host_id":"testhost","kind":"writer_stall","severity":"warning","payload":{"stall_ms":2500,"sessions_extended":0}}` + "\n\n" +
 				`data: {"seq":2,"truncated":`))
 			// Handler returns, closing the stream mid-event.
 		}))
@@ -784,7 +784,7 @@ func TestR4_15_OutboundValidationAndForwardCompatibleInbound(t *testing.T) {
 
 		// Missing tenant_token for faro.
 		if _, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
-			Tenant: contractv1.TenantFaro, Holder: "faro", TTLS: 60,
+			Tenant: "faro", Holder: "faro", TTLS: 60,
 		}); err == nil {
 			t.Error("OpenSession sent invalid request without tenant_token")
 		}
@@ -829,7 +829,7 @@ func TestR4_15_OutboundValidationAndForwardCompatibleInbound(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
-			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+			Tenant: "adhoc", Holder: "test", TTLS: 60,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1095,7 +1095,7 @@ func TestR4_16_RecoveryExhaustionPreservesTypedErrorAndBoundsInFlightAttempt(t *
 		done := make(chan error, 1)
 		go func() {
 			_, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
-				Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+				Tenant: "adhoc", Holder: "test", TTLS: 60,
 			})
 			done <- err
 		}()
@@ -1227,7 +1227,7 @@ func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
-			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+			Tenant: "adhoc", Holder: "test", TTLS: 60,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1304,7 +1304,7 @@ func TestR5_1_HealthyLongPollNotAbortedByRecoveryDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, err := c.OpenSession(context.Background(), contractv1.SessionOpen{
-			Tenant: contractv1.TenantAdhoc, Holder: "test", TTLS: 60,
+			Tenant: "adhoc", Holder: "test", TTLS: 60,
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -60,7 +60,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runFailure(stderr, err)
 	}
 	session, err := c.OpenSession(ctx, contractv1.SessionOpen{
-		Tenant: contractv1.TenantAdhoc, Holder: "hostres run", TTLS: ttl, BindPeer: true,
+		Tenant: "adhoc", Holder: "hostres run", TTLS: ttl, BindPeer: true,
 	})
 	if err != nil {
 		return runFailure(stderr, err)

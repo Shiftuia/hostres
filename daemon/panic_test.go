@@ -144,7 +144,7 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 		Queued: []policy.Queued{{
 			ID:        "0193a6f2-0000-7000-8000-000000000001",
 			Seq:       1,
-			Need:      policy.Need{Class: enum.ClassWork, Tenant: enum.TenantFaro, CPU: 2},
+			Need:      policy.Need{Class: enum.ClassWork, Tenant: "faro", CPU: 2},
 			MarkMs:    0,
 			Published: nil,
 		}},
@@ -195,7 +195,7 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 	// Create one healthy granted lease first so we can verify unaffected reads still succeed after panic.
 	sessRes := d.sendWriter(ctx, writerReq{
 		kind:        cmdOpenSession,
-		sessionOpen: contractv1.SessionOpen{Tenant: enum.TenantAdhoc, Holder: "healthy", TTLS: 60},
+		sessionOpen: contractv1.SessionOpen{Tenant: "adhoc", Holder: "healthy", TTLS: 60},
 		peerPID:     os.Getpid(),
 	})
 	if sessRes.apiErr != nil {
@@ -232,7 +232,7 @@ func TestSafePassAndWriterPanicGuard(t *testing.T) {
 		if err := q.InsertSession(ctx, store.InsertSessionParams{
 			ID:                sid,
 			SecretSha256:      secHash,
-			Tenant:            string(enum.TenantAdhoc),
+			Tenant:            "adhoc",
 			Holder:            "panic-test",
 			TtlS:              60,
 			OpenedEpoch:       d.currentEpoch(),

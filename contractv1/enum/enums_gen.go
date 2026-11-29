@@ -41,15 +41,6 @@ const (
 	ResourceMem Resource = "mem"
 )
 
-type Tenant string
-
-const (
-	TenantAdhoc       Tenant = "adhoc"
-	TenantFaro        Tenant = "faro"
-	TenantVariants    Tenant = "variants"
-	TenantVideoStudio Tenant = "video-studio"
-)
-
 type WaitReason string
 
 const (

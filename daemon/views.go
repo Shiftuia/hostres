@@ -51,8 +51,6 @@ type readSnapshot struct {
 	hasGPU                bool
 	renderMinor           *int
 	gpuLockDelayUntilBoot int64
-	hasRebased            bool
-	lastRebaseBootMs      int64
 
 	recovering              bool
 	preparing               *activePrep
@@ -82,9 +80,7 @@ type readSnapshot struct {
 	metricsAlerts     contractv1.MetricsAlerts
 	lastEventSeq      *int64
 
-	clockAnchorWallMs int64
-	clockAnchorBootMs int64
-	nextDueBootMs     int64
+	nextDueBootMs int64
 }
 
 func (s *readSnapshot) cgroupInput() policyCgroupInput {
@@ -101,16 +97,11 @@ func (s *readSnapshot) cgroupInput() policyCgroupInput {
 	}
 }
 
-func (s *readSnapshot) hasDueWork(nowBootMs, nowWallMs int64) bool {
+func (s *readSnapshot) hasDueWork(nowBootMs int64) bool {
 	if s == nil {
 		return false
 	}
 	if s.hasPendingInvalidations {
-		return true
-	}
-	expectedWall := s.clockAnchorWallMs + (nowBootMs - s.clockAnchorBootMs)
-	div := nowWallMs - expectedWall
-	if div > clockDivergenceThresholdMs || div < -clockDivergenceThresholdMs {
 		return true
 	}
 	return s.nextDueBootMs > 0 && nowBootMs >= s.nextDueBootMs
@@ -200,7 +191,7 @@ func eventSeverity(kind contractv1.Kind) contractv1.Severity {
 		return contractv1.SeverityAlert
 	case contractv1.KindLeaseZombie, contractv1.KindHoldOverdue, contractv1.KindLeaseWaitLong,
 		contractv1.KindLeaseMemThrottled, contractv1.KindLeaseConfirmDenied, contractv1.KindOrphanSlice,
-		contractv1.KindClockRebased, contractv1.KindWriterStall:
+		contractv1.KindWriterStall:
 		return contractv1.SeverityWarning
 	default:
 		return contractv1.SeverityInfo
@@ -563,7 +554,7 @@ func (d *Daemon) buildSessionView(s store.Session, secret *string) contractv1.Se
 	v := contractv1.SessionView{
 		SessionID: contractv1.UUID(s.ID),
 		HostID:    contractv1.HostID(d.cfg.HostID),
-		Tenant:    enum.Tenant(s.Tenant),
+		Tenant:    contractv1.Tenant(s.Tenant),
 		Holder:    contractv1.Label(s.Holder),
 		TTLS:      int(s.TtlS),
 		BindPeer:  s.BindPeer != 0,
@@ -931,7 +922,7 @@ func (d *Daemon) buildLeaseViewTx(
 		Seq:           contractv1.LeaseSeq(l.Seq),
 		HostID:        contractv1.HostID(d.cfg.HostID),
 		SessionID:     contractv1.UUID(l.SessionID),
-		Tenant:        enum.Tenant(l.Tenant),
+		Tenant:        contractv1.Tenant(l.Tenant),
 		SessionHolder: contractv1.Label(sessionHolder),
 		Class:         enum.Class(l.Class),
 		State:         contractv1.LeaseState(l.State),
@@ -1230,7 +1221,7 @@ func (d *Daemon) buildStatusFromData(
 			Seq:            contractv1.LeaseSeq(l.Seq),
 			HostID:         contractv1.HostID(d.cfg.HostID),
 			SessionID:      contractv1.UUID(l.SessionID),
-			Tenant:         enum.Tenant(l.Tenant),
+			Tenant:         contractv1.Tenant(l.Tenant),
 			SessionHolder:  contractv1.Label(sessionHolders[l.SessionID]),
 			Class:          enum.Class(l.Class),
 			State:          contractv1.LeaseState(l.State),
@@ -1269,7 +1260,7 @@ func (d *Daemon) buildStatusFromData(
 			Seq:           contractv1.LeaseSeq(l.Seq),
 			HostID:        contractv1.HostID(d.cfg.HostID),
 			SessionID:     contractv1.UUID(l.SessionID),
-			Tenant:        enum.Tenant(l.Tenant),
+			Tenant:        contractv1.Tenant(l.Tenant),
 			SessionHolder: contractv1.Label(sessionHolders[l.SessionID]),
 			Class:         enum.Class(l.Class),
 			State:         contractv1.LeaseState(l.State),
@@ -1409,8 +1400,6 @@ func buildMetricsAlerts(counts map[contractv1.Kind]int) contractv1.MetricsAlerts
 			alerts.OrphanSlice = &c
 		case contractv1.KindEnforcementError:
 			alerts.EnforcementError = &c
-		case contractv1.KindClockRebased:
-			alerts.ClockRebased = &c
 		case contractv1.KindWriterStall:
 			alerts.WriterStall = &c
 		default:
@@ -1518,7 +1507,6 @@ func classMetricsPtr(c *contractv1.MetricsClasses, cls enum.Class) *contractv1.C
 }
 
 func (d *Daemon) buildHealth() contractv1.Health {
-	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	snap := d.snap.Load()
 
 	d.healthMu.RLock()
@@ -1531,7 +1519,6 @@ func (d *Daemon) buildHealth() contractv1.Health {
 
 	var instanceID string
 	var startedAtMs int64
-	clockOK := true
 	recovering := snap == nil && !startupFailed
 	modePrereqsOK := true
 	hasGPU := false
@@ -1539,7 +1526,6 @@ func (d *Daemon) buildHealth() contractv1.Health {
 	if snap != nil {
 		instanceID = snap.instanceID
 		startedAtMs = snap.startedAtMs
-		clockOK = !snap.hasRebased || (nowBootMs-snap.lastRebaseBootMs) >= 10*60*1000
 		recovering = snap.recovering
 		modePrereqsOK = snap.modePrereqsOK
 		hasGPU = snap.hasGPU
@@ -1554,16 +1540,12 @@ func (d *Daemon) buildHealth() contractv1.Health {
 	if startupFailed || snap == nil || recovering {
 		recRes = contractv1.HealthChecksElemResultFailed
 	}
-	clockRes := contractv1.HealthChecksElemResultOk
-	if !clockOK {
-		clockRes = contractv1.HealthChecksElemResultFailed
-	}
 
 	dbusRes := contractv1.HealthChecksElemResultNotApplicable
 	prereqRes := contractv1.HealthChecksElemResultNotApplicable
 	classSlicesRes := contractv1.HealthChecksElemResultNotApplicable
 	gpuScanRes := contractv1.HealthChecksElemResultNotApplicable
-	degraded := !clockOK
+	degraded := false
 
 	if d.cfg.Mode == contractv1.ModeCgroup {
 		if dbusOK {
@@ -1619,7 +1601,6 @@ func (d *Daemon) buildHealth() contractv1.Health {
 			{Check: contractv1.HealthChecksElemCheckClassSlicesPresent, Result: classSlicesRes},
 			{Check: contractv1.HealthChecksElemCheckGPUScan, Result: gpuScanRes},
 			{Check: contractv1.HealthChecksElemCheckRecoveryDone, Result: recRes},
-			{Check: contractv1.HealthChecksElemCheckClockMonotonic, Result: clockRes},
 		},
 	}
 }

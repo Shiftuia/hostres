@@ -86,7 +86,7 @@ good("granted, wall clock stepped back past the enqueue", f"{L},state,enqueued_a
 good("wait_long marker after a backward step", f"update leases set wait_long_alerted_at_ms=9000 where id={LID(7)}")
 good("reclaim done, wall clock stepped back past the start", "update daemon_starts set reclaim_done_at_ms=10 where epoch=1")
 good("ended, wall clock stepped back past the grant", f"update leases set state='released', end_reason='client_release', ended_at_ms=3 where id={LID(7)}")
-good("rejected interactive from faro", f"{L},state,end_reason,enqueued_at_ms,ended_at_ms) values({LID(6)},{S2},'faro','r6',{H},'interactive',1,0,'none','rejected','class_not_allowed',1,1)")
+good("rejected interactive from adhoc", f"{L},state,end_reason,enqueued_at_ms,ended_at_ms) values({LID(6)},{S2},'adhoc','r6',{H},'interactive',1,0,'none','rejected','class_not_allowed',1,1)")
 good("lease_waits row", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(2)},'gpu_held',60000)")
 good("lease_waits grant_preparing (G-4)", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(2)},'grant_preparing',800)")
 good("lease_waits fold (UPSERT adds)", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(2)},'gpu_held',500) on conflict(lease_id,reason) do update set wait_ms=wait_ms+excluded.wait_ms")
@@ -108,8 +108,8 @@ good("second daemon start", f"{DS}) values({I2},'homeserver','6f1c2a3b-4d5e-4f60
 good("current switches view", "select * from switches_current")
 
 bad("unknown class", f"{L},state,enqueued_at_ms,wait_mark_boot_ms) values({LID(20)},{S},'variants','r20',{H},'urgent',1,0,'none','queued',1,7)")
-bad("unknown tenant", f"{L},state,enqueued_at_ms,wait_mark_boot_ms) values({LID(21)},{S},'shuffler','r21',{H},'work',1,0,'none','queued',1,7)")
-bad("interactive from faro, queued", f"{L},state,enqueued_at_ms,wait_mark_boot_ms) values({LID(22)},{S2},'faro','r22',{H},'interactive',1,0,'none','queued',1,7)")
+bad("empty tenant", f"{L},state,enqueued_at_ms,wait_mark_boot_ms) values({LID(21)},{S},'','r21',{H},'work',1,0,'none','queued',1,7)")
+bad("interactive from adhoc, queued", f"{L},state,enqueued_at_ms,wait_mark_boot_ms) values({LID(22)},{S2},'adhoc','r22',{H},'interactive',1,0,'none','queued',1,7)")
 bad("no resources", f"{L},state,enqueued_at_ms,wait_mark_boot_ms) values({LID(23)},{S},'variants','r23',{H},'work',0,0,'none','queued',1,7)")
 bad("removed column profile_key (G-16)", f"{L},state,enqueued_at_ms,wait_mark_boot_ms,profile_key) values({LID(24)},{S},'variants','r24',{H},'work',1,0,'none','queued',1,7,'p')")
 bad("removed column eligible_since_ms (G-3, G-14)", f"{L},state,enqueued_at_ms,wait_mark_boot_ms,eligible_since_ms) values({LID(29)},{S},'variants','r29',{H},'work',1,0,'none','queued',1,7,1)")
@@ -198,8 +198,8 @@ for (table,) in db2.execute("select name from sqlite_master where type='table' a
 # Enum CHECKs must equal the contract enums.
 common = json.loads((mig.parents[2] / "contracts" / "v1" / "common.schema.json").read_text())["$defs"]
 event_kinds = json.loads((mig.parents[2] / "contracts" / "v1" / "event.schema.json").read_text())["$defs"]["kind"]["enum"]
-pairs = [("sessions", "tenant", common["tenant"]["enum"]), ("sessions", "state", common["session_state"]["enum"]),
-         ("sessions", "end_reason", common["session_end_reason"]["enum"]), ("leases", "tenant", common["tenant"]["enum"]),
+pairs = [("sessions", "state", common["session_state"]["enum"]),
+         ("sessions", "end_reason", common["session_end_reason"]["enum"]),
          ("leases", "class", common["class"]["enum"]), ("leases", "gpu", common["gpu"]["enum"]),
          ("leases", "state", common["lease_state"]["enum"]), ("leases", "end_reason", common["end_reason"]["enum"]),
          ("leases", "outcome", common["outcome"]["enum"]), ("leases", "mode", common["mode"]["enum"]),

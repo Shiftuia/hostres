@@ -252,7 +252,6 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	}
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	nowWallMs := d.opts.Clock.Wall().UnixMilli()
 	// Step-4 pinned rule 12: run a due GPU scan outside the writer before answering read views on a deaf clock.
 	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasGPU &&
 		snap.nextGPUScanBootMs > 0 && nowBootMs >= snap.nextGPUScanBootMs {
@@ -271,7 +270,7 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 		}
 		snap = d.snap.Load()
 	}
-	if snap == nil || !snap.hasDueWork(nowBootMs, nowWallMs) {
+	if snap == nil || !snap.hasDueWork(nowBootMs) {
 		return mem, nil
 	}
 	// Respect the writer's due-work retry backoff.
@@ -449,7 +448,7 @@ func (d *Daemon) httpOpenSession(w http.ResponseWriter, r *http.Request) {
 	}
 	req := *val.(*contractv1.SessionOpen)
 
-	if req.Tenant != contractv1.TenantAdhoc {
+	if req.Tenant != "adhoc" {
 		tokHash, err := readTenantTokenHash(d.cfg.StateDir, string(req.Tenant), d.ownUID)
 		if err != nil || req.TenantToken == nil ||
 			subtle.ConstantTimeCompare(hashSecret(string(*req.TenantToken)), tokHash) != 1 {

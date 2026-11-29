@@ -39,11 +39,6 @@ type ClassMetrics struct {
 	TimedOut int `json:"timed_out"`
 }
 
-type ClockPayload struct {
-	// Divergence that triggered the re-base (signed).
-	WallMinusMonoMs int `json:"wall_minus_mono_ms"`
-}
-
 // hostres exec asked to start a payload under a lease that is no longer granted,
 // or from a process outside the lease slice; the payload did not start
 // (docs/ARCHITECTURE.md §6).
@@ -340,7 +335,6 @@ type Health struct {
 }
 
 type HealthChecksElem struct {
-	// clock_monotonic: no wall/monotonic divergence > 2 s in the last 10 min.
 	// mode_prerequisites: cgroup v2, user manager on D-Bus, cpu+memory delegated
 	// (cgroup mode only).
 	Check HealthChecksElemCheck `json:"check"`
@@ -352,7 +346,6 @@ type HealthChecksElem struct {
 type HealthChecksElemCheck string
 
 const HealthChecksElemCheckClassSlicesPresent HealthChecksElemCheck = "class_slices_present"
-const HealthChecksElemCheckClockMonotonic HealthChecksElemCheck = "clock_monotonic"
 const HealthChecksElemCheckDbWritable HealthChecksElemCheck = "db_writable"
 const HealthChecksElemCheckDbusReachable HealthChecksElemCheck = "dbus_reachable"
 const HealthChecksElemCheckGPUScan HealthChecksElemCheck = "gpu_scan"
@@ -399,7 +392,6 @@ type HostID string
 
 type Kind string
 
-const KindClockRebased Kind = "clock_rebased"
 const KindDaemonStarted Kind = "daemon_started"
 const KindEnforcementError Kind = "enforcement_error"
 const KindGPUUnleasedCleared Kind = "gpu_unleased_cleared"
@@ -452,8 +444,8 @@ type LeaseBrief struct {
 // canonically, so spelling a default out or reordering keys is still a replay. A
 // client stores the request it sends before the first submit and replays it
 // byte-for-byte; it never recomputes a field (for example wait_timeout_s) for a
-// retry. Rules checked at enqueue (docs/SPEC.md FR-11/FR-12) return lease_rejected
-// with an end_reason.
+// retry. Rules checked at enqueue (docs/SPEC.md FR-11) return lease_rejected with
+// an end_reason.
 type LeaseRequest struct {
 	// Class corresponds to the JSON schema field "class".
 	Class Class `json:"class"`
@@ -631,9 +623,6 @@ type Metrics struct {
 // keys are exactly the warning and alert kinds of event.schema.json (checked by
 // scripts/check-contracts.py).
 type MetricsAlerts struct {
-	// ClockRebased corresponds to the JSON schema field "clock_rebased".
-	ClockRebased *int `json:"clock_rebased,omitzero"`
-
 	// EnforcementError corresponds to the JSON schema field "enforcement_error".
 	EnforcementError *int `json:"enforcement_error,omitzero"`
 
@@ -1127,6 +1116,12 @@ type SwitchSet struct {
 	// Value corresponds to the JSON schema field "value".
 	Value int `json:"value"`
 }
+
+// Client identity. A name other than adhoc needs the token file
+// $STATE_DIR/tokens/<tenant> (FR-2); hostres knows no service names. The name is
+// also the token file name: it may not contain a slash, a backslash or a dot, and
+// at most 255 bytes, otherwise open fails unauthorized.
+type Tenant string
 
 type TerminalLeaseState string
 
