@@ -11,6 +11,9 @@ Use SPEC, ARCHITECTURE and INVARIANTS as the current documents. Keep decisions c
 
 ## Ф2 step 5a
 
+### D-108 Notify after phase A and preserve workload signal exits
+Acquire the daemon lock before opening the production store. Gate each watchdog ping on a writer turn. Supervise the confirmed payload so systemd sees a numeric failure for signal deaths. Keep service stops and signal forwarding in the CLI that owns the workload.
+
 ### D-107 Measure writer work before the next TTL decision
 Bracket due work and command execution separately. Reuse the existing store lock and injected clock as the stall seam (D-077). Commit extensions and the event together before processing later work. Session opens verify the live socket pin across the start-tick read and watcher open. Peer exits enter the existing durable pending-end path.
 
@@ -126,8 +129,8 @@ Strict outbound validation against the pin, additive replies at client runtime, 
 ### D-071 Client retries only what is idempotent
 After delivery, retry only idempotent calls. Ambiguous session open and admin calls return `ErrOutcomeUnknown`. The 30 s budget applies to recovery 503s with capped `retry_after_s`.
 
-### D-070 `bind_peer=true` rejected until step 5
-Reject new `bind_peer=true` sessions until step 5. Fail closed on missing peer credentials.
+### D-070 `bind_peer=true` rejected until step 5 (superseded by D-107)
+Step 5 enables peer-bound sessions. Missing peer credentials still fail closed.
 
 ### D-069 Reads come from one immutable snapshot
 Publish one immutable snapshot after each commit. Terminal reads use one SQLite snapshot. A view that cannot be computed answers `503 internal`.

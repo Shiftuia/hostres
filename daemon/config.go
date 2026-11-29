@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/store"
@@ -15,17 +17,42 @@ import (
 
 // Config holds the daemon configuration (contracts/README.md "Config").
 type Config struct {
-	Mode                    contractv1.Mode
-	HostID                  string
-	StateDir                string
-	SocketDir               string
-	MemReserveMiB           int64
-	MemLiveFloorMiB         int64
-	MemMaxPct               int
-	InteractiveMaxPerTenant int
-	GPULockDelayS           int
-	DrainAlertS             int
-	WaitAlertS              int
+	Mode                    contractv1.Mode `toml:"mode"`
+	HostID                  string          `toml:"host_id"`
+	StateDir                string          `toml:"-"`
+	SocketDir               string          `toml:"-"`
+	MemReserveMiB           int64           `toml:"mem_reserve_mib"`
+	MemLiveFloorMiB         int64           `toml:"mem_live_floor_mib"`
+	MemMaxPct               int             `toml:"mem_max_pct"`
+	InteractiveMaxPerTenant int             `toml:"interactive_max_per_tenant"`
+	GPULockDelayS           int             `toml:"gpu_lock_delay_s"`
+	DrainAlertS             int             `toml:"drain_alert_s"`
+	WaitAlertS              int             `toml:"wait_alert_s"`
+}
+
+// LoadConfig validates the startup TOML file. Directory paths come from the launcher.
+func LoadConfig(path, stateDir, socketDir string) (Config, error) {
+	cfg := DefaultConfig()
+	cfg.StateDir, cfg.SocketDir = stateDir, socketDir
+	meta, err := toml.DecodeFile(path, &cfg)
+	if err != nil {
+		return Config{}, fmt.Errorf("load config %s: %w", path, err)
+	}
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		return Config{}, fmt.Errorf("config %s: unknown key %q", path, unknown[0].String())
+	}
+	// The decoder also accepts Unicode case folds. Config keys use lowercase ASCII.
+	for _, key := range meta.Keys() {
+		if name := key.String(); strings.ContainsFunc(name, func(r rune) bool {
+			return r != '_' && (r < 'a' || r > 'z')
+		}) {
+			return Config{}, fmt.Errorf("config %s: unknown key %q", path, name)
+		}
+	}
+	if err := validateConfig(cfg); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	return cfg, nil
 }
 
 // DefaultConfig returns the documented defaults from contracts/README.md.
@@ -47,7 +74,7 @@ func DefaultConfig() Config {
 
 // Options injects external ports and dependencies into the daemon (docs/ARCHITECTURE.md §9).
 type Options struct {
-	Store      *store.Store
+	Store      *store.Store // nil opens hostres.db after acquiring the state lock
 	Clock      clock.Clock
 	ProcFS     fs.FS
 	DevFS      fs.FS

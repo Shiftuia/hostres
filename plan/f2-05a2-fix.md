@@ -32,3 +32,11 @@ Record, don't fix: items 5–7 go to `docs/exotic-failures.md`, each as its own 
 - Environment: `TMPDIR=/home/shiftuia/.hermes/cache/scratch GOFLAGS=-count=1`.
 - Run `make check` three times.
 - `git commit` will fail in your sandbox; leave the changes uncommitted and summarize.
+
+### Acceptance criteria
+
+1. A valid `hostres daemon` config starts the configured mode and serves before emitting `READY=1`. Invalid or missing config and a duplicate instance fail before readiness. Config errors leave the sockets and database untouched.
+2. With a systemd watchdog configured for the daemon, the daemon emits `WATCHDOG=1` at half the supplied interval while the writer is responsive. SIGTERM exits cleanly, including with pending stream and long-poll clients, and a restart reuses the persistent state.
+3. `hostres exec` confirms before starting its child, forwards SIGTERM and returns the child's status, including 128 plus a terminating signal. A signal-killed payload produces a failed release in every `run` mode.
+4. Service-mode SIGINT stops and names the unit and exits 130 with a failed release. Scope and slots commands retain terminal SIGINT behavior. SIGTERM reaches a running payload in every mode. Interrupting a queued run ends its session and returns 77 without launching.
+5. A slots confirm 4xx returns 77 and other confirm failures return 69. D-070 is marked superseded, and review items 5–7 have separate failure register entries. The wire schemas and database schema require no amendment.

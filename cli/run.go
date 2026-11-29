@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
@@ -45,6 +46,14 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		_, _ = fmt.Fprintln(stderr, "hostres run:", err)
 		return ExitUsage
 	}
+
+	// Cancel acquisition on either signal. Once the workload starts, use the
+	// signal itself to control the workload and keep waiting for its status.
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	ctx, stopAcquire := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stopAcquire()
 
 	c, err := client.New(client.Options{})
 	if err != nil {
@@ -94,7 +103,20 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}()
 
-	cmd, err := prepareCommand(ctx, c, lease, argv, env, scope)
+	grant := lease.View().Grant
+	if grant == nil {
+		return runFailure(stderr, errors.New("missing grant"))
+	}
+	if grant.Slice == nil {
+		if _, err := c.Confirm(ctx, lease.ID()); err != nil {
+			_, _ = fmt.Fprintln(stderr, "hostres run: confirm:", err)
+			if errors.Is(err, context.Canceled) {
+				return ExitLeaseLost
+			}
+			return classifyConfirmError(err)
+		}
+	}
+	cmd, serviceUnit, err := prepareCommand(lease, grant.Slice, argv, env, scope)
 	if err != nil {
 		return runFailure(stderr, err)
 	}
@@ -102,7 +124,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runFailure(stderr, err)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	code = runCommand(cmd, stderr)
+	stopAcquire()
+	code = runCommand(cmd, "hostres run", stderr, signals, serviceUnit)
 	if code == 0 {
 		outcome = contractv1.OutcomeSuccess
 	}
@@ -152,67 +175,52 @@ func parseRunArgs(args []string, stderr io.Writer) (contractv1.LeaseRequest, int
 	return req, *ttl, *scope, args[separator+1:], err
 }
 
-func prepareCommand(ctx context.Context, c *client.Client, lease *client.Lease, argv, env []string, scope bool) (*exec.Cmd, error) {
-	grant := lease.View().Grant
-	if grant == nil {
-		return nil, errors.New("missing grant")
-	}
+func prepareCommand(lease *client.Lease, grantSlice any, argv, env []string, scope bool) (*exec.Cmd, string, error) {
 	grantEnv := lease.Env()
-	if grant.Slice == nil {
-		if _, err := c.Confirm(ctx, lease.ID()); err != nil {
-			return nil, err
-		}
+	if grantSlice == nil {
 		cmd := exec.Command(argv[0], argv[1:]...)
 		env = slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 			return strings.HasPrefix(entry, "HOSTRES_SLICE=")
 		})
 		cmd.Env = append(env, grantEnv...)
-		return cmd, nil
+		return cmd, "", nil
 	}
 
-	slice, ok := grant.Slice.(string)
+	slice, ok := grantSlice.(string)
 	if !ok || slice == "" {
-		return nil, errors.New("invalid grant slice")
+		return nil, "", errors.New("invalid grant slice")
 	}
 	binary, err := os.Executable()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	unit := "hostres-L" + strings.ReplaceAll(lease.ID().String(), "-", "")
 	args := []string{"--user", "--quiet", "--slice=" + slice, "--expand-environment=no"}
+	serviceUnit := ""
 	if scope {
 		args = append(args, "--scope", "--unit="+unit+".scope")
 	} else {
-		args = append(args, "--wait", "--pipe", "--collect", "--same-dir", "--unit="+unit+".service")
+		serviceUnit = unit + ".service"
+		args = append(args, "--wait", "--pipe", "--collect", "--same-dir", "--unit="+serviceUnit)
 	}
 	for _, entry := range grantEnv {
 		args = append(args, "--setenv="+entry)
 	}
 	args = append(args, "--", binary, "exec", "--")
 	args = append(args, argv...)
-	return exec.Command("systemd-run", args...), nil
-}
-
-func runCommand(cmd *exec.Cmd, stderr io.Writer) int {
-	err := cmd.Run()
-	if err == nil {
-		return 0
+	cmd := exec.Command("systemd-run", args...)
+	if serviceUnit != "" {
+		// Keep the waiter alive on terminal Ctrl-C so it can report unit exit.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		if code := exitErr.ExitCode(); code >= 0 {
-			return code
-		}
-		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok {
-			return 128 + int(status.Signal())
-		}
-	}
-	_, _ = fmt.Fprintln(stderr, "hostres run:", err)
-	return ExitUsage
+	return cmd, serviceUnit, nil
 }
 
 func runFailure(stderr io.Writer, err error) int {
 	_, _ = fmt.Fprintln(stderr, "hostres run:", err)
+	if errors.Is(err, context.Canceled) {
+		return ExitLeaseLost
+	}
 	if errors.Is(err, client.ErrWaitTimeout) {
 		return ExitTempFail
 	}

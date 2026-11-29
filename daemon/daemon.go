@@ -66,6 +66,7 @@ type Daemon struct {
 
 	lockMu   sync.Mutex
 	lockFile *os.File
+	ownStore bool
 
 	srvMu     sync.Mutex
 	clientLn  net.Listener
@@ -74,6 +75,7 @@ type Daemon struct {
 	adminSrv  *http.Server
 
 	cmdCh               chan writerReq
+	writerProbe         chan struct{}
 	reconcileTriggerCh  chan struct{}
 	periodicReinspectCh chan struct{}
 	stopSliceCh         chan cleanupReq
@@ -186,6 +188,7 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		stopCh:              make(chan struct{}),
 		writerDone:          make(chan struct{}),
 		cmdCh:               make(chan writerReq, 64),
+		writerProbe:         make(chan struct{}),
 		reconcileTriggerCh:  make(chan struct{}, 1),
 		periodicReinspectCh: make(chan struct{}, 1),
 		stopSliceCh:         make(chan cleanupReq, 256),
@@ -206,6 +209,18 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 // (e.g., D-Bus manager disconnect or user-manager identity change while running, R6-8).
 func (d *Daemon) Fatal() <-chan error {
 	return d.fatalCh
+}
+
+// WaitForWriter waits until the writer loop can accept work.
+func (d *Daemon) WaitForWriter(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-d.lifeCtx.Done():
+		return d.lifeCtx.Err()
+	case d.writerProbe <- struct{}{}:
+		return nil
+	}
 }
 
 // Run starts the daemon and blocks until ctx is canceled or a crash-only fatal error occurs
@@ -838,9 +853,6 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 // Start acquires the state lock, migrates the store, starts listening on both unix sockets,
 // runs reclaim phase A, and starts the single writer loop (and cgroup phase B worker in cgroup mode).
 func (d *Daemon) Start(ctx context.Context) error {
-	if d.opts.Store == nil {
-		return errors.New("daemon: store is required")
-	}
 	if d.cfg.Mode == contractv1.ModeCgroup {
 		if d.opts.Systemd == nil {
 			return errors.New("daemon: Systemd port is required in cgroup mode")
@@ -916,14 +928,17 @@ func (d *Daemon) Start(ctx context.Context) error {
 			_ = aLn.Close()
 		}
 		d.wg.Wait()
-		d.lockMu.Lock()
-		if d.lockFile != nil {
-			releaseFlock(d.lockFile)
-			d.lockFile = nil
-		}
-		d.lockMu.Unlock()
+		_ = d.closeState()
 	}
 
+	if d.opts.Store == nil {
+		st, err := store.Open(startCtx, filepath.Join(d.cfg.StateDir, "hostres.db"))
+		if err != nil {
+			cleanup()
+			return fmt.Errorf("daemon: open store: %w", err)
+		}
+		d.opts.Store, d.ownStore = st, true
+	}
 	if err := d.opts.Store.MigrateUp(startCtx); err != nil {
 		d.setStartupFailure(err.Error())
 		cleanup()
@@ -1051,13 +1066,20 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	}
 	d.wg.Wait()
 
+	return errors.Join(errors.Join(errs...), d.closeState())
+}
+
+func (d *Daemon) closeState() error {
 	d.lockMu.Lock()
-	if d.lockFile != nil {
-		releaseFlock(d.lockFile)
-		d.lockFile = nil
+	defer d.lockMu.Unlock()
+	var err error
+	if d.ownStore {
+		err = d.opts.Store.Close()
+		d.ownStore = false
 	}
-	d.lockMu.Unlock()
-	return errors.Join(errs...)
+	releaseFlock(d.lockFile)
+	d.lockFile = nil
+	return err
 }
 
 func (d *Daemon) startListeners() error {

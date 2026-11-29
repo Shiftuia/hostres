@@ -97,7 +97,7 @@ A grant preparation failure leaves the request `queued` with wait reason `enforc
 | `cpu_capacity_tokens` | 12 (`nproc`) | 1–256 | CPU token capacity C. No overcommit at start; raise above `nproc` only after measured data. |
 | `pause_<class>` | 0 | 0/1 | 1 = no grants for that class (FR-70) |
 
-**Config** (`$XDG_CONFIG_HOME/hostres/hostres.toml`, read once at start; an unknown key or a value out of range fails the load. A same-boot mode change with surviving ownership is rejected (FR-72)):
+**Config** (`$XDG_CONFIG_HOME/hostres/hostres.toml`, defaulting to `$HOME/.config/hostres/hostres.toml`). The daemon reads this file once at startup. A missing file, unknown or duplicate key, invalid TOML, wrong type or value out of range fails the load. A same-boot mode change with surviving ownership is rejected (FR-72).
 
 | key | default | range | meaning |
 |---|---|---|---|

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -36,7 +38,7 @@ type ExecOptions struct {
 	Args   []string                       // argv after "exec": "--", cmd, args…
 	Env    []string                       // KEY=VALUE; HOSTRES_LEASE and HOSTRES_ENDPOINT are read from here, not os.Environ
 	Clock  clock.Clock                    // the Go client's retry waits; nil = clock.Real()
-	Exec   func(argv, env []string) error // the Exec seam (docs/ARCHITECTURE.md §9); nil = syscall.Exec after a PATH lookup in Env
+	Exec   func(argv, env []string) error // test seam (docs/ARCHITECTURE.md §9); nil starts and supervises a child
 	Stderr io.Writer
 }
 
@@ -52,6 +54,9 @@ func Exec(ctx context.Context, o ExecOptions) int {
 		return ExitUsage
 	}
 	argv := o.Args[1:]
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer signal.Stop(signals)
 
 	rawLease, leasePresent, leaseDup := lookupEnvStrict(o.Env, "HOSTRES_LEASE")
 	if leaseDup {
@@ -96,6 +101,9 @@ func Exec(ctx context.Context, o ExecOptions) int {
 		_, _ = fmt.Fprintf(stderr, "hostres exec: confirm %s: %v\n", leaseID, err)
 		return classifyConfirmError(err)
 	}
+	if ctx.Err() != nil {
+		return ExitUnavailable
+	}
 
 	if o.Exec != nil {
 		if err := o.Exec(argv, o.Env); err != nil {
@@ -110,11 +118,11 @@ func Exec(ctx context.Context, o ExecOptions) int {
 		_, _ = fmt.Fprintf(stderr, "hostres exec: lookup %s: %v\n", argv[0], err)
 		return ExitUsage
 	}
-	if err := syscall.Exec(binPath, argv, o.Env); err != nil {
-		_, _ = fmt.Fprintf(stderr, "hostres exec: exec %s: %v\n", binPath, err)
-		return ExitUsage
+	cmd := &exec.Cmd{
+		Path: binPath, Args: argv, Env: o.Env,
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 	}
-	return 0
+	return runCommand(cmd, "hostres exec", stderr, signals, "")
 }
 
 // CheckInherited enforces the no-nested-acquisition rule (docs/SPEC.md FR-19/FR-47; R6-18):
@@ -195,15 +203,9 @@ func parseInheritedEnv(env []string) (client.InheritedLease, bool, error) {
 }
 
 func classifyConfirmError(err error) int {
-	if errors.Is(err, client.ErrUnavailable) {
-		return ExitUnavailable
-	}
 	var apiErr *client.Error
-	if errors.As(err, &apiErr) {
-		if apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
-			return ExitLeaseLost
-		}
-		return ExitUnavailable
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+		return ExitLeaseLost
 	}
 	return ExitUnavailable
 }

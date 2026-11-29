@@ -1262,6 +1262,7 @@ func (d *Daemon) writerLoop() {
 		case <-d.stopCh:
 			drainOnStop()
 			return
+		case <-d.writerProbe:
 		case <-timerCh:
 			timer = nil
 			timerCh = nil
