@@ -55,7 +55,13 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	}
 	argv := o.Args[1:]
 	signals := make(chan os.Signal, 4)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	// A signal ignored at start (SIGHUP under nohup) stays ignored for the
+	// command: a child inherits SIG_IGN only if no handler was installed here.
+	for _, sig := range []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			signal.Notify(signals, sig)
+		}
+	}
 	defer signal.Stop(signals)
 
 	rawLease, leasePresent, leaseDup := lookupEnvStrict(o.Env, "HOSTRES_LEASE")
