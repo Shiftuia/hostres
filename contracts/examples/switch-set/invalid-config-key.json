@@ -1,7 +1,7 @@
 {
   "key": "mem_reserve_mib",
   "value": 8192,
-  "actor": "dima",
+  "actor": "alice",
   "reason_code": "capacity_change",
-  "note": "config only since step 06; applied at restart"
+  "note": "config only; applied at restart"
 }

@@ -22,7 +22,7 @@ import (
 func TestR8_Principle1_DurableOrphansAndModeSwitch(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	// Force a populated orphan on a try-once GPU lease during prep.
 	h.host.mu.Lock()
@@ -146,7 +146,7 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 	t.Run("counters_lost survives restart", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		code, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r8-p2-counters", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -189,7 +189,7 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 	t.Run("throttle growth during downtime emits once and metrics reset on next start", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		code, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r8-p2-throttle", "class": "work", "cpu_tokens": 2, "mem_mib": 1024, "gpu": "none",
@@ -253,7 +253,7 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 func TestR8_Principle3_ConfirmFencesTerminalObservation(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	code, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r8-p3-fence", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "exclusive",

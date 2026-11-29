@@ -20,17 +20,19 @@ import (
 	"github.com/Shiftuia/hostres/client"
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/contractv1/enum"
 )
 
 const defaultConfirmAttemptTimeout = 10 * time.Second
 
-// Exit codes. Faro tells a broker denial (77) and broker unavailability (69) from a payload failure by them.
+// Exit codes, as the contract exports them. A caller tells a broker denial and
+// broker unavailability from a payload failure by them and the lease view.
 const (
-	ExitUsage       = 2
-	ExitRejected    = 65
-	ExitUnavailable = 69
-	ExitTempFail    = 75
-	ExitLeaseLost   = 77
+	ExitUsage       = enum.ExitUsage
+	ExitRejected    = enum.ExitRejected
+	ExitUnavailable = enum.ExitUnavailable
+	ExitTempFail    = enum.ExitTempFail
+	ExitLeaseLost   = enum.ExitLeaseLost
 )
 
 // ExecOptions configures hostres exec.

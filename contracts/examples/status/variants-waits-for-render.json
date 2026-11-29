@@ -4,7 +4,7 @@
   "instance_id": "0193a5c0-0000-7000-8000-000000000003",
   "boot_id": "6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b",
   "contract_version": {
-    "major": 1,
+    "major": 2,
     "minor": 0,
     "patch": 0
   },
@@ -42,7 +42,7 @@
       "switch_seq": 3,
       "key": "cpu_capacity_tokens",
       "value": 12,
-      "actor": "dima",
+      "actor": "alice",
       "reason_code": "capacity_change",
       "note": "nproc, no overcommit",
       "at": "2026-11-26T08:00:00.000Z"
@@ -94,8 +94,8 @@
       "seq": 41,
       "host_id": "homeserver",
       "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
-      "tenant": "faro",
-      "session_holder": "faro",
+      "tenant": "client-a",
+      "session_holder": "client-a",
       "class": "work",
       "state": "granted",
       "rev": 2,
@@ -136,20 +136,20 @@
       "seq": 44,
       "host_id": "homeserver",
       "session_id": "0193a5d0-0002-7000-8000-0000000b21d6",
-      "tenant": "video-studio",
-      "session_holder": "pipeline-bridge",
+      "tenant": "client-b",
+      "session_holder": "client-b-worker",
       "class": "prod",
       "state": "granted",
       "rev": 2,
       "request": {
-        "request_id": "studio:render:2f9c",
+        "request_id": "client-b:job:2f9c",
         "class": "prod",
         "cpu_tokens": 4,
         "mem_mib": 12288,
         "gpu": "exclusive",
         "max_hold_s": 3600,
         "wait_timeout_s": 3600,
-        "holder_label": "hs-render final"
+        "holder_label": "render final"
       },
       "enqueued_at": "2026-11-26T09:49:00.000Z",
       "granted_at": "2026-11-26T09:50:00.000Z",
@@ -181,20 +181,20 @@
       "seq": 52,
       "host_id": "homeserver",
       "session_id": "0193a6f0-1c2d-7a3b-8c4d-5e6f7a8b9c0d",
-      "tenant": "variants",
-      "session_holder": "video-variant-engine",
+      "tenant": "client-c",
+      "session_holder": "client-c-engine",
       "class": "interactive",
       "state": "queued",
       "rev": 1,
       "request": {
-        "request_id": "variants:job-8812:0193a6f0",
+        "request_id": "client-c:job-8812:0193a6f0",
         "class": "interactive",
         "cpu_tokens": 6,
         "mem_mib": 6144,
         "gpu": "exclusive",
         "max_hold_s": 1800,
         "wait_timeout_s": 1680,
-        "holder_label": "variants job 8812"
+        "holder_label": "job 8812"
       },
       "enqueued_at": "2026-11-26T10:00:00.000Z",
       "wait": {

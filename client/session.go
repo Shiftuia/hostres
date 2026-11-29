@@ -33,13 +33,7 @@ func (s *Session) Secret() string { return s.secret }
 func (s *Session) TTL() int { return int(s.ttlS.Load()) }
 
 func (s *Session) setTTL(ttl int) {
-	if ttl < minSessionTTLS {
-		ttl = minSessionTTLS
-	}
-	if ttl > maxSessionTTLS {
-		ttl = maxSessionTTLS
-	}
-	s.ttlS.Store(int64(ttl))
+	s.ttlS.Store(int64(min(max(ttl, contractv1.MinTTLSeconds), contractv1.MaxTTLSeconds)))
 }
 
 // Submit submits req (validating outbound bytes and replaying the exact bytes on retry) and returns the resulting Lease.
@@ -173,7 +167,7 @@ func (l *Lease) Env() []string {
 }
 
 func (l *Lease) longPoll(ctx context.Context, sinceRev int) (contractv1.LeaseView, error) {
-	waitS := 60
+	waitS := contractv1.MaxLeasePollSeconds
 	if l.c.timeout > 0 {
 		if ws := int(l.c.timeout / time.Second); ws <= waitS {
 			waitS = max(0, ws-1)

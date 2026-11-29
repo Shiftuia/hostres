@@ -3,7 +3,7 @@
   "switch_seq": 3,
   "key": "cpu_capacity_tokens",
   "value": 12,
-  "actor": "dima",
+  "actor": "alice",
   "reason_code": "capacity_change",
   "note": "nproc, no overcommit",
   "at": "2026-11-26T08:00:00.000Z"

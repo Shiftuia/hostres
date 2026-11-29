@@ -4,11 +4,11 @@ The single description of the desired system. Ids `INV-n`, `FR-n`, `NFR-n` and `
 
 ## Scope and terms
 
-hostres is a Linux daemon that leases CPU tokens, memory and the one exclusive GPU on a single host to three equal clients: Faro, video-studio (Studio) and variants. Faro requires the broker on Linux and waits while it is unavailable. After their Ф5 migration, Studio production renders and variants fall back to their legacy locks plus an alert during an outage. Future macOS Faro workers use Faro's own slots. Out of scope: borrowing, GPU yield, preemption, a five-minute interactive guarantee, measured admission, IO limits (until the user manager gets IO delegation), GPU device enforcement and any root helper.
+hostres is a Linux daemon that leases CPU tokens, memory and the one exclusive GPU on a single host to independent clients, all equals. It knows no client by name: the wire contract is the only coupling, so a client can swap hostres for another broker that serves it, and what a client does while the broker is down is that client's policy. Out of scope: borrowing, GPU yield, preemption, a five-minute interactive guarantee, measured admission, IO limits (until the user manager gets IO delegation), GPU device enforcement and any root helper.
 
 - A *charged* lease is `granted` or `draining`. The *charge set* is the charged leases, preparation holds (including cleanup holds) and charged orphans.
 - *C* is the current `cpu_capacity_tokens` switch. *B* is MemTotal minus `mem_reserve_mib`.
-- The pilot host has a Ryzen 6C/12T, 45 GiB RAM, an RX 580 at `renderD128` and cgroup v2; its user manager delegates `cpu`, `memory` and `pids`.
+- The pilot host: Ryzen 6C/12T, 45 GiB RAM, RX 580 at `renderD128`, cgroup v2; its user manager delegates `cpu`, `memory` and `pids`.
 
 ## Invariants
 
@@ -41,8 +41,8 @@ hostres is a Linux daemon that leases CPU tokens, memory and the one exclusive G
 | Class | Rank | Class slice weight | Use |
 |---|---|---|---|
 | `interactive` | 0 | 1000 | any tenant with a token |
-| `prod` | 1 | 300 | includes human-awaited Studio renders |
-| `work` | 2 | 100 | ordinary Faro payloads |
+| `prod` | 1 | 300 | includes work a person is waiting for |
+| `work` | 2 | 100 | ordinary work |
 | `bg` | 3 | `idle` | background work |
 
 The daemon owns `res.slice` (weight 400), its four `res-<class>.slice` children and one `res-<class>-L<32 hex>.slice` per lease; the suffix is the lease UUID, recognized by prefix, suffix and hex checks. A workload runs in a child service or scope with `Slice=` set and `ExecStart=hostres exec -- …`. A long-lived service may stay in `app.slice` and place each worker separately. Placing an already-running process is unsupported.
@@ -65,13 +65,13 @@ One clock drives TTLs, the queue, alerts and preparation deadlines: `CLOCK_BOOTT
 
 ### Observability and installation
 
-Events are immutable and have a fixed severity per kind. Alerts: `gpu_unleased_detected`, `enforcement_error`. Warnings: `lease_zombie`, `hold_overdue`, `lease_wait_long`, `lease_mem_throttled`, `lease_confirm_denied`, `orphan_slice`, `writer_stall`. Every other kind is informational. Logs are JSON via `slog` to journald. Metrics counters reset per instance. Automation Ansible installs the same-UID user service with `Type=notify`, `WatchdogSec=30`, failure restart and `OnFailure=automation-alert@%n`, with Dima's approval. Until Faro forwards warnings and alerts (rate-limited by kind), journald and metrics carry them; fallback clients alert through their own channels.
+Events are immutable and have a fixed severity per kind. Alerts: `gpu_unleased_detected`, `enforcement_error`. Warnings: `lease_zombie`, `hold_overdue`, `lease_wait_long`, `lease_mem_throttled`, `lease_confirm_denied`, `orphan_slice`, `writer_stall`. Every other kind is informational. Logs are JSON via `slog` to journald. Metrics counters reset per instance. Host configuration management installs the same-UID user service with `Type=notify`, `WatchdogSec=30`, failure restart and `OnFailure=automation-alert@%n`, with the owner's approval. journald and metrics carry warnings and alerts; forwarding them further is the work of a client that reads events.
 
 ## Wire contract
 
-`contracts/v1/*.schema.json` (draft 2020-12, `$id` under `https://hostres.invalid/contracts/v1/`, never fetched) defines every message; `common.schema.json` holds the shared enums, and the DDL `CHECK` lists change with them in the same commit. `contracts/examples/<schema>/` holds instances that must validate and `invalid-*.json` instances that must be rejected; `scripts/check-contracts.py` and the Go contract tests check them. Broker ids are `format: uuidv7` (`boot_id` is `uuid`), times are `date-time`, integers are bounded to signed 64 bits, and every other string is an enum or an opaque bounded string compared whole (`request_id`, secrets, labels, notes, unit names). Memory is in MiB, times in `*_s` or `*_ms`, stall in `*_usec`; versions are `{major, minor, patch}` objects.
+`contracts/v1/*.schema.json` (draft 2020-12, `$id` under `https://hostres.invalid/contracts/v1/`, never fetched) defines every message; `common.schema.json` holds the shared enums, and the DDL `CHECK` lists change with them in the same commit. `contracts/examples/<schema>/` holds instances that must validate and `invalid-*.json` instances that must be rejected; `scripts/check-contracts.py` and the Go contract tests check them. Broker ids are `format: uuidv7` (`boot_id` is `uuid`), times are `date-time`, integers are bounded to signed 64 bits, and every other string is an enum, an actor name (`format: actor-name`) or an opaque bounded string compared whole (`request_id`, secrets, labels, notes, unit names). An actor is the caller's free audit name, bounded like a tenant: 1–64 characters, at most 255 bytes, no `/`, `\\`, `.` or NUL. hostres itself emits only `cli`. Memory is in MiB, times in `*_s` or `*_ms`, stall in `*_usec`; versions are `{major, minor, patch}` objects.
 
-HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hostres/` (0700): `hostres.sock` for clients, `admin.sock` for operators, observability on both. Clients send `Hostres-Contract: 1.<minor>`, parsed by splitting on `.` into integers; a missing header is accepted and another major or a malformed value answers `426`. Every reply carries the daemon's own version, `Hostres-Contract: 1.0`, not the requested one. Session and lease calls use `Authorization: Bearer <session secret>`; session open uses the tenant token; confirm uses live peer evidence instead of a secret. Token files `$STATE_DIR/tokens/<tenant>` are opened relative to the token directory without following symlinks and must be regular, owned by the daemon UID, mode 0600 and at most 4 KiB; surrounding whitespace is trimmed, an empty token never matches, and the rest is compared by SHA-256. Routes without a request body reject any body, chunked included, with `400 invalid_request`. Server timeouts bound headers, reads and idle connections; long polls and SSE set their own write deadlines, and an SSE reader that misses its deadline is dropped. Agent permissions exclude the admin socket and the token directory.
+HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hostres/` (0700): `hostres.sock` for clients, `admin.sock` for operators, observability on both. Clients send `Hostres-Contract: 1.<minor>`, the wire namespace, parsed by splitting on `.` into integers; a missing header is accepted and another major or a malformed value answers `426`. Every reply carries `Hostres-Contract: 1.0`, not the requested value. Session and lease calls use `Authorization: Bearer <session secret>`; session open uses the tenant token; confirm uses live peer evidence instead of a secret. Token files `$STATE_DIR/tokens/<tenant>` are opened relative to the token directory without following symlinks and must be regular, owned by the daemon UID, mode 0600 and at most 4 KiB; surrounding whitespace is trimmed, an empty token never matches, and the rest is compared by SHA-256. Routes without a request body reject any body, chunked included, with `400 invalid_request`. Server timeouts bound headers, reads and idle connections; long polls and SSE set their own write deadlines, and an SSE reader that misses its deadline is dropped. Sandbox permissions of untrusted same-UID processes exclude the admin socket and the token directory.
 
 | Request → reply | Route (socket) |
 |---|---|
@@ -101,9 +101,20 @@ HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hos
 | 503 | `daemon_recovering` with `retry_after_s` (FR-20, FR-63); `internal` when a read view cannot be computed |
 | 500 | `internal` for any other unexpected failure, such as a failed lookup |
 
+A path outside the route table is no contract route; it answers `404 invalid_request`.
+
 Optional lease-view fields are fixed by state: `wait` only in `queued` and `timed_out`; `waited_ms` and `wait_ms_by_reason` in every state but `queued`; `grant` only in `granted` and `draining`; `confirmed_at` only after a confirm; `usage` exactly in `released`, `expired`, and `revoked` after a grant. Every wait reason carries `reason`, `resource`, `short_by`, `blocked_by` and `eta_at`; `resource`, `short_by` and `eta_at` may be null and `blocked_by` empty. A release receipt is `released`, `cancelled` or `draining` (usage null for the last two). A reset receipt has `measured=false`, null counters and kept waits.
 
-**Compatibility.** The major version is the namespace (`v1/` files, `/v1/` routes, `hostres.v1`); the full version is in `health`, `status` and `daemon_started`, and every event row stores its minor. Patch: descriptions and examples. Minor: a new optional request field with a daemon default, a new response field, event kind or opt-in state, a new value of an enum the daemon sends (`wait_reason`, `error_code`, event `kind`, `end_reason`). Major (`v2/`, served beside `/v1` for at least one client release): removing or renaming a field, a new required request field, a new value of an enum the client sends (`class`, `gpu`), or a change of meaning. Requests are `additionalProperties: false`. Clients pin the `v1/` files at one commit, validate every outbound body against the pin, validate fixtures strictly in tests and decode leniently at run time: an unknown wait `reason` becomes `unknown` (keep waiting), an unknown `end_reason` defers to `state`, an unknown `error_code` follows its HTTP class (4xx no retry, 5xx retry), an unknown event `kind` is ignored unless it is a warning or alert. A client whose major is not served gets `unsupported_version`; Faro then reports unhealthy and takes no new leases.
+**Namespace and version.** `v1/` files, `/v1/` routes, `hostres.v1` and the header major name the wire namespace. `contract_version` in `health`, `status` and `daemon_started` is the version of the schema content (every event row stores its minor). `contracts/manifest.json` records it with a SHA-256 per schema file of the parsed document re-encoded with sorted keys; `make check` fails on a differing schema, `make contract-manifest BUMP=<level>` records the change and `make contracts` makes the version constants. A change is classified by what it does to existing clients, strict ones included:
+- **patch:** descriptions or examples only;
+- **minor:** additive: a new optional field, endpoint, event kind or opt-in state, a wider accepted input, or a new value of an enum the lenient decoder opens (wait reason, error code, event kind, end reason, pending and session end reason, switch key, health check);
+- **major:** anything a strict existing client could reject or misread: a removed or renamed field, a new required request field, a narrowed type, a change of meaning, or a new value in a field clients must switch on.
+
+A major change that a deployed client pins gets a new namespace (`v2/`) served beside the old one for at least one client release. 2.0.0, which made the actor a free name, stayed in `v1/` because no deployed client or retained database pinned 1.x (ADR 0017).
+
+**Compatibility.** Requests are `additionalProperties: false`. Clients pin the schema files at one commit, validate every outbound body against the pin, validate fixtures strictly in tests and decode leniently at run time: an unknown wait `reason` becomes `unknown` (keep waiting), an unknown `end_reason` defers to `state`, an unknown `error_code` follows its HTTP class (4xx no retry, 5xx retry), an unknown event `kind` is ignored unless it is a warning or alert. A client of an unserved namespace gets `unsupported_version`; it, or one pinning another content major, takes no new leases.
+
+**Exports.** `contractv1` and its leaf `contractv1/enum` export as data the error code → HTTP status table, CLI exit codes, string, name and numeric limits and both versions, held equal to the schemas by tests; clients copy none of them from this text.
 
 **Validation.** `contractv1` compiles the embedded schemas once. Its decoder buffers at most 1 MiB (a caller may lower, never raise, the bound), validates UTF-8 and surrogate escapes, parses one object with `UseNumber`, and rejects duplicate keys, trailing bytes, number literals over 32 bytes and extreme exponents before schema validation. Formats are checked structurally. Echoed values are at most 64 bytes and a whole error at most 256. Validation precedes defaults and typed population from the same tree. Models are generated models-only into `contractv1/types`, whose only import is the zero-import leaf `contractv1/enum`; nil nullable pointers marshal explicit null. `Timestamp` is a plain string there; `contractv1` parses it and formats every time it sends as canonical UTC RFC 3339 with milliseconds.
 
@@ -155,7 +166,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 - **FR-18** A lease `draining` longer than `drain_alert_s` emits exactly one `lease_zombie`; no process is killed, frozen or signalled.
 - **FR-19** There are no child leases: `hostres run` under `HOSTRES_LEASE` with a request above the inherited lease on cpu, memory or GPU (read from `HOSTRES_CPU`, `HOSTRES_MEM_MIB`, `HOSTRES_GPU`) exits 65 without a daemon call (S-1).
 - **FR-20** Confirm uses the same-UID client socket without a bearer secret. It requires a `granted` lease. In cgroup mode first and replayed confirms require the live pinned caller strictly below the lease slice, current-start verification, and matching live directory identity and effective limits in the answering writer turn. An unverified slice gives `503 daemon_recovering` without a denial event or lease update. First success sets `confirmed_at` and bumps `rev`. A denied confirm gives the applicable tombstone, `invalid_transition` or `not_placed` and emits `lease_confirm_denied` for every denied attempt, including a client retry after a lost reply (S-2, S-15).
-- **FR-21** `hostres exec -- cmd` starts and supervises the command as its child only after confirm passes. It retries `503 daemon_recovering` for up to 30 s and exits 69 on continued unavailability or 77 on a 4xx confirm denial. Exit 2 covers bad arguments, bad lease environment, PATH lookup and other start failures. It forwards SIGTERM and returns the command's exit code or 128 plus the terminating signal number. A unit stop therefore delivers SIGTERM twice, from systemd and forwarded, so a command must tolerate a repeated SIGTERM. SIGHUP and SIGINT sent only to `hostres exec` are not forwarded; send them to the whole unit or process group. Signals the caller ignores stay ignored for the command. `confirmed_at` proves the fence passed at that instant. Faro uses collector and unit evidence to attribute the exit.
+- **FR-21** `hostres exec -- cmd` starts and supervises the command as its child only after confirm passes. It retries `503 daemon_recovering` for up to 30 s and exits 69 on continued unavailability or 77 on a 4xx confirm denial. Exit 2 covers bad arguments, bad lease environment, PATH lookup and other start failures. It forwards SIGTERM and returns the command's exit code or 128 plus the terminating signal number. A unit stop therefore delivers SIGTERM twice, from systemd and forwarded, so a command must tolerate a repeated SIGTERM. SIGHUP and SIGINT sent only to `hostres exec` are not forwarded; send them to the whole unit or process group. Signals the caller ignores stay ignored for the command. `confirmed_at` proves the fence passed at that instant. A caller attributes the exit with unit evidence and the lease view.
 - **FR-22** `GET /v1/leases/{id}?wait_s=N&since_rev=R` returns as soon as the lease's `rev` exceeds R, or after N s on the daemon's boot clock.
 - **FR-23** A charged lease past its `max_hold_s` emits exactly one `hold_overdue` and is not otherwise affected.
 - **FR-24** Cancel by request (replay of the stored request, then release with `abandoned`) ends a queued lease `cancelled(client_cancel)` and a granted lease with an empty slice `released`; repeating it changes nothing; a delayed submit with the same key that arrives later gets the terminal lease view (S-5).
@@ -245,7 +256,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 - **NFR-15** The pure core (`policy`) imports no IO package, checked by depguard.
 - **NFR-16** The non-test Go line count of daemon, CLI and Go client is reported in every Ф2 step report; the size budget is fixed at the first Ф2 milestone from that measurement.
 - **NFR-17** No package of this module imports `regexp` (golangci-lint `depguard`); no contract schema uses `pattern` or `patternProperties` (checker test); the DDL uses no `GLOB`, `LIKE` or `REGEXP`.
-- **NFR-18** A Go test asserts that every enum in `contracts/v1` equals the matching DDL `CHECK` list, that string bounds match (tenant: 64 characters, 256 bytes), and that `metrics.alerts` has exactly the warning and alert event kinds.
+- **NFR-18** A Go test asserts that every enum in `contracts/v1` equals the matching DDL `CHECK` list, that string bounds match (tenant: 64 characters, 256 bytes; actor: 64 characters, 255 bytes), and that `metrics.alerts` has exactly the warning and alert event kinds.
 
 ## Acceptance scenarios
 
@@ -266,7 +277,7 @@ A failed grant commit leaves the lease queued, stops all further grants, prepara
 ### S-5 · Cancel by session and request id (FR-15, FR-24)
 **5a:** replay then release `abandoned` cancels a queued lease, repeats idempotently with `replay=true`, and makes a delayed original submit return the terminal view without a new row. **5b:** when the submit never landed, the replay creates the lease, which may be granted at once; the release ends it `cancelled` or `released`, and a unit the client's racing start launched from that grant is denied at confirm as in 2a. **5c:** a granted, confirmed lease drains with `client_release`; after its slice empties it is `released`, and a replayed release returns `released` with `usage`.
 
-### S-6 · variants replay after a lost reply (FR-10, FR-14)
+### S-6 · Replay after a lost reply (FR-10, FR-14)
 Resending the stored request bytes returns the same lease, no `idempotency_conflict` and an unchanged `wait_deadline_at`; the engine's own deadline cancels by request.
 
 ### S-7 · Command id reused in a new session (FR-10, FR-25)
@@ -297,14 +308,14 @@ A same-boot restart folds the downtime under `daemon_recovering` and times the l
 A slice re-created with defaults during recovery answers confirm 503 until phase B corrects and verifies it; then the next `hostres exec` retry succeeds. **15b:** recovery past 30 s gives exit 69. **15c:** a live removal unverifies at once until re-verified. **Seam:** PidWatcher and every ProcFS read except `/proc/meminfo` and the pinned peer's `/proc/<pid>/cgroup` (which the deciding writer reads itself, ADR 0006) never run inside a write transaction, and a peer with mismatched start ticks records `peer_exited`, deferred past phase B.
 
 ### S-16 · Delivery gates
-A delivery step ends only when its row passes on that step's build; Faro's prerequisite checks run the same rows.
+A delivery step ends only when its row passes on that step's build.
 
-| Step | Must pass | Faro gate |
-|---|---|---|
-| 1 | contract test: schemas, every example, enums = DDL, no `pattern` | H1, Faro step 1 |
-| 2 | migration up/down; policy property tests (NFR-6); S-8 and S-14 at policy level | — |
-| 3 | slots daemon and Go client: S-2e, S-5, S-6, S-7, S-10, S-11 without `draining`, S-12, S-13 steps 1–3, S-14 | H3, Faro step 7 (fake and slots tests) |
-| 4 | cgroup mode on fakes and `hostres exec`: S-1 (nested check through `Inherited().Covers`), S-2a–d, S-3, S-4, S-8, S-9, S-11, S-13, S-15; unleased GPU scan (FR-52), throttle warning (FR-89), same-boot manager reset (FR-61) | H4, Faro step 8 |
-| 5 | `make realproc` on the host with every `TestReal*` passing and none skipped (S-2a, S-2b and S-15's confirm on real systemd; S-1's exit 65 through `hostres run`); `hostres.service` installed with health `ok` | H5; prerequisite for Faro's real-host work (currently its steps 10 and 14) |
+| Step | Must pass |
+|---|---|
+| 1 | contract test: schemas, every example, enums = DDL, no `pattern` |
+| 2 | migration up/down; policy property tests (NFR-6); S-8 and S-14 at policy level |
+| 3 | slots daemon and Go client: S-2e, S-5, S-6, S-7, S-10, S-11 without `draining`, S-12, S-13 steps 1–3, S-14 |
+| 4 | cgroup mode on fakes and `hostres exec`: S-1 (nested check through `Inherited().Covers`), S-2a–d, S-3, S-4, S-8, S-9, S-11, S-13, S-15; unleased GPU scan (FR-52), throttle warning (FR-89), same-boot manager reset (FR-61) |
+| 5 | `make realproc` on the host with every `TestReal*` passing and none skipped (S-2a, S-2b and S-15's confirm on real systemd; S-1's exit 65 through `hostres run`); `hostres.service` installed with health `ok` |
 
-After installation a no-client pilot exercises status, metrics and the unleased GPU scan before any client migrates. Faro's own requirements map here: its requirement 42 to FR-30 and FR-35, 44 to FR-50, 45 to FR-87 and 46 to FR-76; FR-6 and FR-26 are Faro-facing too.
+After installation a no-client pilot exercises status, metrics and the unleased GPU scan before any client connects.

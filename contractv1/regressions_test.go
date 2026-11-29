@@ -208,7 +208,7 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 		}{
 			{"invalid uuidv7", "health.schema.json", bytes.Replace(health, []byte("0193a5c0-0000-7000-8000-000000000003"), []byte("550e8400-e29b-41d4-a716-446655440000"), 1)},
 			{"invalid timestamp", "health.schema.json", bytes.Replace(health, []byte("2026-11-26T08:00:00.000Z"), []byte("not-a-time"), 1)},
-			{"wrong contract major", "health.schema.json", bytes.Replace(health, []byte(`"major": 1`), []byte(`"major": 2`), 1)},
+			{"wrong contract major", "health.schema.json", bytes.Replace(health, []byte(`"major": 2`), []byte(`"major": 0`), 1)},
 			{"duplicate keys", "error.schema.json", []byte(`{"code":"internal","code":"internal","message":"x"}`)},
 			{"missing required code", "error.schema.json", []byte(`{"message":"x"}`)},
 			{"known daemon_recovering missing retry_after_s", "error.schema.json", []byte(`{"code":"daemon_recovering","message":"wait"}`)},
@@ -220,7 +220,7 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 	})
 }
 
-// TestNullablePointerMembersMarshalExplicitNull verifies Ф2 step 3k (faro review R1-3):
+// TestNullablePointerMembersMarshalExplicitNull verifies Ф2 step 3k (review R1-3):
 // pointer fields whose schema type allows "null" marshal explicit null instead of omitting
 // the member, still pass the strict decoder, and non-nullable optional pointer fields
 // continue to be omitted when nil.
@@ -228,7 +228,7 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 func TestNullablePointerMembersMarshalExplicitNull(t *testing.T) {
 	t.Run("LeaseRequest with nil WaitTimeoutS marshals explicit null and decodes strictly", func(t *testing.T) {
 		req := contractv1.LeaseRequest{
-			RequestID:    "req-faro-null-wait",
+			RequestID:    "req-null-wait",
 			Class:        contractv1.ClassWork,
 			CPUTokens:    2,
 			MemMiB:       512,

@@ -8,14 +8,11 @@ const ActiveLeaseStateDraining ActiveLeaseState = "draining"
 const ActiveLeaseStateGranted ActiveLeaseState = "granted"
 const ActiveLeaseStateQueued ActiveLeaseState = "queued"
 
+// Audit name of the caller of a switch or revoke call, chosen by the caller;
+// hostres keeps no list. Display only. Same rules as a tenant name: 1-64
+// characters, at most 255 bytes, no slash, backslash, dot or NUL. The hostres CLI
+// sends cli unless told otherwise.
 type Actor string
-
-const ActorCli Actor = "cli"
-const ActorDima Actor = "dima"
-const ActorFaro Actor = "faro"
-const ActorHq Actor = "hq"
-const ActorRandy Actor = "randy"
-const ActorSystem Actor = "system"
 
 // /proc/sys/kernel/random/boot_id.
 type BootID string
@@ -59,7 +56,7 @@ const ConfirmDeniedPayloadCauseNotPlaced ConfirmDeniedPayloadCause = "not_placed
 
 type ContractVersion struct {
 	// Major corresponds to the JSON schema field "major".
-	Major interface{} `json:"major"`
+	Major int `json:"major"`
 
 	// Minor corresponds to the JSON schema field "minor".
 	Minor int `json:"minor"`
@@ -111,32 +108,10 @@ const EnforcementPayloadOperationSetProperty EnforcementPayloadOperation = "set_
 const EnforcementPayloadOperationStartUnit EnforcementPayloadOperation = "start_unit"
 const EnforcementPayloadOperationStopUnit EnforcementPayloadOperation = "stop_unit"
 
-type ErrorCode string
-
-const ErrorCodeCursorUnknown ErrorCode = "cursor_unknown"
-const ErrorCodeDaemonRecovering ErrorCode = "daemon_recovering"
-const ErrorCodeForbidden ErrorCode = "forbidden"
-const ErrorCodeIdempotencyConflict ErrorCode = "idempotency_conflict"
-const ErrorCodeInternal ErrorCode = "internal"
-const ErrorCodeInvalidRequest ErrorCode = "invalid_request"
-const ErrorCodeInvalidTransition ErrorCode = "invalid_transition"
-const ErrorCodeLeaseCancelled ErrorCode = "lease_cancelled"
-const ErrorCodeLeaseExpired ErrorCode = "lease_expired"
-const ErrorCodeLeaseRejected ErrorCode = "lease_rejected"
-const ErrorCodeLeaseReleased ErrorCode = "lease_released"
-const ErrorCodeLeaseRevoked ErrorCode = "lease_revoked"
-const ErrorCodeLeaseTimedOut ErrorCode = "lease_timed_out"
-const ErrorCodeNotOwner ErrorCode = "not_owner"
-const ErrorCodeNotPlaced ErrorCode = "not_placed"
-const ErrorCodeSessionEnded ErrorCode = "session_ended"
-const ErrorCodeUnauthorized ErrorCode = "unauthorized"
-const ErrorCodeUnknownLease ErrorCode = "unknown_lease"
-const ErrorCodeUnknownSession ErrorCode = "unknown_session"
-const ErrorCodeUnsupportedVersion ErrorCode = "unsupported_version"
-
 // code decides; message is evidence for humans and is never parsed. Each code has
-// one HTTP status. A client that meets a code it does not know (a later minor)
-// handles it by HTTP status: 4xx = do not retry, 5xx = retry with backoff.
+// one HTTP status, except internal, which has 500 and 503. A client that meets a
+// code it does not know (a later minor) handles it by HTTP status: 4xx = do not
+// retry, 5xx = retry with backoff.
 type ErrorReply struct {
 	// Code corresponds to the JSON schema field "code".
 	Code ErrorCode `json:"code"`
@@ -575,10 +550,10 @@ type LeaseView struct {
 	WaitedMs *int `json:"waited_ms,omitzero"`
 }
 
-// Minimal summary that faro and HQ poll: holdings and queue length now, and
-// counters since the current daemon start (instance_id, started_at), which a
-// restart resets. Quantiles and time integrals are deferred; each terminal lease
-// view holds its own wait per reason.
+// Minimal summary for polling clients: holdings and queue length now, and counters
+// since the current daemon start (instance_id, started_at), which a restart
+// resets. Quantiles and time integrals are deferred; each terminal lease view
+// holds its own wait per reason.
 type Metrics struct {
 	// Count of warning and alert events since the start, by kind; absent key = 0. The
 	// keys are exactly the warning and alert kinds of event.schema.json (checked by
@@ -819,11 +794,11 @@ const SessionEndReasonPeerExited SessionEndReason = "peer_exited"
 const SessionEndReasonTTLElapsed SessionEndReason = "ttl_elapsed"
 
 // Opens a session for a client identity (tenant + tenant token). A long-lived
-// client (faro, the variants engine, the studio bridge) opens it with
-// bind_peer=false, stores session_id and secret in a 0600 file, and after its own
-// restart resumes by heartbeating with them. bind_peer=true ties the session to
-// the calling process (taken from the socket peer, never declared): it ends when
-// that process exits; hostres run and short scripts use it.
+// client opens it with bind_peer=false, stores session_id and secret in a 0600
+// file, and after its own restart resumes by heartbeating with them.
+// bind_peer=true ties the session to the calling process (taken from the socket
+// peer, never declared): it ends when that process exits; hostres run and short
+// scripts use it.
 type SessionOpen struct {
 	// End the session when the calling process exits (pidfd from SO_PEERPIDFD).
 	BindPeer bool `json:"bind_peer,omitzero"`
@@ -920,7 +895,7 @@ type StallPayload struct {
 	StallMs int `json:"stall_ms"`
 }
 
-// Live state for HQ, faro and the CLI. leases holds every non-terminal lease:
+// Live state for clients and operators. leases holds every non-terminal lease:
 // charged ones first by seq, then queued ones in queue order. switches holds every
 // switch key exactly once (source row or default).
 type Status struct {

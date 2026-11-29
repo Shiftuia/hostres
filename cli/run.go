@@ -17,6 +17,7 @@ import (
 
 	"github.com/Shiftuia/hostres/client"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/contractv1/enum"
 )
 
 const cleanupTimeout = 10 * time.Second
@@ -153,7 +154,7 @@ func parseRunArgs(args []string, stderr io.Writer) (contractv1.LeaseRequest, int
 	gpu := flags.String("gpu", "none", "GPU need")
 	maxHold := flags.Int("max-hold", 0, "declared maximum hold in seconds")
 	waitTimeout := flags.Int("wait-timeout", 0, "wait timeout in seconds")
-	ttl := flags.Int("ttl", 60, "session TTL in seconds")
+	ttl := flags.Int("ttl", enum.DefaultTTLSeconds, "session TTL in seconds")
 	label := flags.String("label", "", "lease holder label")
 	scope := flags.Bool("scope", false, "launch in an interactive systemd scope")
 	separator := slices.Index(args, "--")
@@ -163,8 +164,8 @@ func parseRunArgs(args []string, stderr io.Writer) (contractv1.LeaseRequest, int
 	if err := flags.Parse(args[:separator]); err != nil {
 		return req, 0, false, nil, err
 	}
-	if flags.NArg() != 0 || *ttl < 10 || *ttl > 600 {
-		return req, 0, false, nil, errors.New("unexpected argument before -- or TTL outside 10–600")
+	if flags.NArg() != 0 || *ttl < enum.MinTTLSeconds || *ttl > enum.MaxTTLSeconds {
+		return req, 0, false, nil, fmt.Errorf("unexpected argument before -- or TTL outside %d–%d", enum.MinTTLSeconds, enum.MaxTTLSeconds)
 	}
 	req.Class = contractv1.Class(*class)
 	req.GPU = contractv1.GPU(*gpu)

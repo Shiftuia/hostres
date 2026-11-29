@@ -13,7 +13,7 @@
     "from_state": "granted",
     "to_state": "expired",
     "class": "work",
-    "tenant": "faro",
+    "tenant": "client-a",
     "end_reason": "host_reboot",
     "waited_ms": 4000,
     "wait_ms_by_reason": { "cpu_capacity": 4000 },

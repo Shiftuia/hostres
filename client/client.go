@@ -26,11 +26,6 @@ import (
 )
 
 const (
-	contractHeader = "Hostres-Contract"
-	contractValue  = "1.0"
-
-	minSessionTTLS     = 10
-	maxSessionTTLS     = 600
 	maxRetryAfterS     = 30
 	longPollMargin     = 5 * time.Second
 	defaultCallTimeout = 30 * time.Second
@@ -469,7 +464,7 @@ func (c *Client) buildRequest(ctx context.Context, method, path, secret string, 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set(contractHeader, contractValue)
+	req.Header.Set(contractv1.VersionHeader, contractv1.WireVersion)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

@@ -3,8 +3,8 @@
   "seq": 53,
   "host_id": "homeserver",
   "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
-  "tenant": "faro",
-  "session_holder": "faro",
+  "tenant": "client-a",
+  "session_holder": "client-a",
   "class": "work",
   "state": "cancelled",
   "rev": 3,
@@ -15,7 +15,7 @@
     "mem_mib": 8192,
     "gpu": "none",
     "wait_timeout_s": null,
-    "holder_label": "faro steps hostres:test"
+    "holder_label": "client-a step test"
   },
   "enqueued_at": "2026-11-26T10:00:00.000Z",
   "end_reason": "session_expired",

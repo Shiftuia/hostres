@@ -23,6 +23,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/contractv1/enum"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -94,11 +95,11 @@ func checkContractVersion(r *http.Request) *apiError {
 	}
 	maj, err1 := strconv.Atoi(majStr)
 	minV, err2 := strconv.Atoi(minStr)
-	if err1 != nil || err2 != nil || maj != contractMajor || minV < 0 {
+	if err1 != nil || err2 != nil || maj != wireMajor || minV < 0 {
 		return &apiError{
 			status:  http.StatusUpgradeRequired,
 			code:    contractv1.ErrorCodeUnsupportedVersion,
-			message: fmt.Sprintf("unsupported contract version %q (server supports major %d)", hdr, contractMajor),
+			message: fmt.Sprintf("unsupported contract version %q (server supports major %d)", hdr, wireMajor),
 		}
 	}
 	return nil
@@ -564,7 +565,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		writeAPIError(w, apiErr)
 		return
 	}
-	// R4-18: percent-decode query strictly and enforce schema code-point bounds (1..128 UTF-8 runes, <= 512 bytes).
+	// R4-18: percent-decode query strictly and enforce schema code-point bounds.
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		writeAPIError(w, &apiError{
@@ -587,11 +588,11 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 	}
 	requestID := vals[0]
 	rc := utf8.RuneCountInString(requestID)
-	if !utf8.ValidString(requestID) || rc < 1 || rc > 128 || len(requestID) > 512 {
+	if !utf8.ValidString(requestID) || rc < enum.MinRequestIDLength || rc > enum.MaxRequestIDLength {
 		writeAPIError(w, &apiError{
 			status:      http.StatusBadRequest,
 			code:        contractv1.ErrorCodeInvalidRequest,
-			message:     "request_id must be 1..128 valid UTF-8 characters",
+			message:     fmt.Sprintf("request_id must be %d..%d valid UTF-8 characters", enum.MinRequestIDLength, enum.MaxRequestIDLength),
 			fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/request_id", Keyword: "maxLength"}},
 		})
 		return
@@ -676,11 +677,11 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 	var hasSinceRev bool
 	if ws := q.Get("wait_s"); ws != "" {
 		v, err := strconv.Atoi(ws)
-		if err != nil || v < 0 || v > 60 {
+		if err != nil || v < 0 || v > enum.MaxLeasePollSeconds {
 			writeAPIError(w, &apiError{
 				status:      http.StatusBadRequest,
 				code:        contractv1.ErrorCodeInvalidRequest,
-				message:     "wait_s must be between 0 and 60",
+				message:     fmt.Sprintf("wait_s must be between 0 and %d", enum.MaxLeasePollSeconds),
 				fieldErrors: []contractv1.ErrorReplyFieldErrorsElem{{Pointer: "/wait_s", Keyword: "range"}},
 			})
 			return

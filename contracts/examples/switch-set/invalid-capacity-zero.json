@@ -1,6 +1,6 @@
 {
   "key": "cpu_capacity_tokens",
   "value": 0,
-  "actor": "hq",
+  "actor": "client-a",
   "reason_code": "capacity_change"
 }

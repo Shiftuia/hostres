@@ -18,7 +18,7 @@ import (
 func TestD102_RepairedLimitsClearEnforcementFailed(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 	code, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "d102", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 	})

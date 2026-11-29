@@ -43,8 +43,8 @@ func TestForeignKeysEnabled(t *testing.T) {
 		return store.NewQueries(tx).InsertSession(ctx, store.InsertSessionParams{
 			ID:                "0193a6f2-0000-7000-8000-000000000099",
 			SecretSha256:      bytes.Repeat([]byte{0x11}, 32),
-			Tenant:            "faro",
-			Holder:            "faro@test",
+			Tenant:            "client-a",
+			Holder:            "client-a@test",
 			TtlS:              60,
 			BindPeer:          0,
 			OpenedEpoch:       999,
@@ -98,8 +98,8 @@ func TestSqlcQueriesRoundTrip(t *testing.T) {
 		if err := q.InsertSession(ctx, store.InsertSessionParams{
 			ID:                sessionID,
 			SecretSha256:      sha32,
-			Tenant:            "faro",
-			Holder:            "faro@test",
+			Tenant:            "client-a",
+			Holder:            "client-a@test",
 			TtlS:              60,
 			BindPeer:          0,
 			OpenedEpoch:       epoch,
@@ -112,7 +112,7 @@ func TestSqlcQueriesRoundTrip(t *testing.T) {
 		leaseSeq, err = q.InsertLease(ctx, store.InsertLeaseParams{
 			ID:             leaseID,
 			SessionID:      sessionID,
-			Tenant:         "faro",
+			Tenant:         "client-a",
 			RequestID:      "req-1",
 			RequestSha256:  sha32,
 			Class:          "work",
@@ -191,8 +191,8 @@ func TestSqlcQueriesRoundTrip(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if sess.Tenant != "faro" {
-			t.Errorf("GetSession.Tenant = %q, want faro", sess.Tenant)
+		if sess.Tenant != "client-a" {
+			t.Errorf("GetSession.Tenant = %q, want client-a", sess.Tenant)
 		}
 		l1, err := q.GetLeaseByID(ctx, leaseID)
 		if err != nil {

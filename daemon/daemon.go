@@ -26,11 +26,12 @@ import (
 )
 
 const (
-	contractMajor = 1
-	contractMinor = 0
-	contractPatch = 0
-	contractHdr   = "Hostres-Contract"
-	contractVal   = "1.0"
+	contractMajor = enum.ContractMajor
+	contractMinor = enum.ContractMinor
+	contractPatch = enum.ContractPatch
+	wireMajor     = enum.WireMajor
+	contractHdr   = enum.VersionHeader
+	contractVal   = enum.WireVersion
 
 	defaultHTTPReadHeaderTimeout = 5 * time.Second
 	defaultHTTPReadTimeout       = 15 * time.Second

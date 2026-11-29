@@ -578,10 +578,10 @@ func (h *r6Harness) confirmLeaseJSON(id string) (int, map[string]any) {
 	return code, m
 }
 
-func (h *r6Harness) openFaro(ttlS int) (string, string) {
+func (h *r6Harness) openClient(ttlS int) (string, string) {
 	h.t.Helper()
 	b, _ := json.Marshal(map[string]any{
-		"tenant":       "faro",
+		"tenant":       "client-a",
 		"holder":       "h",
 		"ttl_s":        ttlS,
 		"tenant_token": strings.Repeat("fa", 16),
@@ -616,7 +616,7 @@ func TestR6_1_UnreadablePopulationFailsClosed(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
 
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 	code, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "gpu1", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "exclusive",
 	})
@@ -667,7 +667,7 @@ func TestR6_2_PopulatedLeftoverNotAdopted(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
 
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 	// First occupy all 12 CPU tokens so we can learn L2's lease_id while it is queued.
 	_, l1 := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "blocker", "class": "work", "cpu_tokens": 12, "mem_mib": 0, "gpu": "none",
@@ -723,7 +723,7 @@ func TestR6_3_VerificationInvalidatedOnRemovalAndQueuedReplacement(t *testing.T)
 	t.Run("removal during prep while queued blocks grant", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		var removedOnce atomic.Bool
 		h.host.mu.Lock()
@@ -749,7 +749,7 @@ func TestR6_3_VerificationInvalidatedOnRemovalAndQueuedReplacement(t *testing.T)
 	t.Run("failed removal commit stops Confirm admission", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		_, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r6-3b", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -781,7 +781,7 @@ func TestR6_4_PeriodicReinspectAndWatcherRescan(t *testing.T) {
 	t.Run("10s periodic reinspect ends draining lease without inotify event", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		_, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r6-4a", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -806,7 +806,7 @@ func TestR6_4_PeriodicReinspectAndWatcherRescan(t *testing.T) {
 	t.Run("watcher rescan invalidates verification until reconcile completes", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		_, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r6-4b", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -847,7 +847,7 @@ func TestR6_4_PeriodicReinspectAndWatcherRescan(t *testing.T) {
 func TestR6_5_StopUnitModeFailAndConsistsOf(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r6-5a", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -900,7 +900,7 @@ func TestR6_6_RefuseModeChangeWithSurvivingLeases(t *testing.T) {
 	t.Run("cgroup to slots refused while cgroup lease survives", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 		_, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r6-6a", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 		})
@@ -940,7 +940,7 @@ func TestR6_6_RefuseModeChangeWithSurvivingLeases(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.cfg.Mode = contractv1.ModeSlots
 		h.start()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 		_, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r6-6b", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 		})
@@ -975,7 +975,7 @@ func TestR6_6_RefuseModeChangeWithSurvivingLeases(t *testing.T) {
 func TestR6_7_AbsenceFromListUnitsConfirmedByFreshInspect(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r6-7", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -1052,7 +1052,7 @@ func TestR6_9_MissingDelegationBlocksGrants(t *testing.T) {
 		rh.host.setDelegation(false)
 	})
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	code, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r6-9", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -1076,7 +1076,7 @@ func TestR6_9_MissingDelegationBlocksGrants(t *testing.T) {
 func TestR6_10_PhaseBFailsClosedOnInspectError(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r6-10", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 	})
@@ -1109,7 +1109,7 @@ func TestR6_10_PhaseBFailsClosedOnInspectError(t *testing.T) {
 func TestR6_11_SingleTenSecondPrepDeadlineAndDetachedCleanup(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	startEntered := make(chan struct{}, 1)
 	inspectEntered := make(chan struct{}, 1)
@@ -1203,7 +1203,7 @@ func TestR6_11_SingleTenSecondPrepDeadlineAndDetachedCleanup(t *testing.T) {
 func TestR6_12_WorkerCallbackRunsDueWorkFirst(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(30) // 30 s TTL
+	_, sec := h.openClient(30) // 30 s TTL
 
 	inPrep := make(chan struct{}, 1)
 	releasePrep := make(chan struct{})
@@ -1247,7 +1247,7 @@ func TestR6_12_WorkerCallbackRunsDueWorkFirst(t *testing.T) {
 func TestR6_13_FailedTryOnceEndsWithoutRetryLoop(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	h.host.mu.Lock()
 	h.host.startHook = func(_ context.Context, name string, _ []UnitProperty, _ chan<- string) (bool, error) {
@@ -1288,7 +1288,7 @@ func TestR6_13_FailedTryOnceEndsWithoutRetryLoop(t *testing.T) {
 func TestR6_14_SlowHostReadsDoNotBlockWriter(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	sid, sec := h.openFaro(600)
+	sid, sec := h.openClient(600)
 
 	scanEntered := make(chan struct{}, 1)
 	releaseScan := make(chan struct{})
@@ -1335,7 +1335,7 @@ func TestR6_15_ReceiptFromSurvivingCounters(t *testing.T) {
 	t.Run("failed drain commit recovers usage at startup", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		_, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r6-15a", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -1367,7 +1367,7 @@ func TestR6_15_ReceiptFromSurvivingCounters(t *testing.T) {
 	t.Run("recreated granted slice yields unmeasured receipt", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
-		_, sec := h.openFaro(600)
+		_, sec := h.openClient(600)
 
 		_, lv := h.submitLeaseJSON(sec, map[string]any{
 			"request_id": "r6-15b", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
@@ -1402,7 +1402,7 @@ func TestR6_16_ConfirmRequiresPeerPidfdPin(t *testing.T) {
 	// With real SO_PEERPIDFD enabled (default on Linux 7.0), confirm succeeds when placed in slice.
 	h1 := newR6CgroupHarness(t)
 	h1.mustStartCgroup()
-	_, sec1 := h1.openFaro(600)
+	_, sec1 := h1.openClient(600)
 	_, lv1 := h1.submitLeaseJSON(sec1, map[string]any{
 		"request_id": "r6-16-ok", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 	})
@@ -1419,7 +1419,7 @@ func TestR6_16_ConfirmRequiresPeerPidfdPin(t *testing.T) {
 		}
 	})
 	h2.mustStartCgroup()
-	_, sec2 := h2.openFaro(600)
+	_, sec2 := h2.openClient(600)
 	_, lv2 := h2.submitLeaseJSON(sec2, map[string]any{
 		"request_id": "r6-16-deny", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 	})
@@ -1434,7 +1434,7 @@ func TestR6_16_ConfirmRequiresPeerPidfdPin(t *testing.T) {
 func TestR6_17_ThrottleAlertCommitIsFatal(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r6-17", "class": "work", "cpu_tokens": 2, "mem_mib": 512, "gpu": "none",
@@ -1459,7 +1459,7 @@ func TestR6_17_ThrottleAlertCommitIsFatal(t *testing.T) {
 func TestR6_20_FailedPrepRunsCleanupPass(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	// Force every new lease slice to start with wrong CPUWeight AND fail SetUnitProperties.
 	h.host.mu.Lock()
@@ -1569,7 +1569,7 @@ func TestR6_23_ReclaimEnforcesCommittedLimits(t *testing.T) {
 		rh.cfg.MemMaxPct = 150
 	})
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	_, lv := h.submitLeaseJSON(sec, map[string]any{
 		"request_id": "r6-23", "class": "work", "cpu_tokens": 2, "mem_mib": 1024, "gpu": "none",
@@ -1600,7 +1600,7 @@ func TestR6_23_ReclaimEnforcesCommittedLimits(t *testing.T) {
 func TestFailedGrantCommitIsFatal(t *testing.T) {
 	h := newR6CgroupHarness(t)
 	h.mustStartCgroup()
-	_, sec := h.openFaro(600)
+	_, sec := h.openClient(600)
 
 	gate := make(chan struct{})
 	startEntered := make(chan struct{}, 1)

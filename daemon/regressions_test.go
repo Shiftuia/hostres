@@ -74,9 +74,9 @@ func newRegHarness(t *testing.T, mut ...func(*regHarness)) *regHarness {
 		t.Fatal(err)
 	}
 	for tenant, tok := range map[string]string{
-		"faro":         strings.Repeat("fa", 16),
-		"video-studio": strings.Repeat("5d", 16),
-		"variants":     strings.Repeat("7a", 16),
+		"client-a": strings.Repeat("fa", 16),
+		"client-b": strings.Repeat("5d", 16),
+		"client-c": strings.Repeat("7a", 16),
 	} {
 		if err := os.WriteFile(filepath.Join(tokDir, tenant), []byte(tok+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -297,8 +297,8 @@ func TestR4_1_GPULockDelaySurvivesSameBootRestartAndClearsOnReboot(t *testing.T)
 	h := newRegHarness(t)
 	h.start()
 
-	_, secF := h.openSession("faro", 60)
-	_, secG := h.openSession("video-studio", 600)
+	_, secF := h.openSession("client-a", 60)
+	_, secG := h.openSession("client-b", 600)
 
 	st, rawL := h.submitLease(secF, map[string]any{
 		"request_id": "gpu-L", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "exclusive",
@@ -368,7 +368,7 @@ func TestR4_1_GPULockDelaySurvivesSameBootRestartAndClearsOnReboot(t *testing.T)
 	if statusReboot.Capacity.GPU.LockDelayUntil != nil {
 		t.Fatalf("lock_delay_until = %v after reboot, want nil", statusReboot.Capacity.GPU.LockDelayUntil)
 	}
-	_, secH := h.openSession("faro", 60)
+	_, secH := h.openSession("client-a", 60)
 	st, rawFresh := h.submitLease(secH, map[string]any{
 		"request_id": "gpu-after-reboot", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "exclusive",
 	})
@@ -386,7 +386,7 @@ func TestR4_2_WallStepBeforeSameBootRestartPreservesUsageWallMs(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
 
-	_, sec := h.openSession("faro", 600)
+	_, sec := h.openSession("client-a", 600)
 	st, raw := h.submitLease(sec, map[string]any{
 		"request_id": "hold-60", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 	})
@@ -425,8 +425,8 @@ func TestR4_3_TimedOutTerminalViewIdenticalAcrossRestart(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
 
-	_, secH := h.openSession("video-studio", 600)
-	_, secQ := h.openSession("faro", 600)
+	_, secH := h.openSession("client-b", 600)
+	_, secQ := h.openSession("client-a", 600)
 
 	// Fill CPU capacity with H.
 	st, _ := h.submitLease(secH, map[string]any{
@@ -571,7 +571,7 @@ func TestTimerFailures(t *testing.T) {
 	t.Run("failed expiry commit stops the writer", func(t *testing.T) {
 		h := newRegHarness(t)
 		h.start()
-		h.openSession("faro", 30)
+		h.openSession("client-a", 30)
 		h.st.FailNextCommit(errors.New("expiry commit fault"))
 		h.clk.Advance(31 * time.Second)
 		h.awaitFatal("expiry commit fault")
@@ -587,8 +587,8 @@ func TestTimerFailures(t *testing.T) {
 		})
 		h.start()
 
-		_, sec1 := h.openSession("faro", 30)
-		_, sec2 := h.openSession("video-studio", 600)
+		_, sec1 := h.openSession("client-a", 30)
+		_, sec2 := h.openSession("client-b", 600)
 		// Fill CPU so Q waits; Q also requires 1024 MiB memory.
 		st, _ := h.submitLease(sec1, map[string]any{
 			"request_id": "fill", "class": "work", "cpu_tokens": 12, "mem_mib": 0, "gpu": "none",
@@ -650,7 +650,7 @@ func TestR4_6_ReadViewsUseSingleConsistentSnapshot(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
 
-	_, secF := h.openSession("faro", 60)
+	_, secF := h.openSession("client-a", 60)
 	st, rawL := h.submitLease(secF, map[string]any{
 		"request_id": "gpu-L", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "exclusive",
 	})
@@ -756,8 +756,8 @@ func TestR4_12_TokenFileValidationAndDigestComparison(t *testing.T) {
 
 	tokDir := filepath.Join(h.stateDir, "tokens")
 	goodTok := strings.Repeat("fa", 16)
-	openFaro := func(tok string) int {
-		b, _ := json.Marshal(map[string]any{"tenant": "faro", "holder": "f", "tenant_token": tok})
+	openClient := func(tok string) int {
+		b, _ := json.Marshal(map[string]any{"tenant": "client-a", "holder": "f", "tenant_token": tok})
 		st, raw := h.doRaw(false, http.MethodPost, "/v1/sessions", "", b, "")
 		if st != http.StatusCreated {
 			if _, err := contractv1.Decode("error.schema.json", raw); err != nil {
@@ -768,19 +768,19 @@ func TestR4_12_TokenFileValidationAndDigestComparison(t *testing.T) {
 	}
 
 	// 1. Valid 0600 regular file works; wrong token of different length fails.
-	if st := openFaro(goodTok); st != http.StatusCreated {
+	if st := openClient(goodTok); st != http.StatusCreated {
 		t.Fatalf("valid token status = %d, want 201", st)
 	}
-	if st := openFaro(strings.Repeat("ab", 24)); st != http.StatusUnauthorized {
+	if st := openClient(strings.Repeat("ab", 24)); st != http.StatusUnauthorized {
 		t.Fatalf("different-length wrong token status = %d, want 401", st)
 	}
 
 	// 2. Group/other-readable mode (0644) must be rejected.
-	faroPath := filepath.Join(tokDir, "faro")
-	if err := os.Chmod(faroPath, 0o644); err != nil {
+	tokPath := filepath.Join(tokDir, "client-a")
+	if err := os.Chmod(tokPath, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if st := openFaro(goodTok); st != http.StatusUnauthorized {
+	if st := openClient(goodTok); st != http.StatusUnauthorized {
 		t.Fatalf("0644 token file status = %d, want 401", st)
 	}
 
@@ -789,29 +789,29 @@ func TestR4_12_TokenFileValidationAndDigestComparison(t *testing.T) {
 	if err := os.WriteFile(targetPath, []byte(goodTok+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Remove(faroPath)
-	if err := os.Symlink(targetPath, faroPath); err != nil {
+	_ = os.Remove(tokPath)
+	if err := os.Symlink(targetPath, tokPath); err != nil {
 		t.Fatal(err)
 	}
-	if st := openFaro(goodTok); st != http.StatusUnauthorized {
+	if st := openClient(goodTok); st != http.StatusUnauthorized {
 		t.Fatalf("symlink token file status = %d, want 401", st)
 	}
 
 	// 4. FIFO (non-regular) must be rejected without blocking!
-	_ = os.Remove(faroPath)
-	if err := unix.Mkfifo(faroPath, 0o600); err != nil {
+	_ = os.Remove(tokPath)
+	if err := unix.Mkfifo(tokPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st := openFaro(goodTok); st != http.StatusUnauthorized {
+	if st := openClient(goodTok); st != http.StatusUnauthorized {
 		t.Fatalf("FIFO token file status = %d, want 401", st)
 	}
 
 	// 5. Oversized file (> 4096 bytes) must be rejected.
-	_ = os.Remove(faroPath)
-	if err := os.WriteFile(faroPath, append([]byte(goodTok), bytes.Repeat([]byte(" "), 4100)...), 0o600); err != nil {
+	_ = os.Remove(tokPath)
+	if err := os.WriteFile(tokPath, append([]byte(goodTok), bytes.Repeat([]byte(" "), 4100)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st := openFaro(goodTok); st != http.StatusUnauthorized {
+	if st := openClient(goodTok); st != http.StatusUnauthorized {
 		t.Fatalf("oversized token file status = %d, want 401", st)
 	}
 
@@ -1018,7 +1018,7 @@ func TestR4_18_RequestIDLookupUnicodeAndNUL(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
 
-	sid, sec := h.openSession("faro", 600)
+	sid, sec := h.openSession("client-a", 600)
 
 	cases := []struct {
 		name string
@@ -1083,7 +1083,7 @@ func TestR4_19_BodylessRoutesAndServerTimeouts(t *testing.T) {
 	})
 	h.start()
 
-	sid, sec := h.openSession("faro", 600)
+	sid, sec := h.openSession("client-a", 600)
 	st, rawL := h.submitLease(sec, map[string]any{
 		"request_id": "L1", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
 	})
@@ -1174,7 +1174,7 @@ func TestR4_20_InvalidBootIDAbortsStartupWithoutReset(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
 
-	sid, sec := h.openSession("faro", 600)
+	sid, sec := h.openSession("client-a", 600)
 	st, rawL := h.submitLease(sec, map[string]any{
 		"request_id": "survive", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 	})
@@ -1327,7 +1327,7 @@ func TestR4_22_UUIDv7EntropyTakenOutsideWriteTransactions(t *testing.T) {
 
 	// Close a session holding 3 leases: inserts 1 session_closed + 3 lease_released events in one tx,
 	// using ONLY 1 outside-tx randRead call total for the whole transaction.
-	sid, sec := h.openSession("faro", 600)
+	sid, sec := h.openSession("client-a", 600)
 	for _, k := range []string{"a", "b", "c"} {
 		st, _ := h.submitLease(sec, map[string]any{
 			"request_id": k, "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
@@ -1352,7 +1352,7 @@ func TestR4_25_SSEPreservesExactLargeIntegers(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
 
-	sid, sec := h.openSession("faro", 600)
+	sid, sec := h.openSession("client-a", 600)
 	st, rawL := h.submitLease(sec, map[string]any{
 		"request_id": "big-seq", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
 	})
@@ -1364,7 +1364,7 @@ func TestR4_25_SSEPreservesExactLargeIntegers(t *testing.T) {
 
 	// Insert an event with payload lease fencing seq = 2^53 + 1 = 9007199254740993 (which float64 rounds to 9007199254740992).
 	const bigSeq = "9007199254740993"
-	payload := `{"seq":` + bigSeq + `,"from_state":null,"to_state":"queued","class":"work","tenant":"faro","end_reason":null}`
+	payload := `{"seq":` + bigSeq + `,"from_state":null,"to_state":"queued","class":"work","tenant":"client-a","end_reason":null}`
 	var targetEventSeq int64
 	if err := h.st.Write(context.Background(), func(tx store.Tx) error {
 		var err error
@@ -1491,7 +1491,7 @@ func TestR5_2_SnapshotCostIndependentOfEventCount(t *testing.T) {
 	h.start()
 
 	// Phase A ran rebuildMetricsSinceStartTx once (which reads events). Now reset counters.
-	sid, sec := h.openSession("faro", 600)
+	sid, sec := h.openSession("client-a", 600)
 	// Generate ~10 events including granted, timed_out, and lease_confirm_denied alert.
 	st, rawFill := h.submitLease(sec, map[string]any{
 		"request_id": "fill-12", "class": "work", "cpu_tokens": 12, "mem_mib": 0, "gpu": "none",
@@ -1573,7 +1573,7 @@ func TestR5_2_SnapshotCostIndependentOfEventCount(t *testing.T) {
 		nowMs := h.clk.Wall().UnixMilli()
 		epoch := h.d.currentEpoch()
 		return bulkInsertEventsTx(context.Background(), tx, idSrc, epoch, nowMs, contractv1.KindLeaseGranted, &toID, &sid,
-			`{"seq":1,"from_state":"queued","to_state":"granted","class":"work","tenant":"faro","end_reason":null}`, 10_000)
+			`{"seq":1,"from_state":"queued","to_state":"granted","class":"work","tenant":"client-a","end_reason":null}`, 10_000)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1819,7 +1819,7 @@ func TestReadsAfterFatalCommitDoNotWrite(t *testing.T) {
 	})
 	h.start()
 
-	_, sec := h.openSession("faro", 10)
+	_, sec := h.openSession("client-a", 10)
 	st, rawL := h.submitLease(sec, map[string]any{
 		"request_id": "exp-backoff", "class": "work", "cpu_tokens": 1, "mem_mib": 0, "gpu": "none",
 	})
@@ -1966,7 +1966,7 @@ func TestR5_StopNeverReturnsEmpty200ForInFlightLongPoll(t *testing.T) {
 	h := newRegHarness(t)
 	h.start()
 
-	_, sec := h.openSession("faro", 600)
+	_, sec := h.openSession("client-a", 600)
 	st, _ := h.submitLease(sec, map[string]any{
 		"request_id": "fill", "class": "work", "cpu_tokens": 12, "mem_mib": 0, "gpu": "none",
 	})
