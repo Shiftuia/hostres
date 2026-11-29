@@ -14,6 +14,7 @@ Update this file in the commit that changes it; history lives in git.
 - **K-14** (minor, tooling): doccheck false passes. A `Testimony` helper counts as a test citation; a `~~~` line inside a backtick fence closes the fence; a reference definition split across lines escapes the link check; extensionless paths such as `retired/Makefile` escape the path check; an untracked `.claude/skills` symlink passes. Fix: follow Go's test-name and signature rule, track the fence marker and its length, and check the tracked file set. Add a fixture for each case. Source: layout review round 2, findings 3–4.
 - **K-15** (minor, docs): ADR 0016 still allows only `INV-n` and ADR ids in comments, while AGENTS.md and doccheck also allow `S-n`. ADR 0015 dropped the rule to rank findings and propose the simplest fix. Fix: align both ADRs. Source: layout review round 2, finding 5.
 - Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
+- **K-17** (minor, tooling): the contract manifest gate skips the version-bump comparison when the merge base and the last tag both predate the manifest, which was true only for the v0.7.0 branch itself; every later branch has a baseline. Fix: fail instead of skipping when no baseline manifest is found once a tag that carries one exists. Source: v0.7.0 verify r2.
 
 ## Not verified
 `make check` uses fake host ports; `make realproc` runs an in-process daemon against the real user systemd. `H` is `curl -s -H 'Hostres-Contract: 1.0' --unix-socket "$XDG_RUNTIME_DIR/hostres/hostres.sock"`. "Proposed" marks an owner no step names yet.
@@ -36,3 +37,4 @@ Update this file in the commit that changes it; history lives in git.
 | `Lease.Watch` in the Go client; no test calls it. | A client test that follows a lease to its terminal view. | unassigned |
 | Upgrade of a deployed database; no forward migration exists yet. | The first forward migration ships with a startup upgrade test. | first schema change |
 | pilot DB must be recreated on upgrade to v0.7.0 (0001 changed in place) | Delete the database an earlier build created; the installed v0.7.0 service then starts and `H http://hostres/v1/health` reports `ok`. | 5b |
+| Idle CPU of the installed v0.7.0 daemon (K-16 fix). | 30 s of `/proc/PID/stat` with 50 queued and 1 granted lease on the host after upgrade; target < 1% of a core. | Randy |
