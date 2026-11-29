@@ -11,6 +11,7 @@ Updated on every merge to `main`. The 2026-11-29 step-4 merge is `362dbcc`. The 
 | 5 | Full CLI, peer binding, realproc, install and no-client pilot | Pending | Faro real-host gate and Ф2 exit |
 
 ## Now
+- **D-109 merged (2026-11-29):** free `tenant` names (only `adhoc` may not use `interactive`), `clock_rebased` and `clock_monotonic` removed, NFR-9 moved to Not verified, and FR-92 JSON logs via `slog` implemented. `0001_init.sql` was edited in place before its freeze. `make check` passes in `golang:1.27.4`; step 4 took 98 s and step 5 65 s against the 60 s warning target. No cross-family review before implementation (D-091) was run for this change; Dima waived it for this run only.
 - **Step 5a merged (2026-11-29):** `hostres run`/admin CLI, `bind_peer=true`, `writer_stall` seam, `hostres daemon` with `sd_notify` READY/WATCHDOG, signal exit mapping, `make realproc` (passes on the real host), D-089 check-time warnings, S9 hang fixed. Remaining for Ф2 exit: 5b (Ansible install + no-client pilot).
 
 - Step 4 includes writer-owned host reads (D-097), 10 s memory lag deduction and tenant-limit reservation rules (D-076/D-079), recovery accounting followed by per-slice release (D-102/D-103), durable lease-local failed correction and close outcomes (D-104), and disconnect-safe transaction commits (D-105).
