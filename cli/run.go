@@ -126,6 +126,16 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	stopAcquire()
 	code = runCommand(cmd, "hostres run", stderr, signals, serviceUnit)
+	if code == 0 && serviceUnit != "" {
+		// A unit stop can kill hostres exec before it confirms; systemd then reports exit 0 (K-1).
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		view, err := lease.Refresh(readCtx)
+		cancel()
+		if err != nil || view.ConfirmedAt == nil {
+			_, _ = fmt.Fprintln(stderr, "hostres run: command was never confirmed")
+			return ExitLeaseLost
+		}
+	}
 	if code == 0 {
 		outcome = contractv1.OutcomeSuccess
 	}

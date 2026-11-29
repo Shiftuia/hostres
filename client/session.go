@@ -187,6 +187,18 @@ func (l *Lease) longPoll(ctx context.Context, sinceRev int) (contractv1.LeaseVie
 	return *v.(*contractv1.LeaseView), nil
 }
 
+// Refresh reads the current lease view without waiting and stores it.
+func (l *Lease) Refresh(ctx context.Context) (contractv1.LeaseView, error) {
+	path := fmt.Sprintf("/v1/leases/%s", l.id.String())
+	v, err := l.c.doJSON(ctx, http.MethodGet, path, l.secret, nil, "lease.schema.json", true)
+	if err != nil {
+		return contractv1.LeaseView{}, err
+	}
+	view := *v.(*contractv1.LeaseView)
+	l.setView(view)
+	return view, nil
+}
+
 // Wait long-polls until the lease is granted or ends in a terminal state.
 func (l *Lease) Wait(ctx context.Context) error {
 	for {
