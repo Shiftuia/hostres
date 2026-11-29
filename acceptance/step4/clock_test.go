@@ -150,12 +150,20 @@ func (c *fakeClock) requestBegin() {
 	c.notifyLocked()
 }
 
+// replying marks the reply of a request still in flight. faultProxy calls it before the first byte of the
+// reply (or the drop) can reach the client, so every timer the client arms in answer to it has a larger seq.
+func (c *fakeClock) replying() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seq++
+	c.lastReply = c.seq
+	c.notifyLocked()
+}
+
 func (c *fakeClock) requestEnd() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inflight--
-	c.seq++
-	c.lastReply = c.seq
 	c.notifyLocked()
 }
 

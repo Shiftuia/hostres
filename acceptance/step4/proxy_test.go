@@ -149,7 +149,13 @@ func (p *faultProxy) forward(conn net.Conn, br *bufio.Reader) bool {
 		return false
 	}
 	p.h.clk.requestBegin()
-	defer p.h.clk.requestEnd()
+	replied := false
+	defer func() {
+		if !replied { // a failed upstream call: the client sees the close only after this returns
+			p.h.clk.replying()
+		}
+		p.h.clk.requestEnd()
+	}()
 	rec := proxied{method: req.Method, path: req.URL.Path, at: p.h.clk.Boot()}
 	out, err := http.NewRequestWithContext(p.ctx, req.Method, "http://hostres"+req.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
@@ -178,6 +184,10 @@ func (p *faultProxy) forward(conn net.Conn, br *bufio.Reader) bool {
 	}
 	p.log = append(p.log, rec)
 	p.mu.Unlock()
+	// Mark the reply before the client can see it. Marking it after the write races the client: a retry timer
+	// armed between the two looks older than the reply, and the driver then never advances the clock.
+	p.h.clk.replying()
+	replied = true
 	if rec.dropped {
 		return false // serve's deferred Close: EOF before any byte of the reply
 	}
