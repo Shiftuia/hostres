@@ -63,10 +63,16 @@ func TestTerminalReleaseRecordsThrottleAfterPhaseBSample(t *testing.T) {
 	// Lose both notifications so the terminal observation is the first to see the growth.
 	h.host.growMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
 	h.host.unitExitsUnseen(slice, "payload.scope")
+	// Hold the first steady-state inspection so the release records the throttle warning.
+	steady := make(chan struct{})
+	resumeSteady := sync.OnceFunc(func() { close(steady) })
+	defer resumeSteady()
+	h.host.setPlan(slice, jobPlan{inspectGate: steady})
 	resume()
 
 	reclaimed := h.awaitPhaseB()
 	r := finish()
+	resumeSteady()
 	wantState(t, r.obj, "released", "client_release")
 	measuredUsage(t, r.obj["usage"], usage{high: 1})
 	v := checkTerminalEvent(t, h, f, id, "lease_released", "granted")
