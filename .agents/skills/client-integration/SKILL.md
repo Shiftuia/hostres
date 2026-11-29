@@ -7,7 +7,7 @@ description: Use when changing a client-visible guarantee, the Go client package
 Normative: the wire contract and FR-1 to FR-27 in `docs/SPEC.md`, INV-18 and INV-19. hostres knows no client by name and a client could swap it for another broker, so the contract is the only coupling. How a particular client schedules, falls back or migrates is designed in that client's repository, not here. A change to a guarantee a client relies on is classified by the versioning rule below.
 
 ## What the contract hands a client
-- Take limits, exit codes, the error code → HTTP status table (`HTTPStatuses`), wire and content versions from `contractv1` (data of the leaf `contractv1/enum`), never from prose or a copied literal. A non-Go client vendors `contracts/v1`, the examples and `contracts/manifest.json`.
+- Take limits, exit codes, the error code → HTTP status table (`HTTPStatuses`), the routing statuses (`StatusUnknownRoute`, `StatusMethodNotAllowed`), wire and content versions from `contractv1` (data of the leaf `contractv1/enum`), never from prose or a copied literal. A non-Go client vendors `contracts/v1`, the examples and `contracts/manifest.json`.
 - Tenant: a name the client chooses, guarded by its 0600 token file; `adhoc` needs none and may not use `interactive`. Actor: a free audit name on switch and revoke calls; only `cli` comes from hostres.
 - Class is queue order: `interactive`, `prod`, `work`, `bg`. A lease declares the whole need; there is no nested acquisition (ADR 0005).
 

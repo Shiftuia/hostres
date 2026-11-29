@@ -57,6 +57,7 @@ const (
 	MaxNoteLength      = 500
 	MaxEndpointLength  = 512
 	MaxHostIDLength    = 63
+	MaxUnitNameLength  = 255
 	MinSecretLength    = 32
 	MaxSecretLength    = 64
 )
@@ -87,14 +88,23 @@ const (
 	MaxRetryAfterSeconds = 3600
 )
 
+// Routing exceptions: a request that reaches no route of the contract answers
+// invalid_request with one of these statuses instead of 400.
+const (
+	// StatusUnknownRoute answers a path outside the route table, and a method
+	// that a route does not take unless StatusMethodNotAllowed applies.
+	StatusUnknownRoute = 404
+	// StatusMethodNotAllowed answers another method than GET on the URL of one lease.
+	StatusMethodNotAllowed = 405
+)
+
 // HTTPStatuses returns the HTTP statuses a reply with this error code can have,
-// in a slice the caller owns, or nil for a code this version does not know.
-// A path outside the route table is no contract route; it answers 404 with
-// invalid_request.
+// the routing exceptions included, in a slice the caller owns, or nil for a code
+// this version does not know.
 func HTTPStatuses(code ErrorCode) []int {
 	switch code {
 	case ErrorCodeInvalidRequest:
-		return []int{400}
+		return []int{400, StatusUnknownRoute, StatusMethodNotAllowed}
 	case ErrorCodeUnauthorized:
 		return []int{401}
 	case ErrorCodeForbidden, ErrorCodeNotOwner, ErrorCodeNotPlaced:

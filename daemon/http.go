@@ -355,7 +355,7 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 			writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "client endpoint requires client socket"})
 			return
 		}
-		writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
+		writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
 		return
 	}
 
@@ -382,7 +382,7 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 		return
 	}
 
-	writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
+	writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
 }
 
 func (d *Daemon) routeAdmin(w http.ResponseWriter, r *http.Request, path string) {
@@ -396,7 +396,7 @@ func (d *Daemon) routeAdmin(w http.ResponseWriter, r *http.Request, path string)
 			return
 		}
 	}
-	writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown admin route"})
+	writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown admin route"})
 }
 
 func (d *Daemon) routeSession(w http.ResponseWriter, r *http.Request, rest string) {
@@ -413,7 +413,7 @@ func (d *Daemon) routeSession(w http.ResponseWriter, r *http.Request, rest strin
 	case r.Method == http.MethodGet && sub == "lease":
 		d.httpLookupByRequest(w, r, sid)
 	default:
-		writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown session route"})
+		writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown session route"})
 	}
 }
 
@@ -428,7 +428,7 @@ func (d *Daemon) routeLease(w http.ResponseWriter, r *http.Request, rest string)
 			d.httpGetLease(w, r, id)
 			return
 		}
-		writeAPIError(w, &apiError{status: http.StatusMethodNotAllowed, code: contractv1.ErrorCodeInvalidRequest, message: "method not allowed"})
+		writeAPIError(w, &apiError{status: contractv1.StatusMethodNotAllowed, code: contractv1.ErrorCodeInvalidRequest, message: "method not allowed"})
 		return
 	}
 	switch {
@@ -437,7 +437,7 @@ func (d *Daemon) routeLease(w http.ResponseWriter, r *http.Request, rest string)
 	case r.Method == http.MethodPost && sub == "confirm":
 		d.httpConfirmLease(w, r, id)
 	default:
-		writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown lease route"})
+		writeAPIError(w, &apiError{status: contractv1.StatusUnknownRoute, code: contractv1.ErrorCodeInvalidRequest, message: "unknown lease route"})
 	}
 }
 

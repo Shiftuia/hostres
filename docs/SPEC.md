@@ -101,7 +101,7 @@ HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hos
 | 503 | `daemon_recovering` with `retry_after_s` (FR-20, FR-63); `internal` when a read view cannot be computed |
 | 500 | `internal` for any other unexpected failure, such as a failed lookup |
 
-A path outside the route table is no contract route; it answers `404 invalid_request`.
+A request that reaches no route answers `invalid_request`: `405` for a non-`GET` on `/v1/leases/{id}`, else `404`.
 
 Optional lease-view fields are fixed by state: `wait` only in `queued` and `timed_out`; `waited_ms` and `wait_ms_by_reason` in every state but `queued`; `grant` only in `granted` and `draining`; `confirmed_at` only after a confirm; `usage` exactly in `released`, `expired`, and `revoked` after a grant. Every wait reason carries `reason`, `resource`, `short_by`, `blocked_by` and `eta_at`; `resource`, `short_by` and `eta_at` may be null and `blocked_by` empty. A release receipt is `released`, `cancelled` or `draining` (usage null for the last two). A reset receipt has `measured=false`, null counters and kept waits.
 
@@ -114,7 +114,7 @@ A major change that a deployed client pins gets a new namespace (`v2/`) served b
 
 **Compatibility.** Requests are `additionalProperties: false`. Clients pin the schema files at one commit, validate every outbound body against the pin, validate fixtures strictly in tests and decode leniently at run time: an unknown wait `reason` becomes `unknown` (keep waiting), an unknown `end_reason` defers to `state`, an unknown `error_code` follows its HTTP class (4xx no retry, 5xx retry), an unknown event `kind` is ignored unless it is a warning or alert. A client of an unserved namespace gets `unsupported_version`; it, or one pinning another content major, takes no new leases.
 
-**Exports.** `contractv1` and its leaf `contractv1/enum` export as data the error code → HTTP status table, CLI exit codes, string, name and numeric limits and both versions, held equal to the schemas by tests; clients copy none of them from this text.
+**Exports.** `contractv1` and its leaf `contractv1/enum` export as data the error code → HTTP status table, routing exceptions, CLI exit codes, string, name and numeric limits and both versions, held equal to the schemas by tests; clients copy none of them from this text.
 
 **Validation.** `contractv1` compiles the embedded schemas once. Its decoder buffers at most 1 MiB (a caller may lower, never raise, the bound), validates UTF-8 and surrogate escapes, parses one object with `UseNumber`, and rejects duplicate keys, trailing bytes, number literals over 32 bytes and extreme exponents before schema validation. Formats are checked structurally. Echoed values are at most 64 bytes and a whole error at most 256. Validation precedes defaults and typed population from the same tree. Models are generated models-only into `contractv1/types`, whose only import is the zero-import leaf `contractv1/enum`; nil nullable pointers marshal explicit null. `Timestamp` is a plain string there; `contractv1` parses it and formats every time it sends as canonical UTC RFC 3339 with milliseconds.
 

@@ -29,6 +29,7 @@ const (
 	MaxNoteLength         = enum.MaxNoteLength
 	MaxEndpointLength     = enum.MaxEndpointLength
 	MaxHostIDLength       = enum.MaxHostIDLength
+	MaxUnitNameLength     = enum.MaxUnitNameLength
 	MinSecretLength       = enum.MinSecretLength
 	MaxSecretLength       = enum.MaxSecretLength
 	MinTTLSeconds         = enum.MinTTLSeconds
@@ -50,6 +51,12 @@ const (
 	ContractMajor         = enum.ContractMajor
 	ContractMinor         = enum.ContractMinor
 	ContractPatch         = enum.ContractPatch
+)
+
+// The routing exceptions; the leaf documents each.
+const (
+	StatusUnknownRoute     = enum.StatusUnknownRoute
+	StatusMethodNotAllowed = enum.StatusMethodNotAllowed
 )
 
 // HTTPStatuses returns the HTTP statuses a reply with this error code can have,
