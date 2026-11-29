@@ -509,7 +509,13 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 
 		// K-7: while the stray still populates the slice, 10 s passes keep the orphan charged.
 		for range 2 {
-			h.clk.Advance(11 * time.Second)
+			tick := h.clk.Boot() + 10*time.Second
+			read := h.host.gateLastCgroupReadWhen(map[string]bool{slicePath(slice) + "/cgroup.events": true}, func() bool {
+				return h.clk.Boot() == tick
+			})
+			h.clk.Advance(10 * time.Second)
+			waitCgroupRead(t, read)
+			close(read.resume)
 			ok2xx(t, h.heartbeat(g), "heartbeat g")
 			ok2xx(t, h.heartbeat(v), "heartbeat v")
 		}
@@ -520,11 +526,8 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 		// releases its charge and grants G2/C2. Total fake time stays far below 10 min.
 		mark := h.host.mark()
 		h.host.unitExits(slice, "stray.scope")
-		for range 2 {
-			h.clk.Advance(11 * time.Second)
-			ok2xx(t, h.heartbeat(g), "heartbeat g")
-			ok2xx(t, h.heartbeat(v), "heartbeat v")
-		}
+		h.clk.Advance(10 * time.Second)
+		// Keep fake time fixed while the worker stops the orphan and prepares both leases.
 		h.host.awaitStopped(t, mark, slice)
 		h.awaitState(g, G2, "granted")
 		h.awaitState(g, C2, "granted")
