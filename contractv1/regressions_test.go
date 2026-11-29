@@ -99,7 +99,7 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 			t.Fatalf("decoded status = %q", v.(*contractv1.Health).Status)
 		}
 
-		hb := loadFixture(t, "heartbeat-response/faro-resumed-after-restart.json")
+		hb := loadFixture(t, "heartbeat-response/client-a-resumed-after-restart.json")
 		hbExtra := bytes.Replace(hb, []byte(`"state": "active",`), []byte(`"state": "active", "x_future": 15,`), 1)
 		if _, err := contractv1.Decode("heartbeat-response.schema.json", hbExtra); err == nil {
 			t.Fatal("strict Decode accepted additive x_future on heartbeat-response")
@@ -119,7 +119,7 @@ func TestR4_15_LenientDecodeMode(t *testing.T) {
 	})
 
 	t.Run("unknown wait_reason decodes as unknown and unknown wait_ms_by_reason key is ignored", func(t *testing.T) {
-		lvRaw := loadFixture(t, "lease/variants-queued.json")
+		lvRaw := loadFixture(t, "lease/client-c-queued.json")
 		mod := bytes.Replace(lvRaw, []byte(`"reason": "gpu_held"`), []byte(`"reason": "future_quota", "x_detail": "cap"`), 1)
 		mod = bytes.Replace(mod, []byte(`"wait_ms_by_reason": {`), []byte(`"wait_ms_by_reason": {"future_quota": 500, `), 1)
 		if _, err := contractv1.Decode("lease.schema.json", mod); err == nil {
@@ -300,7 +300,7 @@ func TestNullablePointerMembersMarshalExplicitNull(t *testing.T) {
 			t.Fatalf("expected explicit null for engine_ns and vram_bytes, got %s", hOut)
 		}
 
-		statusRaw := loadFixture(t, "status/variants-waits-for-render.json")
+		statusRaw := loadFixture(t, "status/client-c-waits-for-render.json")
 		v, err := contractv1.Decode("status.schema.json", statusRaw)
 		if err != nil {
 			t.Fatalf("decode status fixture: %v", err)

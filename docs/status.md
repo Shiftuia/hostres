@@ -13,8 +13,6 @@ Update this file in the commit that changes it; history lives in git.
 - **K-13** (minor, docs): S-16 cites the "S-13 steps 1–3" that no longer exist. S-13 and the crash-recovery skill misstate startup: only active sessions end on reboot, a failed phase-A commit fails that start, and readiness follows phase A independently of phase B. Fix: name the reset case S-13a, point S-16 at it, and correct the skill. Source: layout review round 2, finding 2.
 - **K-14** (minor, tooling): doccheck false passes. A `Testimony` helper counts as a test citation; a `~~~` line inside a backtick fence closes the fence; a reference definition split across lines escapes the link check; extensionless paths such as `retired/Makefile` escape the path check; an untracked `.claude/skills` symlink passes. Fix: follow Go's test-name and signature rule, track the fence marker and its length, and check the tracked file set. Add a fixture for each case. Source: layout review round 2, findings 3–4.
 - **K-15** (minor, docs): ADR 0016 still allows only `INV-n` and ADR ids in comments, while AGENTS.md and doccheck also allow `S-n`. ADR 0015 dropped the rule to rank findings and propose the simplest fix. Fix: align both ADRs. Source: layout review round 2, finding 5.
-- **K-17** (major, test): `TestCLIOperatorErrors` in `acceptance/step5/cli_admin_test.go` expects `pause --actor nobody` to be refused. Since contract 2.0.0 any bounded name is an actor, so that test and `make check` fail. Fix (acceptance author): use a name the rules refuse, such as `no.body`.
-- **K-18** (minor, naming): acceptance suites still use old client names as tenants and actors and pin six example files whose names carry them, such as `contracts/examples/session-open/faro-restartable.json`. Fix (acceptance author): neutral names, renaming the files in the same commit.
 - Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
 
 ## Not verified
@@ -37,3 +35,4 @@ Update this file in the commit that changes it; history lives in git.
 | Portable client at run time; `make check` only cross-builds `client` and `clock` for macOS. | `go test ./client/... ./clock/...` on a Mac. | unassigned |
 | `Lease.Watch` in the Go client; no test calls it. | A client test that follows a lease to its terminal view. | unassigned |
 | Upgrade of a deployed database; no forward migration exists yet. | The first forward migration ships with a startup upgrade test. | first schema change |
+| pilot DB must be recreated on upgrade to v0.7.0 (0001 changed in place) | Delete the database an earlier build created; the installed v0.7.0 service then starts and `H http://hostres/v1/health` reports `ok`. | 5b |
