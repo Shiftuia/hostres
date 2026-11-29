@@ -34,7 +34,7 @@ CREATE TABLE daemon_starts (
 CREATE TABLE sessions (
     id                  TEXT    PRIMARY KEY CHECK (length(id) = 36 AND lower(id) = id),
     secret_sha256       BLOB    NOT NULL CHECK (length(secret_sha256) = 32),
-    tenant              TEXT    NOT NULL CHECK (tenant IN ('faro', 'video-studio', 'variants', 'adhoc')),
+    tenant              TEXT    NOT NULL CHECK (length(CAST(tenant AS BLOB)) BETWEEN 1 AND 256),
     holder              TEXT    NOT NULL CHECK (length(CAST(holder AS BLOB)) BETWEEN 1 AND 800),
     ttl_s               INTEGER NOT NULL CHECK (ttl_s BETWEEN 10 AND 600),
     bind_peer           INTEGER NOT NULL CHECK (bind_peer IN (0, 1)),
@@ -70,7 +70,7 @@ CREATE TABLE leases (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
     id                  TEXT    NOT NULL UNIQUE CHECK (length(id) = 36 AND lower(id) = id),
     session_id          TEXT    NOT NULL REFERENCES sessions (id),
-    tenant              TEXT    NOT NULL CHECK (tenant IN ('faro', 'video-studio', 'variants', 'adhoc')),
+    tenant              TEXT    NOT NULL CHECK (length(CAST(tenant AS BLOB)) BETWEEN 1 AND 256),
     request_id          TEXT    NOT NULL CHECK (length(CAST(request_id AS BLOB)) BETWEEN 1 AND 512),
     request_sha256      BLOB    NOT NULL CHECK (length(request_sha256) = 32),      -- of the canonical request after defaults
     holder_label        TEXT    CHECK (holder_label IS NULL OR length(CAST(holder_label AS BLOB)) BETWEEN 1 AND 800),
@@ -85,8 +85,7 @@ CREATE TABLE leases (
                                                           'rejected', 'revoked')),
     end_reason          TEXT    CHECK (end_reason IN ('client_release', 'client_cancel', 'session_closed',
                                                       'session_expired', 'wait_timeout',
-                                                      'host_reboot', 'operator_revoke', 'infeasible',
-                                                      'class_not_allowed')),
+                                                      'host_reboot', 'operator_revoke', 'infeasible')),
     outcome             TEXT    CHECK (outcome IN ('success', 'failure', 'abandoned')),   -- as reported by the client
     enqueued_at_ms      INTEGER NOT NULL,
     granted_at_ms       INTEGER,
@@ -118,7 +117,6 @@ CREATE TABLE leases (
     mem_throttle_alerted_at_ms  INTEGER,
     UNIQUE (session_id, request_id),
     CHECK (cpu_tokens > 0 OR mem_mib > 0 OR gpu <> 'none'),
-    CHECK (class <> 'interactive' OR tenant = 'variants' OR state = 'rejected'),
     -- state <=> columns
     CHECK ((state IN ('queued', 'granted')) = (end_reason IS NULL)),
     CHECK ((state IN ('queued', 'granted', 'draining')) = (ended_at_ms IS NULL)),
@@ -146,7 +144,7 @@ CREATE TABLE leases (
     CHECK (state <> 'expired'   OR end_reason IN ('session_expired', 'host_reboot')),
     CHECK (state <> 'cancelled' OR end_reason IN ('client_cancel', 'session_closed', 'session_expired', 'host_reboot')),
     CHECK (state <> 'timed_out' OR end_reason = 'wait_timeout'),
-    CHECK (state <> 'rejected'  OR end_reason IN ('infeasible', 'class_not_allowed')),
+    CHECK (state <> 'rejected'  OR end_reason = 'infeasible'),
     CHECK (state <> 'revoked'   OR end_reason = 'operator_revoke')
 ) STRICT;
 
@@ -202,7 +200,7 @@ CREATE TABLE events (
         'lease_timed_out', 'lease_expired', 'lease_draining', 'lease_revoked',
         'lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'lease_confirm_denied',
         'gpu_unleased_detected', 'gpu_unleased_cleared', 'orphan_slice', 'switch_changed',
-        'daemon_started', 'reclaim_done', 'enforcement_error', 'clock_rebased', 'writer_stall')),
+        'daemon_started', 'reclaim_done', 'enforcement_error', 'writer_stall')),
     severity            TEXT    NOT NULL CHECK (severity IN ('info', 'warning', 'alert')),
     lease_id            TEXT    REFERENCES leases (id),
     session_id          TEXT    REFERENCES sessions (id),
@@ -218,7 +216,7 @@ CREATE TABLE events (
     CHECK (severity = CASE
         WHEN kind IN ('gpu_unleased_detected', 'enforcement_error') THEN 'alert'
         WHEN kind IN ('lease_zombie', 'hold_overdue', 'lease_wait_long', 'lease_mem_throttled', 'lease_confirm_denied',
-                      'orphan_slice', 'clock_rebased', 'writer_stall') THEN 'warning'
+                      'orphan_slice', 'writer_stall') THEN 'warning'
         ELSE 'info' END)
 ) STRICT;
 

@@ -81,7 +81,7 @@
     { "if": { "properties": { "state": { "const": "expired" } } }, "then": { "properties": { "end_reason": { "enum": ["session_expired", "host_reboot"] } } } },
     { "if": { "properties": { "state": { "const": "cancelled" } } }, "then": { "properties": { "end_reason": { "enum": ["client_cancel", "session_closed", "session_expired", "host_reboot"] } } } },
     { "if": { "properties": { "state": { "const": "timed_out" } } }, "then": { "properties": { "end_reason": { "const": "wait_timeout" } } } },
-    { "if": { "properties": { "state": { "const": "rejected" } } }, "then": { "properties": { "end_reason": { "enum": ["infeasible", "class_not_allowed"] } } } },
+    { "if": { "properties": { "state": { "const": "rejected" } } }, "then": { "properties": { "end_reason": { "const": "infeasible" } } } },
     { "if": { "properties": { "state": { "const": "revoked" } } }, "then": { "properties": { "end_reason": { "const": "operator_revoke" } } } }
   ]
 }

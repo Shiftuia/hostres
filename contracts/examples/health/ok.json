@@ -34,10 +34,6 @@
     {
       "check": "recovery_done",
       "result": "ok"
-    },
-    {
-      "check": "clock_monotonic",
-      "result": "ok"
     }
   ]
 }

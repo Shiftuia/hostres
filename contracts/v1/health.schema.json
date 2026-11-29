@@ -22,8 +22,8 @@
         "required": ["check", "result"],
         "properties": {
           "check": {
-            "description": "clock_monotonic: no wall/monotonic divergence > 2 s in the last 10 min. mode_prerequisites: cgroup v2, user manager on D-Bus, cpu+memory delegated (cgroup mode only).",
-            "enum": ["db_writable", "dbus_reachable", "mode_prerequisites", "class_slices_present", "gpu_scan", "recovery_done", "clock_monotonic"]
+            "description": "mode_prerequisites: cgroup v2, user manager on D-Bus, cpu+memory delegated (cgroup mode only).",
+            "enum": ["db_writable", "dbus_reachable", "mode_prerequisites", "class_slices_present", "gpu_scan", "recovery_done"]
           },
           "result": { "enum": ["ok", "failed", "not_applicable"] }
         }

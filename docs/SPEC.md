@@ -15,14 +15,14 @@ A *charged* lease is `granted` or `draining`. The admission charge set also incl
 - **FR-4** When its TTL elapses on the boot clock, the session ends `expired(ttl_elapsed)` and its queued leases `cancelled(session_expired)`. If recovery gates the transition, persist the pending reason before reporting expiry. The reason is final across peer exit or another same-boot restart.
 - **FR-5** A session opened with `bind_peer = true` is bound to the verified socket caller and becomes `expired(peer_exited)` within 1 s after that process exits in steady state. Startup reopens the pidfd from pid and start ticks and applies the recovery gate in FR-63.
 - **FR-6** [faro] A client that restarts and heartbeats with its stored session id and secret within `ttl_s` keeps the session and all its leases; no lease changes state.
-- **FR-7** A wall-clock step of any size, forward or backward, changes no deadline and makes no write fail: no DDL `CHECK` compares two wall-clock columns, and decisions use boot-clock durations and marks or `seq` (S-10). A wall/monotonic divergence > 2 s emits one `clock_rebased`.
+- **FR-7** A wall-clock step of any size, forward or backward, changes no deadline and makes no write fail: no DDL `CHECK` compares two wall-clock columns, and decisions use boot-clock durations and marks or `seq` (S-10).
 - **FR-8** A writer stall > 1 s extends every active session's expiry by the stall and emits `writer_stall`. Measure blocked writer time, excluding idle time. No session expires because of the stall.
 - **FR-9** Committed lease, event and switch `seq` values strictly increase in their respective sequences and are never reused in one database across restarts. An invisible rolled-back sequence may be reused. UUIDv7 identifies broker records. Every start creates a new `instance_id`.
 
 ### Leases
 - **FR-10** A new accepted `POST /v1/leases` returns 201. A repeated submit in the same active session with the same `request_id` and body returns the current view (200), or repeats `lease_rejected` (422). Equality uses SHA-256 of the canonical body after defaults. A different body gives `idempotency_conflict`. The same key in a new session creates a separate lease (S-7). `request_id`, `holder`, `holder_label` and `note` are byte-bounded. SQLite stores schema-valid multibyte text and NUL, and lookup accepts every schema-valid key.
-- **FR-11** A schema-invalid request fails before enqueue and creates no row. A schema-valid request above configured CPU capacity or the declared host memory budget, or requesting GPU on a host assessed as having none at enqueue, is stored as `rejected(infeasible)`. FR-12 governs class rejection. Return `lease_rejected` (422) with the stored lease id and reason.
-- **FR-12** An `interactive` request from any tenant other than `variants` is `rejected(class_not_allowed)`.
+- **FR-11** A schema-invalid request fails before enqueue and creates no row. A schema-valid request above configured CPU capacity or the declared host memory budget, or requesting GPU on a host assessed as having none at enqueue, is stored as `rejected(infeasible)`. Return `lease_rejected` (422) with the stored lease id and reason.
+- **FR-12** *(removed)* hostres knows no service names. Any tenant may request any class (D-109).
 - **FR-13** A grant charges CPU, memory and GPU in one transaction, or none of them.
 - **FR-14** A queued lease whose waited time reaches `wait_timeout_s × 1000` becomes `timed_out(wait_timeout)` and keeps its last wait status; timeouts are evaluated before picks in a pass, and a lease in its own grant preparation is never timed out. With `wait_timeout_s = 0` it ends `timed_out` at the first pass where it is not picked and a reason other than `grant_preparing` applies, or when its waited time reaches 10 s before it is picked; once picked, its own preparation (≤ 10 s) decides, and its whole queued duration is in `waited_ms` (S-8).
 - **FR-15** Release answers a release receipt only for the client's own ending: queued → `cancelled(client_cancel)`; charged → `released(client_release)` or `draining` with pending `client_release`; a repeat of those returns the receipt of the current state with `replay = true` (after a draining lease ended: `released` with its usage). On a lease that ended any other way it answers that lease's `410` tombstone; on a lease draining for a session reason, `409 invalid_transition`. The outcome is stored.
@@ -111,9 +111,8 @@ A *charged* lease is `granted` or `draining`. The admission charge set also incl
 - **NFR-4** Use injected host ports and deterministic fake clocks (see [Test seams](ARCHITECTURE.md#9-test-seams-and-latency)). Real systemd and cgroups are used only in tests tagged `realproc`.
 - **NFR-5** The scheduler is a pure function: the same snapshot and time give the same decisions.
 - **NFR-6** Random-queue properties cover admission within capacity, at most one GPU charge, total order, FR-32 and FR-39. An operator capacity reduction may leave existing holders above the new cap without authorizing further over-cap grants.
-- **NFR-7** Fitting enqueue to granted reply p99 is **< 100 ms with fake systemd** and **< 1 s with real systemd**. The root gate runs the strict non-race fake-systemd check with concurrent close and rescan. The 4j measurements were 12.31 ms non-race and 82.40 ms with race instrumentation, down from 158.95 ms with race. These are dated measurements, not new thresholds.
+- **NFR-7** Fitting enqueue to granted reply p99 is **< 100 ms with fake systemd** and **< 1 s with real systemd**. The root gate runs the strict non-race fake-systemd check with concurrent close and rescan.
 - **NFR-8** A fake-clock matrix covers GPU free, held, released, crashed holder (cgroup and slots), and draining holder. An eligible fitting variants request precedes non-interactive waiters in the first pass after the GPU frees. Run the acceptance scenarios below at their assigned gates.
-- **NFR-9** Daemon RSS < 50 MB and < 1 % of one core with 50 non-terminal leases.
 - **NFR-10** hostres never runs sudo or sets `CPUQuota`. The daemon never kills, freezes or signals a client process. The CLI may signal or stop the workload it launched as specified in FR-21 and FR-45.
 - **NFR-11** Requests with unknown fields or enum values are rejected (fail closed).
 - **NFR-12** The socket directory is 0700, token files are 0600, and a peer with another uid is refused (`forbidden`).
@@ -131,13 +130,13 @@ Use a fake clock (wall and boot clocks independently steerable), fake Systemd an
 ### S-1 · 8/6/12: no nested acquisition can wait (X-4; FR-19, FR-32, FR-47)
 1. Session F (tenant `faro`) acquires W: `work`, 8 tokens, `gpu=none`. W is granted, and its payload confirms (S-2). `free_cpu = 4`.
 2. Session V (tenant `variants`) submits I: `interactive`, 6 tokens, 6144 MiB, `gpu=exclusive`. I does not fit on CPU. It stays `queued` with primary reason `cpu_capacity` (`resource=cpu`, `short_by=2`, `blocked_by=[W]`). As the interactive head, it reserves cpu, mem and gpu.
-3. W's payload runs `gpu_lock_run -- cmd`, which calls `hostres run --gpu exclusive …` with `HOSTRES_LEASE=W` and `HOSTRES_GPU=none` in its env.
+3. W's payload runs `hostres run --gpu exclusive -- cmd` with `HOSTRES_LEASE=W` and `HOSTRES_GPU=none` in its env.
    **Expect:** exit 65 at once; the fake daemon socket receives **zero** requests; no lease row is added; cmd does not run.
 4. **Expect:** W is `granted`, I is `queued`, and `status.capacity.gpu.holder_lease_id = null`. No request waits on a lease whose holder itself waits.
 5. W's step fails, and faro releases W (`failure`). W's slice is empty, so W ends `released`.
 6. **Expect:** I is picked in the same tick, prepared, and `granted` with the GPU; `lease_granted` for I is the next lease event.
 
-**S-1b (declared up front).** As in step 1, but W requests 8 tokens + `gpu=exclusive` and is granted. I waits with reasons `cpu_capacity` and `gpu_held`, `blocked_by=[W]`, and `eta_at` from W's `max_hold_s`. W's `gpu_lock_run` sees `HOSTRES_GPU=exclusive` and runs cmd in place, with no daemon call. When W is released, I is granted in the same tick. I waits until W releases its GPU lease.
+**S-1b (declared up front).** As in step 1, but W requests 8 tokens + `gpu=exclusive` and is granted. I waits with reasons `cpu_capacity` and `gpu_held`, `blocked_by=[W]`, and `eta_at` from W's `max_hold_s`. W's payload runs `hostres run --gpu exclusive -- cmd`, sees `HOSTRES_GPU=exclusive` and runs cmd in place, with no daemon call. When W is released, I is granted in the same tick. I waits until W releases its GPU lease.
 
 ### S-2 · Post-placement fencing (X-5; FR-17, FR-20, FR-21)
 Common setup: session F (`ttl_s=300`) acquires L (`work`, 2 tokens). L is `granted` and its slice `res-work-L<hex>.slice` is active and empty. Session G has M queued (`work`, 11 tokens), so M waits for L.
@@ -216,7 +215,7 @@ Variants:
 5. D-Bus returns. **Expect:** phase B accounts for L and commits `reclaim_done`. M then cancels if still queued, L goes to `draining(client_release)` if still populated, and fitting N may prepare and grant. Any released charge is decided from fresh steady-state evidence.
 
 ### S-10 · Backward wall-clock step (G-3; FR-7)
-The fake clock steps wall time back 1 h, holding the boot clock, at each of: between daemon start and phase B commit; between enqueue and resume of a paused class; between grant and confirm; after `lease_wait_long` and before the grant; between grant and end. **Expect:** every commit succeeds (no `CHECK` failure, health stays `ok` except `clock_monotonic`); `waited_ms`, the wait timeout and TTLs are unchanged by the step; one `clock_rebased` per step; `usage.wall_ms` is the boot-clock hold time.
+The fake clock steps wall time back 1 h, holding the boot clock, at each of: between daemon start and phase B commit; between enqueue and resume of a paused class; between grant and confirm; after `lease_wait_long` and before the grant; between grant and end. **Expect:** every commit succeeds (no `CHECK` failure, health stays `ok`); `waited_ms`, the wait timeout and TTLs are unchanged by the step; `usage.wall_ms` is the boot-clock hold time.
 
 ### S-11 · Terminal events carry usage; the view is the projection (V-2; FR-26, FR-87)
 1. Drive one lease along each path from a holding state to a terminal one: `granted → released` (client release, empty slice), `draining → released` (client release, then the slice empties), `draining → expired` (session expiry, as S-2b), `granted → expired(host_reboot)` (S-13), `draining → revoked` (operator revoke).

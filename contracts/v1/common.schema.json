@@ -48,8 +48,8 @@
         "patch": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
       }
     },
-    "tenant": { "type": "string", "enum": ["faro", "video-studio", "variants", "adhoc"] },
-    "class": { "description": "Queue order only: interactive > prod > work > bg. Only tenant variants may use interactive.", "type": "string", "enum": ["interactive", "prod", "work", "bg"] },
+    "tenant": { "description": "Client identity. A name other than adhoc needs the token file $STATE_DIR/tokens/<tenant> (FR-2); hostres knows no service names.", "type": "string", "minLength": 1, "maxLength": 64 },
+    "class": { "description": "Queue order only: interactive > prod > work > bg. Any tenant may request any class.", "type": "string", "enum": ["interactive", "prod", "work", "bg"] },
     "gpu": { "type": "string", "enum": ["none", "exclusive"] },
     "mode": { "type": "string", "enum": ["cgroup", "slots"] },
     "resource": { "type": "string", "enum": ["cpu", "mem", "gpu"] },
@@ -66,7 +66,7 @@
       "enum": [
         "client_release", "client_cancel", "session_closed", "session_expired",
         "wait_timeout", "host_reboot", "operator_revoke",
-        "infeasible", "class_not_allowed"
+        "infeasible"
       ]
     },
     "pending_end_reason": {

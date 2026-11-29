@@ -4,6 +4,11 @@ Record each accepted decision in the commit that applies it. [Specification](SPE
 
 ## Decisions by phase
 
+## Spec simplification before first deploy
+
+### D-109 Free tenant names, no clock-rebase diagnostics
+Nothing is deployed, so v1 is amended in place and `0001_init.sql` is edited before its freeze. `tenant` is a bounded free string with no enum, and hostres no longer knows service names: FR-12 and `class_not_allowed` are removed, so any tenant may request any class. Tenant tokens (FR-2) stay and are the boundary against agents under the same UID. The interactive limit stays keyed by tenant (D-079). A session key would be bypassed by new sessions and would miss draining leases, and `holder` is display-only. The `clock_rebased` event, the `clock_monotonic` health check and the divergence anchors are removed. Boot-clock deadlines and `writer_stall` stay (D-043). NFR-9 moved to `status.md` as an unmeasured target. NFR-7 measurements moved to `status.md`. Faro must repin the amended contract.
+
 ## Documentation
 
 ### D-106 Consolidate the authoritative documentation
@@ -210,7 +215,7 @@ Read-only request lookup works in any lease state with the original session secr
 Fold same-boot downtime and unfolded wait under `daemon_recovering`. A reboot cancels the queue without a cross-boot fold.
 
 ### D-043 Boot-clock deadlines and wall-time records
-Use boot time for deadlines. Wall time is for records, and divergence >2 s alerts. Writer stall >1 s extends TTLs from step 5.
+Use boot time for deadlines. Wall time is for records. Writer stall >1 s extends TTLs from step 5. D-109 removed the divergence alert.
 
 ### D-042 Ф2 implementation order with faro gates
 The five Ф2 steps and Faro capability gates are in S-16.
@@ -293,8 +298,8 @@ Strict class order and FIFO within a class. Alert after 4 h of eligible wait. No
 ### D-015 Interactive borrow, GPU yield and the ≤ 5 min bound are deferred
 Defer the loan ledger, GPU yield and five-minute interactive guarantee until measured variants wait justifies additive work.
 
-### D-014 Only variants is `interactive`
-Only variants may use `interactive`. Human-awaited Studio renders are `prod`. Studio owns any render chunking.
+### D-014 Only variants is `interactive` (superseded by D-109)
+Human-awaited Studio renders are `prod`. Studio owns any render chunking. The tenant restriction on `interactive` ended in D-109.
 
 ### D-013 Ids: UUIDv7 for identity, writer seq for order and fencing
 UUIDv7 for identity and 32-hex lease names. Integer sequences order and fence, with D-056 governing invisible allocations.

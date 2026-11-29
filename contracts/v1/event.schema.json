@@ -47,8 +47,6 @@
       "then": { "properties": { "severity": { "const": "info" }, "payload": { "$ref": "#/$defs/reclaim_payload" } } } },
     { "if": { "properties": { "kind": { "const": "enforcement_error" } } },
       "then": { "properties": { "severity": { "const": "alert" }, "payload": { "$ref": "#/$defs/enforcement_payload" } } } },
-    { "if": { "properties": { "kind": { "const": "clock_rebased" } } },
-      "then": { "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/clock_payload" } } } },
     { "if": { "properties": { "kind": { "const": "writer_stall" } } },
       "then": { "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/stall_payload" } } } }
   ],
@@ -61,7 +59,7 @@
         "lease_timed_out", "lease_expired", "lease_draining", "lease_revoked",
         "lease_zombie", "hold_overdue", "lease_wait_long", "lease_mem_throttled", "lease_confirm_denied",
         "gpu_unleased_detected", "gpu_unleased_cleared", "orphan_slice", "switch_changed",
-        "daemon_started", "reclaim_done", "enforcement_error", "clock_rebased", "writer_stall"
+        "daemon_started", "reclaim_done", "enforcement_error", "writer_stall"
       ]
     },
     "session_payload": {
@@ -169,12 +167,6 @@
         "unit": { "$ref": "common.schema.json#/$defs/unit_name" },
         "dbus_error": { "description": "D-Bus error name or job result, evidence only.", "type": "string", "maxLength": 256 }
       }
-    },
-    "clock_payload": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["wall_minus_mono_ms"],
-      "properties": { "wall_minus_mono_ms": { "description": "Divergence that triggered the re-base (signed).", "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807 } }
     },
     "stall_payload": {
       "type": "object",

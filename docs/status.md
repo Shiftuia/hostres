@@ -21,6 +21,9 @@ Updated on every merge to `main`. The 2026-11-29 step-4 merge is `362dbcc`. The 
 2. **Ф3 and Ф5 integration:** Faro alert forwarding and the D-024 installation alert path, then Studio/variants migration and fallback in Ф5. Confirm the Ф5 resource and deadline defaults before adoption. Consider a longer Faro TTL only if measured self-deploys exceed 300 s. Split GPU-heavy test groups into their own declared step if whole-step holds materially delay variants.
 3. **Deferred decisions:** schedule idle-priority nightly fuzzing only when Dima approves (D-090). Revisit windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow/yield when their phases or measured needs justify them.
 
+## Measurements
+- NFR-7 grant latency (step 4j, fake systemd, p99): 12.31 ms non-race, 82.40 ms with race instrumentation; 158.95 ms with race before the fix. Dated results, not thresholds.
+
 ## Known defects
 No major defect is recorded as open. Rare failures with an X id, including the D-105 post-crash close/release race (X-5), are kept in the [failure register](exotic-failures.md). Line numbers are as of 2026-11-29.
 
@@ -48,6 +51,7 @@ No major defect is recorded as open. Rare failures with an X id, including the D
 | Kill matrix on the installed service: SIGKILL with live work. Tests kill the binary in slots mode only, fakes cover cgroup failure points, and `realproc` restarts only its in-process daemon. | During `hostres run -- sleep 120`, run `systemctl --user kill --signal=SIGKILL hostres.service`. The service returns, the lease stays charged, `reclaim_done` appears and the release has measured usage. | 5b (proposed) |
 | Reboot and user-manager restart reset (FR-61). Fakes only. | Reboot, or restart the user manager, with a live lease. `daemon_started.reset_cause` is set and the lease expires `host_reboot` with a reset receipt. | Ф2 exit (proposed) |
 | Memory throttle warning under real pressure. Fakes only. | `hostres run --mem 64 -- <command holding about 80 MiB>` produces `lease_mem_throttled`. | 5b (proposed) |
+| Daemon footprint: RSS under 50 MB and under 1 % of one core with 50 non-terminal leases (formerly NFR-9, removed from SPEC as an unmeasured target). | `systemctl --user status hostres.service` with 50 queued leases shows the RSS and CPU. | 5b (proposed) |
 | Unit failure alert (D-024). | Make the installed unit fail on purpose and see the `automation-alert@` notification arrive. | 5b |
 | Warning and alert delivery through Faro. | Cause one warning on the host and see it arrive through Faro's notify path. | Ф3 |
 | Faro integration with the installed broker: tenant token, session resume, placement, exit evidence. | Faro's real-host steps (S-16, gate H5) pass against the service. | Ф3 |

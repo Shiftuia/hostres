@@ -106,9 +106,9 @@ A grant preparation failure leaves the request `queued` with wait reason `enforc
 | `mem_reserve_mib` | 8192 | 0–1048576 | host reserve; budget = MemTotal − reserve |
 | `mem_live_floor_mib` | 2048 | 0–1048576 | the live available sample minus recent and in-pass grants and the new need must stay at or above this (FR-43) |
 | `mem_max_pct` | 150 | 100–400 | `MemoryMax = mem_mib × pct / 100` (`MemoryHigh = mem_mib`) |
-| `interactive_max_per_tenant` | 1 | 1–256 | concurrent interactive leases per tenant (only `variants` may ask) |
+| `interactive_max_per_tenant` | 1 | 1–256 | concurrent interactive leases per tenant |
 | `gpu_lock_delay_s` | 15 | 0–86400 | slots mode only: GPU not re-granted after an unclean end |
 | `drain_alert_s` | 300 | 0–86400 | `lease_zombie` after this long in `draining` |
 | `wait_alert_s` | 14400 | 60–604800 | `lease_wait_long` after this much eligible wait |
 
-Fixed in code: class rank and tenant rule (FR-12, FR-30, FR-41), class slice weights and `res.slice` weight, the 10 s preparation bound, the 30 s GPU scan, retention (NFR-14).
+Fixed in code: class rank (FR-30, FR-41), class slice weights and `res.slice` weight, the 10 s preparation bound, the 30 s GPU scan, retention (NFR-14).
