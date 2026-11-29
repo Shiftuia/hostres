@@ -507,13 +507,23 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 		wantState(t, c2, "queued", "")
 		wantReason(t, primary(t, c2), "cpu_capacity", "cpu", 1)
 
-		// Once the stray exits and live reconcile stops the empty orphan, its charge releases and G2/C2 are granted.
+		// K-7: while the stray still populates the slice, 10 s passes keep the orphan charged.
+		for range 2 {
+			h.clk.Advance(11 * time.Second)
+			ok2xx(t, h.heartbeat(g), "heartbeat g")
+			ok2xx(t, h.heartbeat(v), "heartbeat v")
+		}
+		if !h.orphanCharged(slice) || h.chargedTokens() != 4 {
+			t.Fatalf("populated orphan %s lost its charge before it was verified empty", slice)
+		}
+		// K-7: once the stray exits, the 10 s lease pass (not the 10 min live reconcile) stops the empty orphan,
+		// releases its charge and grants G2/C2. Total fake time stays far below 10 min.
 		mark := h.host.mark()
 		h.host.unitExits(slice, "stray.scope")
 		for range 2 {
+			h.clk.Advance(11 * time.Second)
 			ok2xx(t, h.heartbeat(g), "heartbeat g")
 			ok2xx(t, h.heartbeat(v), "heartbeat v")
-			h.clk.Advance(5 * time.Minute)
 		}
 		h.host.awaitStopped(t, mark, slice)
 		h.awaitState(g, G2, "granted")

@@ -212,3 +212,4 @@ Every S-16 step-4 item now has a test. What remains belongs to step 5 (docs/SPEC
 - **Real systemd, cgroups and the installed unit (`realproc`).** These are step 5's host checks: S-2a, S-2b and S-15 step 3 with real systemd.
 
 Outside S-16 step 4 and still untested is **`writer_stall`** (FR-8). Step 5 owns it (D-077). It needs a deterministic writer stall, and no seam gives one: blocking `store.Write` from the test cannot tell when the daemon's writer is waiting on it.
+29. **Charged orphans use the 10 s pass** (K-7, amends D-103). A charged orphan slice that empties after the first steady-state pass is stopped, and its capacity and GPU charge released, by the next 10 s lease reinspection, with no wait for the 10 min live reconcile. A populated or ambiguous slice stays charged. Pinned by `TestOrphanKeepsCapacityCharge` (after a same-boot restart).
