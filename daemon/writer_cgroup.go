@@ -665,16 +665,17 @@ func (d *Daemon) endOrDrainCgroupLeaseTx(
 
 // finishDeferredSessionLease ends or drains one remaining granted lease of a closed/expired session
 // in its own writer commit so multi-lease close/expiry never reads slice B before committing slice A (D-102).
+// The session has already ended durably, so this runs under the daemon context, whatever happens to the
+// request that ended it, and takes the outcome that close stored on the lease (none for an expiry).
 func (d *Daemon) finishDeferredSessionLease(
-	ctx context.Context,
 	idSrc *uuidv7Source,
 	l store.Lease,
 	toState contractv1.LeaseState,
 	endReason enum.EndReason,
-	outcome *contractv1.Outcome,
 	nowBootMs int64,
 	nowWall time.Time,
 ) error {
+	ctx := d.lifeCtx
 	nowWallMs := nowWall.UnixMilli()
 	mem := d.readMemInWriter()
 	next := d.ws.clone()
@@ -689,6 +690,11 @@ func (d *Daemon) finishDeferredSessionLease(
 		}
 		if err != nil {
 			return err
+		}
+		var outcome *contractv1.Outcome
+		if cur.Outcome.Valid {
+			oc := contractv1.Outcome(cur.Outcome.String)
+			outcome = &oc
 		}
 		var freed bool
 		stopReq, freed, err = d.endOrDrainCgroupLeaseTx(ctx, tx, idSrc, &next, cur, toState, endReason, outcome, nowBootMs, nowWallMs)
@@ -2076,7 +2082,7 @@ func (d *Daemon) finishEndedSessionLease(ctx context.Context, l store.Lease) (bo
 	}
 	idSrc, err := d.newEventIDSource()
 	if err == nil {
-		err = d.finishDeferredSessionLease(ctx, idSrc, l, toState, er, nil, d.opts.Clock.Boot().Milliseconds(), d.opts.Clock.Wall())
+		err = d.finishDeferredSessionLease(idSrc, l, toState, er, d.opts.Clock.Boot().Milliseconds(), d.opts.Clock.Wall())
 	}
 	if err != nil {
 		return false, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to finish ended session lease"}

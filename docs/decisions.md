@@ -8,6 +8,16 @@ Rule: every new decision gets a D-NNN entry here in the same commit that applies
 
 ## Ф2 step 4 (branch `f2-step4`, in review; not on `main` yet)
 
+### D-104 Unread correction is a lease failure; a close persists its outcome
+- Date: 2026-11-29 · Decided by: Claude Sonnet (implementing `plan/f2-04n-fix.md`, fixes taken from review 0022); defaults, Dima can change them
+- Decision:
+  - `SetUnitProperties` accepted but the following read fails (other than a lost manager, which stays host-wide): the writer gets it as that lease's failed correction and sets `enforcement_failed` (D-102), whatever the kernel files say then. A later verification clears it.
+  - A multi-lease close writes the requested outcome onto each lease it defers, in the transaction that commits `session_closed` (`leases.outcome`, no schema change). A granted lease view can carry it until the lease ends.
+  - Deferred and resumed lease ends run under the daemon context and take the outcome stored on the lease.
+- Why: a dropped correction result made every recovery retry correct again and held `reclaim_done` closed; an outcome kept only in the request was lost on a crash or disconnect between the per-slice commits.
+- Source: [review 0022](reviews/0022-f2-step4m-verify.md), `plan/f2-04n-fix.md`
+- Status: active
+
 ### D-103 How D-102 is applied
 - Date: 2026-11-28 · Decided by: Claude Sonnet (implementing `plan/f2-04m-part2.md`); defaults, Dima can change them
 - Decision:

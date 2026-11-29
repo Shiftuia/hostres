@@ -492,8 +492,11 @@ func (d *Daemon) inspectAndCorrectSliceDBus(
 	if err != nil {
 		if errors.Is(err, ErrManagerDisconnected) {
 			d.triggerFatal(err)
+			return false, true, false, true, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
 		}
-		return false, true, false, true, contractv1.EnforcementPayloadOperationSetProperty, err.Error()
+		// The set was accepted but cannot be read back. That is this lease's unverified correction, not
+		// D-Bus being down: the writer has to see it, or every retry would correct again (D-104).
+		return false, true, true, true, contractv1.EnforcementPayloadOperationSetProperty, "read after SetUnitProperties: " + err.Error()
 	}
 	if !sliceMatchesProps(props2, want) {
 		return false, sliceLoadedAndActive(props2), true, true, contractv1.EnforcementPayloadOperationSetProperty, "slice properties did not match after SetUnitProperties"

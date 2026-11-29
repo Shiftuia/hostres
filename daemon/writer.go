@@ -1701,7 +1701,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 		d.enqueueStopSlice(cr)
 	}
 	for _, dl := range deferredExpLeases {
-		if derr := d.finishDeferredSessionLease(ctx, idSrc, dl, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nil, nowBootMs, nowWall); derr != nil {
+		if derr := d.finishDeferredSessionLease(idSrc, dl, contractv1.LeaseStateExpired, enum.EndReasonSessionExpired, nowBootMs, nowWall); derr != nil {
 			return derr
 		}
 	}
@@ -2159,6 +2159,11 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 			case contractv1.LeaseStateGranted:
 				if d.cfg.Mode == contractv1.ModeCgroup {
 					if sampledGrantedInTx {
+						// The outcome commits with session_closed, so the later end has it even after a crash.
+						if _, err := tx.ExecContext(req.ctx, `
+							UPDATE leases SET outcome = ? WHERE id = ? AND state = 'granted'`, string(oc), l.ID); err != nil {
+							return err
+						}
 						deferredCloseLeases = append(deferredCloseLeases, l)
 						continue
 					}
@@ -2208,9 +2213,8 @@ func (d *Daemon) handleCloseSession(req writerReq) writerResp {
 	for _, cr := range toStop {
 		d.enqueueStopSlice(cr)
 	}
-	oc := req.sessionClose.Outcome
 	for _, dl := range deferredCloseLeases {
-		if derr := d.finishDeferredSessionLease(req.ctx, idSrc, dl, contractv1.LeaseStateReleased, enum.EndReasonSessionClosed, &oc, nowBootMs, nowWall); derr != nil {
+		if derr := d.finishDeferredSessionLease(idSrc, dl, contractv1.LeaseStateReleased, enum.EndReasonSessionClosed, nowBootMs, nowWall); derr != nil {
 			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to close session lease"}}
 		}
 	}
