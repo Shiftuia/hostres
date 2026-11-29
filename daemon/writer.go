@@ -3928,6 +3928,7 @@ func insertEventTx(
 		return err
 	}
 	ws.recordEvent(seq, kind, payload)
+	collectEventLog(tx, ws.epoch, seq, kind, leaseID, sessionID, payload)
 	return nil
 }
 

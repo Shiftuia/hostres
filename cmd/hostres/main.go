@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/Shiftuia/hostres/cli"
+	"github.com/Shiftuia/hostres/daemon"
 )
 
 func main() {
@@ -37,7 +38,7 @@ func run() int {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return 0
 			}
-			_, _ = fmt.Fprintln(os.Stderr, "hostres daemon:", err)
+			daemon.NewLogger(os.Stderr).Error("hostres daemon failed", "err", err.Error())
 			return 1
 		}
 		return 0

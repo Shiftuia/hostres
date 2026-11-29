@@ -172,6 +172,9 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 	if opts.Clock == nil {
 		opts.Clock = clock.Real()
 	}
+	if opts.Logger == nil {
+		opts.Logger = NewLogger(os.Stderr)
+	}
 	if opts.ProcFS == nil {
 		opts.ProcFS = os.DirFS("/proc")
 	}
@@ -250,6 +253,7 @@ func (d *Daemon) triggerFatal(err error) {
 		err = errors.New("daemon: fatal failure")
 	}
 	d.fatalOnce.Do(func() {
+		d.opts.Logger.Error("fatal exit", "err", err.Error())
 		d.healthMu.Lock()
 		d.fatalErr = err
 		d.healthMu.Unlock()
@@ -629,11 +633,13 @@ func (d *Daemon) storeWrite(ctx context.Context, fn func(store.Tx) error) error 
 	// cancellation (D-105). Statements in fn keep their own context: a canceled
 	// one fails there and rolls back.
 	var committing bool
+	var lines [][]any
 	err := d.opts.Store.Write(context.WithoutCancel(ctx), func(tx store.Tx) error {
+		lines = nil
 		if d.txWrap != nil {
 			tx = d.txWrap(tx)
 		}
-		err := fn(tx)
+		err := fn(eventLogTx{Tx: tx, lines: &lines})
 		committing = err == nil
 		if committing && d.beforeCommit != nil {
 			d.beforeCommit()
@@ -641,7 +647,13 @@ func (d *Daemon) storeWrite(ctx context.Context, fn func(store.Tx) error) error 
 		return err
 	})
 	if committing && err != nil {
+		d.opts.Logger.Error("commit failed", "err", err.Error())
 		d.triggerFatal(fmt.Errorf("daemon: writer commit: %w", err))
+	}
+	if err == nil {
+		for _, attrs := range lines {
+			d.opts.Logger.Info("event committed", attrs...)
+		}
 	}
 	return err
 }
@@ -1025,6 +1037,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		}()
 	}
 	d.phaseADone.Store(true)
+	d.opts.Logger.Info("daemon started", "mode", string(d.cfg.Mode), "host_id", d.cfg.HostID)
 	return nil
 }
 

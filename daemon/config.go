@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -83,6 +84,7 @@ type Options struct {
 	CgroupRoot string        // that directory's path as /proc/<pid>/cgroup names it
 	Watcher    CgroupWatcher // inotify on CgroupFS
 	PidWatcher PidWatcher    // pidfds of peer-bound sessions
+	Logger     *slog.Logger  // JSON lines (FR-92); nil means NewLogger(os.Stderr)
 }
 
 func validateConfig(cfg Config) error {

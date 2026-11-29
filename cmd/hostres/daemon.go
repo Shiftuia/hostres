@@ -52,7 +52,7 @@ func runDaemon(ctx context.Context) error {
 		return fmt.Errorf("start pidfd watcher: %w", err)
 	}
 	defer func() { _ = pids.Close() }()
-	opts := daemon.Options{ProcFS: proc, PidWatcher: pids}
+	opts := daemon.Options{ProcFS: proc, PidWatcher: pids, Logger: daemon.NewLogger(os.Stderr)}
 	if cfg.Mode == contractv1.ModeCgroup {
 		conn, err := systemd.DialUser(ctx)
 		if err != nil {
