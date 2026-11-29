@@ -803,6 +803,9 @@ func (c *Client) Events(ctx context.Context, from Cursor) (<-chan contractv1.Eve
 			line, eof, err := readBoundedLine(br, maxSSELineBytes)
 			if err != nil {
 				if ctx.Err() == nil {
+					if !errors.Is(err, errSSELineTooLong) {
+						err = fmt.Errorf("client: SSE stream interrupted: %w: %w", io.ErrUnexpectedEOF, err)
+					}
 					errs <- err
 				}
 				return
