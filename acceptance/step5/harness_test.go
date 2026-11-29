@@ -367,10 +367,21 @@ func (h *harness) metrics() map[string]any {
 	return h.do(h.cli, "GET", "/v1/metrics", "", "", nil, "metrics.schema.json").obj
 }
 
+// lastSeq is the seq of the daemon's last committed event, 0 if none: from the database when the harness has one,
+// otherwise (an HTTP-only view of a daemon) from /v1/metrics.
+func (h *harness) lastSeq() int64 {
+	h.t.Helper()
+	if h.st != nil {
+		return h.dbInt("SELECT coalesce(max(seq), 0) FROM events")
+	}
+	n, _ := h.metrics()["last_event_seq"].(json.Number).Int64()
+	return n
+}
+
 // events returns every event of the stream, in order, up to and including the daemon's last committed one.
 func (h *harness) events() []map[string]any {
 	h.t.Helper()
-	last := h.dbInt("SELECT coalesce(max(seq), 0) FROM events")
+	last := h.lastSeq()
 	if last == 0 {
 		return nil
 	}
