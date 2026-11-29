@@ -118,6 +118,15 @@ hostres revoke     [--actor A] [--reason R] [--note TEXT] <lease-id>
 | `TestRunInterruptStopsUnit`, `TestRunPropagatesSIGTERM`, `TestRunInteractiveCtrlC`, `TestRunCancelledWhileQueued` | 0024 item 3; FR-45, FR-46 |
 | `TestRunSlotsConfirmDenied` | 0024 item 4; FR-46 |
 
+## K-1 (step 5b)
+**AC-K1.** In service mode, when the unit ends with exit status 0 and the lease has no `confirmed_at`, `hostres run` reads the lease, releases `failure` and exits 77; the command never ran. With `confirmed_at` set, exit 0 releases `success`. Cause: systemd counts a first process killed by SIGTERM, SIGINT, SIGHUP or SIGPIPE as success, so a stop before `hostres exec` confirms looks like a clean run (review 0025 F1).
+
+Seam: `controlServer.setOnPlace` (acceptance only) runs after the fake placed the unit's first process and before it execs `hostres exec`; the test sends that process SIGTERM there. No production hook.
+
+| test | spec |
+|---|---|
+| `TestRunServiceExitZeroWithoutConfirm` | AC-K1; FR-20, FR-21, FR-45, FR-46 |
+
 ## `realproc` (item 4)
 `realproc/` has the build tag `realproc && linux`, so `make check` does not run it. Add:
 ```make

@@ -63,6 +63,7 @@ type controlServer struct {
 	calls    [][]string  // systemctl invocations
 	problems []string
 	onRun    func(ctlMsg) // runs before the unit is started
+	onPlace  func(ctlMsg) // runs once the unit's first process is placed, before it may exec its command
 }
 
 func newControlServer(t *testing.T, h *harness) *controlServer {
@@ -133,6 +134,12 @@ func (c *controlServer) handle(h *harness, msg ctlMsg) ctlAck {
 		}
 	case "place":
 		c.place(h, msg)
+		c.mu.Lock()
+		hook := c.onPlace
+		c.mu.Unlock()
+		if hook != nil {
+			hook(msg)
+		}
 	case "wait":
 		if u := c.unit(msg.Unit); u != nil {
 			select {
@@ -164,6 +171,14 @@ func (c *controlServer) placements() []ctlMsg {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.units)
+}
+
+// setOnPlace installs a hook that runs after the fake placed a unit's first process and before it answers, so
+// the process has not yet exec'd the unit's command (hostres exec).
+func (c *controlServer) setOnPlace(f func(ctlMsg)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onPlace = f
 }
 
 func (c *controlServer) setOnRun(f func(ctlMsg)) {
