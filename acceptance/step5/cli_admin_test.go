@@ -37,7 +37,7 @@ func (h *harness) switchRow(key string) string {
 
 func TestCLIStatusAndMetrics(t *testing.T) {
 	c := newCLI(t, slotsMode())
-	s := c.h.open("faro", 600, false)
+	s := c.h.open("client-a", 600, false)
 	held := c.h.submit(s, leaseReq("held", "work", 12, 0, "none"))
 	queued := c.h.submit(s, leaseReq("queued", "bg", 1, 0, "none"))
 
@@ -68,12 +68,12 @@ func TestCLIPauseResumeAndSwitch(t *testing.T) {
 			t.Fatalf("%s row %q, want value 1 by cli for operator_request", key, got)
 		}
 	}
-	s := h.open("faro", 600, false)
+	s := h.open("client-a", 600, false)
 	id := h.submit(s, leaseReq("L", "work", 1, 0, "none"))
 	h.wantLease(id, "queued")
-	c.ok("resume", "--actor", "dima", "--reason", "maintenance", "--note", "done for today", "work", "prod")
+	c.ok("resume", "--actor", "alice", "--reason", "maintenance", "--note", "done for today", "work", "prod")
 	for _, key := range []string{"pause_work", "pause_prod"} {
-		if got := h.switchRow(key); got != "0,dima,maintenance,done for today" {
+		if got := h.switchRow(key); got != "0,alice,maintenance,done for today" {
 			t.Fatalf("%s row %q", key, got)
 		}
 	}
@@ -86,8 +86,8 @@ func TestCLIPauseResumeAndSwitch(t *testing.T) {
 	if got := h.switchRow("cpu_capacity_tokens"); got != "6,cli,operator_request," {
 		t.Fatalf("cpu_capacity_tokens row %q", got)
 	}
-	c.ok("switch", "set", "--actor", "randy", "--reason", "capacity_change", "cpu_capacity_tokens", "8")
-	if got := h.switchRow("cpu_capacity_tokens"); got != "8,randy,capacity_change," {
+	c.ok("switch", "set", "--actor", "bob", "--reason", "capacity_change", "cpu_capacity_tokens", "8")
+	if got := h.switchRow("cpu_capacity_tokens"); got != "8,bob,capacity_change," {
 		t.Fatalf("cpu_capacity_tokens row %q", got)
 	}
 	if n := len(eventsOf(h.events(), "switch_changed")); n != 8 {
@@ -98,10 +98,10 @@ func TestCLIPauseResumeAndSwitch(t *testing.T) {
 func TestCLIRevoke(t *testing.T) {
 	c := newCLI(t, slotsMode())
 	h := c.h
-	s := h.open("faro", 600, false)
+	s := h.open("client-a", 600, false)
 	held := h.submit(s, leaseReq("held", "work", 12, 0, "none"))
 	queued := h.submit(s, leaseReq("queued", "work", 1, 0, "none"))
-	c.ok("revoke", "--actor", "dima", "--reason", "incident", "--note", "stuck", queued)
+	c.ok("revoke", "--actor", "alice", "--reason", "incident", "--note", "stuck", queued)
 	h.wantLease(queued, "revoked/operator_revoke")
 	events := eventsOf(h.events(), "lease_revoked")
 	if len(events) != 1 {

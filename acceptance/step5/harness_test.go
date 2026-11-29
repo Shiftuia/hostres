@@ -33,8 +33,8 @@ const (
 	livenessLimit = 60 * time.Second
 )
 
-var faroToken = strings.Repeat("fa", 16)
-var variantsToken = strings.Repeat("7a", 16)
+var clientAToken = strings.Repeat("fa", 16)
+var clientCToken = strings.Repeat("7a", 16)
 
 type harness struct {
 	t     *testing.T
@@ -76,7 +76,7 @@ func newHarness(t *testing.T, o opts) *harness {
 		h.pids = newFakePids()
 	}
 	must(t, os.MkdirAll(filepath.Join(state, "tokens"), 0o700))
-	for tenant, tok := range map[string]string{"faro": faroToken, "variants": variantsToken} {
+	for tenant, tok := range map[string]string{"client-a": clientAToken, "client-c": clientCToken} {
 		must(t, os.WriteFile(filepath.Join(state, "tokens", tenant), []byte(tok+"\n"), 0o600))
 	}
 	h.cfg = daemon.DefaultConfig()
@@ -296,10 +296,10 @@ type sess struct{ id, secret string }
 func openBody(tenant string, ttl int, bind bool) map[string]any {
 	b := map[string]any{"tenant": tenant, "holder": "acceptance-" + tenant, "ttl_s": ttl, "bind_peer": bind}
 	switch tenant {
-	case "faro":
-		b["tenant_token"] = faroToken
-	case "variants":
-		b["tenant_token"] = variantsToken
+	case "client-a":
+		b["tenant_token"] = clientAToken
+	case "client-c":
+		b["tenant_token"] = clientCToken
 	}
 	return b
 }

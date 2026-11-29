@@ -45,10 +45,10 @@ var errInjected = errors.New("injected commit failure (acceptance step 3)")
 
 // Tenant tokens written to $STATE_DIR/tokens/<tenant>. 32 characters each.
 var tenantTokens = map[string]string{
-	"faro":         strings.Repeat("fa", 16),
-	"video-studio": strings.Repeat("5d", 16),
-	"variants":     strings.Repeat("7a", 16),
-	"reports":      strings.Repeat("9c", 16), // a made-up tenant: any name with a token file is a tenant
+	"client-a": strings.Repeat("fa", 16),
+	"client-b": strings.Repeat("5d", 16),
+	"client-c": strings.Repeat("7a", 16),
+	"reports":  strings.Repeat("9c", 16), // a made-up tenant: any name with a token file is a tenant
 }
 
 // Boot ids of the fake procfs: the first boot and the one after a reboot.
@@ -440,6 +440,11 @@ func (h *harness) do(sock sockKind, method, path, secret, reqSchema string, body
 
 func (h *harness) doHeader(sock sockKind, method, path, secret, reqSchema string, body any, respSchema, version string) reply {
 	h.t.Helper()
+	return h.doWithErrorStatuses(sock, method, path, secret, reqSchema, body, respSchema, version, statusOfCode)
+}
+
+func (h *harness) doWithErrorStatuses(sock sockKind, method, path, secret, reqSchema string, body any, respSchema, version string, errorStatuses map[string]int) reply {
+	h.t.Helper()
 	var payload []byte
 	switch b := body.(type) {
 	case nil:
@@ -505,8 +510,8 @@ func (h *harness) doHeader(sock sockKind, method, path, secret, reqSchema string
 		r.obj = decodeObj(h.t, raw)
 	}
 	if r.status >= 300 {
-		if want, ok := statusOfCode[r.code()]; !ok || want != r.status {
-			h.t.Errorf("%s %s: code %q came with HTTP %d, contracts/README.md says %d", method, path, r.code(), r.status, want)
+		if want, ok := errorStatuses[r.code()]; !ok || want != r.status {
+			h.t.Errorf("%s %s: got HTTP %d %q, want one of %v", method, path, r.status, r.code(), errorStatuses)
 		}
 	}
 	return r

@@ -64,7 +64,7 @@ func insertSession(ctx context.Context, tx store.Tx, epoch int64) (string, error
 	id := newID()
 	_, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, secret_sha256, tenant, holder, ttl_s, bind_peer, state,
 		opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms)
-		VALUES (?, ?, 'faro', 'faro@test', 60, 0, 'active', ?, 1000, 1000, 61000)`, id, sha32, epoch)
+		VALUES (?, ?, 'client-a', 'client-a@test', 60, 0, 'active', ?, 1000, 1000, 61000)`, id, sha32, epoch)
 	return id, err
 }
 
@@ -73,7 +73,7 @@ func insertLease(ctx context.Context, tx store.Tx, session string) (string, int6
 	var seq int64
 	err := tx.QueryRowContext(ctx, `INSERT INTO leases (id, session_id, tenant, request_id, request_sha256, class,
 		cpu_tokens, mem_mib, gpu, state, enqueued_at_ms, wait_mark_boot_ms)
-		VALUES (?, ?, 'faro', ?, ?, 'work', 2, 0, 'none', 'queued', 1000, 0) RETURNING seq`,
+		VALUES (?, ?, 'client-a', ?, ?, 'work', 2, 0, 'none', 'queued', 1000, 0) RETURNING seq`,
 		id, session, "req-"+id, sha32).Scan(&seq)
 	return id, seq, err
 }

@@ -35,10 +35,10 @@ func (h *harness) repliesSoFar() int {
 // TestS9RestartWhileDBusIsDown: S-9.
 func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 120)
+	f := h.open("client-a", 120)
 	l := h.acquire(f, leaseReq("L", "work", 2, 0, "none")) // step 1
 	L := str(t, l, "lease_id")
-	slice := h.placeIn(l, "faro-L.service")
+	slice := h.placeIn(l, "client-a-L.service")
 	if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 		t.Fatalf("confirm of L: exit %d", code)
 	}
@@ -56,7 +56,7 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	wantState(t, h.getLease(f, M), "queued", "")
 
 	ok2xx(t, h.heartbeat(f), "heartbeat") // step 3
-	h.placeIn(l, "faro-L2.service")
+	h.placeIn(l, "client-a-L2.service")
 	before := h.maxEventSeq()
 	r := h.confirm(L)
 	wantErr(t, r, "daemon_recovering")
@@ -128,20 +128,20 @@ func wantS9ReleaseReceipt(t *testing.T, r reply, lease map[string]any, state, re
 func TestS13ResetReceipt(t *testing.T) {
 	t.Run("S-13 host reboot", func(t *testing.T) {
 		h := newHarness(t) // step 1
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		W := str(t, h.acquire(g, leaseReq("W", "work", 12, 0, "none")), "lease_id")
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		L := str(t, h.submitOK(f, leaseReq("L", "work", 4, 0, "none")), "lease_id")
 		h.clk.Advance(4 * time.Second)
 		ok2xx(t, h.release(g, W, "success"), "release W")
 		l := h.awaitState(f, L, "granted")
-		h.placeIn(l, "faro-L.service")
+		h.placeIn(l, "client-a-L.service")
 		if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 			t.Fatalf("confirm of L: exit %d", code)
 		}
 		dv := h.acquire(f, leaseReq("D", "work", 2, 0, "none"))
 		D := str(t, dv, "lease_id")
-		h.placeIn(dv, "faro-D.service")
+		h.placeIn(dv, "client-a-D.service")
 		if r := h.release(f, D, "success"); r.obj["state"] != "draining" {
 			t.Fatalf("release of D: %v, want draining", r)
 		}
@@ -213,10 +213,10 @@ func TestS13ResetReceipt(t *testing.T) {
 
 	t.Run("13b draining slice gone at reclaim", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		dv := h.acquire(f, leaseReq("D", "work", 2, 0, "none"))
 		D := str(t, dv, "lease_id")
-		slice := h.placeIn(dv, "faro-D.service")
+		slice := h.placeIn(dv, "client-a-D.service")
 		if r := h.release(f, D, "success"); r.obj["state"] != "draining" {
 			t.Fatalf("release of D: %v, want draining", r)
 		}
@@ -239,15 +239,15 @@ func TestS13ResetReceipt(t *testing.T) {
 
 	t.Run("13c cpu.stat unreadable when the slice empties", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		dv := h.acquire(f, leaseReq("D", "work", 2, 0, "none"))
 		D := str(t, dv, "lease_id")
-		slice := h.placeIn(dv, "faro-D.service")
+		slice := h.placeIn(dv, "client-a-D.service")
 		if r := h.release(f, D, "success"); r.obj["state"] != "draining" {
 			t.Fatalf("release of D: %v, want draining", r)
 		}
 		h.host.setUnreadable(slice, "cpu.stat")
-		h.host.unitExits(slice, "faro-D.service")
+		h.host.unitExits(slice, "client-a-D.service")
 		lv := h.awaitState(f, D, "released")
 		wantState(t, lv, "released", "client_release")
 		resetUsage(t, lv["usage"])
@@ -260,7 +260,7 @@ func TestS13ResetReceipt(t *testing.T) {
 func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 	setup := func(t *testing.T) (*harness, sess, map[string]any, string, string) {
 		h := newHarness(t) // step 1
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		l := h.acquire(f, leaseReq("L", "work", 2, 4096, "none"))
 		L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 		if !h.verifiedInThisStart(L) {
@@ -270,7 +270,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		h.host.removeSlice(slice)
 		h.restartDown(2 * time.Second) // step 2
 		wantState(t, h.getLease(f, L), "granted", "")
-		h.placeIn(l, "faro-run.service") // step 3: systemd re-creates the slice with defaults
+		h.placeIn(l, "client-a-run.service") // step 3: systemd re-creates the slice with defaults
 		if u, _ := h.host.unitProps(slice); u.cpuWeight != 100 || u.memHigh != unset {
 			t.Fatalf("test bug: the re-created slice has %+v, want defaults", u)
 		}
@@ -363,15 +363,15 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 
 	t.Run("15c live: inotify reports the slice removed", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		l := h.acquire(f, leaseReq("L", "work", 2, 4096, "none"))
 		L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 		gate := make(chan struct{})
 		h.host.setPlan(slice, jobPlan{gate: gate, inspectGate: gate}) // hold the live rule's D-Bus work on the slice
 		before := h.maxEventSeq()
 		h.host.removeSlice(slice)
-		h.placeIn(l, "faro-run.service") // faro's unit re-creates it with defaults meanwhile
-		r := h.confirm(L)                // the removal is handled before this call (pinned rule 4)
+		h.placeIn(l, "client-a-run.service") // client-a's unit re-creates it with defaults meanwhile
+		r := h.confirm(L)                    // the removal is handled before this call (pinned rule 4)
 		wantErr(t, r, "daemon_recovering")
 		close(gate)
 		h.awaitVerified(L)
@@ -389,7 +389,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 
 	t.Run("step 7 seam: phase A reads first, then one transaction", func(t *testing.T) {
 		h := newHarness(t)
-		h.open("faro", 600)
+		h.open("client-a", 600)
 		h.stop()
 		h.openStore()
 		ep := h.dbInt("SELECT max(epoch) FROM daemon_starts")

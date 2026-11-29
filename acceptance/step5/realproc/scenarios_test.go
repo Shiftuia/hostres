@@ -21,7 +21,7 @@ import (
 // TestRealS2a: expiry before confirm. The late unit re-creates the slice, and its confirm is denied.
 func TestRealS2a(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 10)
+	f := h.open("client-a", 10)
 	l := h.acquire(f, "work", 2, 0)
 	g := h.open("adhoc", 600)
 	m := h.submit(g, "work", 11, 0, "none")
@@ -45,7 +45,7 @@ func TestRealS2a(t *testing.T) {
 // TestRealS2b: confirm before expiry, then drain until the slice empties.
 func TestRealS2b(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 10)
+	f := h.open("client-a", 10)
 	l := h.acquire(f, "work", 2, 0)
 	g := h.open("adhoc", 600)
 	m := h.submit(g, "work", 11, 0, "none")
@@ -80,7 +80,7 @@ func TestRealS2b(t *testing.T) {
 // defaults. The confirm answers 503 until phase B has restored and verified the limits.
 func TestRealS15Step3(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, "work", 2, 512)
 	h.stop()
 	if out, err := systemctl("stop", l.slice); err != nil {
@@ -130,9 +130,9 @@ func TestRealS15Step3(t *testing.T) {
 // TestRealS1RunInsideLease: S-1 step 3, a wrapper inside W asks for the GPU through hostres run.
 func TestRealS1RunInsideLease(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	w := h.acquire(f, "work", 8, 0)
-	v := h.open("variants", 600)
+	v := h.open("client-c", 600)
 	i := h.submit(v, "interactive", 6, 0, "exclusive")
 	if got := h.state(i.id); got != "queued" {
 		t.Fatalf("I is %s, want queued (the pilot host has a GPU)", got)

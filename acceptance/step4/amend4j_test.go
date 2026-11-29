@@ -12,7 +12,7 @@ import (
 // detached StopUnit is in flight. That operation still owns its cleanup hold.
 func TestCancelDuringDetachedStopReleasesHold(t *testing.T) {
 	h := newHarness(t)
-	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	v, g := h.open("client-c", 600), h.open("client-b", 600)
 	stop := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(stop) })
 	defer resume()
@@ -42,10 +42,10 @@ func TestCancelDuringDetachedStopReleasesHold(t *testing.T) {
 
 func TestExpiryReportedDuringRecoverySurvivesAnotherRestart(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 10)
+	f := h.open("client-a", 10)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "exclusive"))
 	id := str(t, l, "lease_id")
-	g := h.open("video-studio", 600)
+	g := h.open("client-b", 600)
 	waiter := h.submitOK(g, leaseReq("Q", "prod", 1, 0, "exclusive", "wait_timeout_s", 5))
 	wantState(t, waiter, "queued", "")
 	before := h.maxEventSeq()
@@ -81,7 +81,7 @@ func TestExpiryReportedDuringRecoverySurvivesAnotherRestart(t *testing.T) {
 // INV-16
 func TestTerminalWarningSurvivesUnreadablePSI(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 1024, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	requireThrottleReceiptInSameCommit(t, h)
@@ -117,7 +117,7 @@ func TestTerminalPopulationRecheckedBeforeFreeingGPU(t *testing.T) {
 				if op == "expiry" {
 					ttl = 10
 				}
-				f, g := h.open("faro", ttl), h.open("video-studio", 600)
+				f, g := h.open("client-a", ttl), h.open("client-b", 600)
 				l := h.acquire(f, leaseReq("L", "work", 2, 0, "exclusive"))
 				id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 				next := h.submitOK(g, leaseReq("next", "prod", 1, 0, "exclusive"))
@@ -181,7 +181,7 @@ func TestPinnedPlacementCannotCrossReverification(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replay=%t", replay), func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			l := h.acquire(f, leaseReq("L", "work", 2, 0, "none"))
 			id := str(t, l, "lease_id")
 			slice := h.placeIn(l, "payload.scope")
@@ -237,7 +237,7 @@ func TestPinnedPlacementCannotCrossReverification(t *testing.T) {
 // second. Its replacement needs fresh D-Bus properties before reclaim_done.
 func TestPhaseBWaitsForDirtySliceVerification(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 0, "none"))
 	m := h.acquire(f, leaseReq("M", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
@@ -304,7 +304,7 @@ func TestPhaseBWaitsForDirtySliceVerification(t *testing.T) {
 // arrives, a populated replacement needs the GPU charge.
 func TestLateStopJobKeepsReplacementCharged(t *testing.T) {
 	h := newHarness(t)
-	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	v, g := h.open("client-c", 600), h.open("client-b", 600)
 	job := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(job) })
 	defer resume()
@@ -343,7 +343,7 @@ func TestLargeInspectionsCommitAcrossTurns(t *testing.T) {
 	for _, phase := range []string{"periodic", "recovery"} {
 		t.Run(phase, func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			var units []string
 			paths := make(map[string]bool)
 			for i := range leases {
@@ -394,7 +394,7 @@ func TestLargeInspectionsCommitAcrossTurns(t *testing.T) {
 // neither a lease nor an outstanding operation to own a per-slice fence.
 func TestRetiredSliceDoesNotKeepGenerationHistory(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	mark := h.host.mark()
@@ -415,7 +415,7 @@ func TestRetiredSliceDoesNotKeepGenerationHistory(t *testing.T) {
 // The terminal path must take the counter sample in its own writer turn.
 func TestFinalUsageReadBelongsToWriter(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	read := h.host.gateCgroupRead(slicePath(slice) + "/cpu.stat")

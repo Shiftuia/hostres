@@ -76,12 +76,12 @@ func TestPeerBoundOpen(t *testing.T) {
 	}
 	t.Run("tenant rule still applies", func(t *testing.T) {
 		h := newHarness(t, slotsMode())
-		body := openBody("faro", 60, true)
-		body["tenant_token"] = variantsToken
+		body := openBody("client-a", 60, true)
+		body["tenant_token"] = clientCToken
 		if r := h.openRaw(body); r.status != http.StatusUnauthorized {
 			t.Fatalf("bind_peer open with a wrong tenant token: %v, want 401 (FR-2)", r)
 		}
-		s := h.open("faro", 60, true)
+		s := h.open("client-a", 60, true)
 		if got := h.sessionState(s.id); got != "active" {
 			t.Fatalf("session %s", got)
 		}

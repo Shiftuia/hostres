@@ -111,7 +111,7 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 		t.Fatal("lock_delay_until must be null in cgroup mode")
 	}
 
-	f := h.open("video-studio", 600)
+	f := h.open("client-b", 600)
 	for _, c := range []struct {
 		class           string
 		cpu, mem        int
@@ -197,10 +197,10 @@ func TestSeamRuleHook(t *testing.T) {
 // call the heartbeat would hang: S-3 step 3 checks that.
 func TestLeaseLifecyclePortBoundaries(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 512, "none"))
 	L := str(t, l, "lease_id")
-	slice := h.placeIn(l, "faro-run.service")
+	slice := h.placeIn(l, "client-a-run.service")
 	callerReads := h.host.countProcReads(strconv.Itoa(selfPID) + "/cgroup")
 	if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 		t.Fatalf("confirm: exit %d", code)
@@ -212,7 +212,7 @@ func TestLeaseLifecyclePortBoundaries(t *testing.T) {
 		t.Fatalf("release: %v", r)
 	}
 	mark := h.host.mark()
-	h.host.unitExits(slice, "faro-run.service")
+	h.host.unitExits(slice, "client-a-run.service")
 	h.awaitState(f, L, "released")
 	if len(h.host.cgReadsSince(mark, slicePath(slice)+"/memory.peak")) != 1 {
 		t.Fatal("the receipt was not read from CgroupFS once")

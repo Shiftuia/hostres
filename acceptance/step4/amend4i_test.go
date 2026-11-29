@@ -12,7 +12,7 @@ import (
 
 func TestLateHeartbeatCannotRenewTTLUnderRecovery(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 10)
+	f := h.open("client-a", 10)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id := str(t, l, "lease_id")
 	h.restartDown(time.Second)
@@ -43,7 +43,7 @@ func TestLateHeartbeatCannotRenewTTLUnderRecovery(t *testing.T) {
 
 func TestTerminalReleaseRecordsThrottleAfterPhaseBSample(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	id := str(t, l, "lease_id")
 	slice := h.placeIn(l, "payload.scope")
@@ -119,7 +119,7 @@ func requireThrottleReceiptInSameCommit(t *testing.T, h *harness) {
 // INV-7
 func TestCancelledPreparationRetainsChargeUntilCleanup(t *testing.T) {
 	h := newHarness(t)
-	v := h.open("variants", 600)
+	v := h.open("client-c", 600)
 	id, slice, submitted, resumePrep := cancelPreparingLease(t, h, v, 1024)
 	h.wantCapacityCharge(4, 1024, id)
 
@@ -142,7 +142,7 @@ func TestCancelledPreparationRetainsChargeUntilCleanup(t *testing.T) {
 
 func TestStaleReconcileKeepsNewGPUOrphanCharge(t *testing.T) {
 	h := newHarness(t)
-	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	v, g := h.open("client-c", 600), h.open("client-b", 600)
 	holder := h.acquire(v, leaseReq("holder", "work", 1, 0, "exclusive"))
 	queued := h.submitOK(g, leaseReq("L", "prod", 4, 0, "exclusive"))
 	wantState(t, queued, "queued", "")
@@ -208,7 +208,7 @@ func TestStaleReconcileKeepsNewGPUOrphanCharge(t *testing.T) {
 
 func TestRevokeDuringSliceReplacementReturnsResetReceipt(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	id := str(t, l, "lease_id")
 	slice := h.placeIn(l, "original.scope")

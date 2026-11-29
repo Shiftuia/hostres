@@ -130,7 +130,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 
 	t.Run("the slice is populated", func(t *testing.T) {
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		before := h.maxEventSeq()
 		_, slice, mark := failClosed(t, h, g, v, jobPlan{}, func(slice string) {
 			h.host.placeUnit(slice, "stray.scope") // systemd-run --slice=<L's slice> by a same-uid process
@@ -145,7 +145,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 
 	t.Run("cgroup.events is unreadable", func(t *testing.T) {
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		before := h.maxEventSeq()
 		_, slice, mark := failClosed(t, h, g, v, jobPlan{}, func(slice string) {
 			h.host.setUnreadable(slice, "cgroup.events")
@@ -164,7 +164,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 
 	t.Run("StopUnit keeps failing", func(t *testing.T) {
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		before := h.maxEventSeq()
 		h.host.setFailStop(true)
 		L, slice, mark := failClosed(t, h, g, v, jobPlan{}, nil)
@@ -205,8 +205,8 @@ func TestCrashOnlyFailedCommit(t *testing.T) {
 		h := newStoppedHarness(t)
 		h.clk.setDeaf()
 		h.start()
-		v := h.open("variants", 600)
-		s2 := h.open("faro", 10)
+		v := h.open("client-c", 600)
+		s2 := h.open("client-a", 10)
 		gate := make(chan struct{})
 		h.host.queuePlan(jobPlan{gate: gate})
 		mark := h.host.mark()
@@ -247,10 +247,10 @@ func TestCrashOnlyFailedCommit(t *testing.T) {
 		h := newStoppedHarness(t)
 		h.clk.setDeaf()
 		h.start()
-		g := h.open("video-studio", 600)
-		v := h.open("variants", 600)
+		g := h.open("client-b", 600)
+		v := h.open("client-c", 600)
 		h.acquire(g, leaseReq("W", "work", 6, 0, "none"))
-		s2 := h.open("faro", 10)
+		s2 := h.open("client-a", 10)
 		stopGate := make(chan struct{})
 		h.host.setFailSet(true) // wrong props cannot be corrected: preparation fails closed into cleanup hold
 		h.host.queuePlan(jobPlan{wrongProps: true, stopGate: stopGate})
@@ -303,7 +303,7 @@ func TestCrashOnlyFailedCommit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
-			g, v := h.open("video-studio", 600), h.open("variants", 600)
+			g, v := h.open("client-b", 600), h.open("client-c", 600)
 			h.acquire(g, leaseReq("W", "work", 6, 0, "none"))
 			inspectGate := make(chan struct{})
 			h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate})
@@ -357,7 +357,7 @@ func TestCrashOnlyFailedCommit(t *testing.T) {
 	t.Run("repeated StopUnit failures with an alert pending", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		h.host.setFailStop(true)
 		L, slice, mark := failClosed(t, h, g, v, jobPlan{}, nil)
 		h.host.awaitNthCall(t, mark, "StopUnit", slice, 1)
@@ -396,7 +396,7 @@ func TestCrashOnlyFailedCommit(t *testing.T) {
 	t.Run("try-once with a hold", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		h.acquire(g, leaseReq("W", "work", 6, 0, "none"))
 		inspectGate, stopGate := make(chan struct{}), make(chan struct{})
 		h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate, stopGate: stopGate})
@@ -479,7 +479,7 @@ func (h *harness) makeChargedOrphan(s sess, requestID string, cpu int, gpu strin
 func TestOrphanKeepsCapacityCharge(t *testing.T) {
 	t.Run("after a same-boot restart", func(t *testing.T) {
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		slice := h.makeGPUOrphan(v)
 
 		h.restart(time.Second)
@@ -532,7 +532,7 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 
 	t.Run("while empty orphan StopUnit fails during live reconcile", func(t *testing.T) {
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		slice := h.makeGPUOrphan(v)
 		g2 := h.submitOK(g, leaseReq("G2", "prod", 1, 0, "exclusive"))
 		G2 := str(t, g2, "lease_id")
@@ -591,10 +591,10 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 // pinned rules 14, 21.
 func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	L := str(t, l, "lease_id")
-	slice := h.placeIn(l, "faro-run.service")
+	slice := h.placeIn(l, "client-a-run.service")
 	if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 		t.Fatalf("confirm: exit %d", code)
 	}
@@ -605,7 +605,7 @@ func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 
 	// Both watch notifications are lost: high grows and the last process exits before the 10 s reinspection.
 	h.host.growMemEventsUnseen(slice, 5, 0, 0, int64(1100*mib))
-	h.host.unitExitsUnseen(slice, "faro-run.service")
+	h.host.unitExitsUnseen(slice, "client-a-run.service")
 
 	h.clk.Advance(10 * time.Second) // periodic authoritative reinspection
 	lv := h.awaitState(f, L, "released")
@@ -627,7 +627,7 @@ func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 func TestTryOnceUnderCleanupHold(t *testing.T) {
 	t.Run("try-once fails closed under a hold", func(t *testing.T) {
 		h := newHarness(t)
-		g, v := h.open("video-studio", 600), h.open("variants", 600)
+		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		h.acquire(g, leaseReq("W", "work", 6, 0, "none"))
 		inspectGate, stopGate := make(chan struct{}), make(chan struct{})
 		h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate, stopGate: stopGate})
@@ -665,7 +665,7 @@ func TestTryOnceUnderCleanupHold(t *testing.T) {
 
 	t.Run("a preparation waits for the stop of its own slice", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
+		v := h.open("client-c", 600)
 		stopGate := make(chan struct{})
 		h.host.setFailSet(true) // wrong properties cannot be corrected: preparation fails closed and stops its slice
 		h.host.queuePlan(jobPlan{wrongProps: true, stopGate: stopGate})
@@ -701,7 +701,7 @@ func TestTryOnceUnderCleanupHold(t *testing.T) {
 // instead of overwriting it, so the throttle alert is raised, and raised only once.
 func TestMemEventsBaselineSurvivesRescan(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	l2 := h.acquire(f, leaseReq("L2", "work", 1, 512, "none"))
 	L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")

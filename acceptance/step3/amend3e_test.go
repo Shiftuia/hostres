@@ -229,7 +229,7 @@ func TestHeartbeatResponseCarriesTheSessionTTL(t *testing.T) {
 	}
 	var all []opened
 	for _, ttl := range []int{10, 300, 600} {
-		all = append(all, opened{h.open("faro", ttl), int64(ttl)})
+		all = append(all, opened{h.open("client-a", ttl), int64(ttl)})
 	}
 	ad := h.do(clientSocket, "POST", "/v1/sessions", "", "session-open.schema.json",
 		map[string]any{"tenant": "adhoc", "holder": "script"}, "session.schema.json")
@@ -285,7 +285,7 @@ func TestClientResumedSessionHeartbeatsAtItsTTL(t *testing.T) {
 	for _, ttl := range []int{10, 300} {
 		t.Run(fmt.Sprintf("ttl_s=%d", ttl), func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", ttl)
+			f := h.open("client-a", ttl)
 			L := str(t, h.submitOK(f, leaseReq("held", "work", 1, 0, "none")), "lease_id")
 			p := newProxy(t, h)
 			c, err := client.New(client.Options{Endpoint: p.endpoint(), Clock: h.clk.as(clientOwner)})
@@ -355,11 +355,11 @@ func TestClientRetryAfterDelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := h.dbInt("SELECT count(*) FROM sessions")
-		tok := contractv1.Secret(tenantTokens["faro"])
+		tok := contractv1.Secret(tenantTokens["client-a"])
 		var s *client.Session
 		d := newDriver(t, h.clk, true) // a backoff wait, if any, is driven, so a blind retry shows as a 2nd request
 		d.start(func() (err error) {
-			s, err = c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: "faro", Holder: "faro", TTLS: 300, TenantToken: &tok})
+			s, err = c.OpenSession(ctxT(t), contractv1.SessionOpen{Tenant: "client-a", Holder: "client-a", TTLS: 300, TenantToken: &tok})
 			return err
 		})
 		d.until(nil)
@@ -380,7 +380,7 @@ func TestClientRetryAfterDelivery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := openFaro(t, c, 300)
+		s := openClientA(t, c, 300)
 		l, err := s.Submit(ctxT(t), work("rel", 2))
 		if err != nil || l.View().State != contractv1.LeaseStateGranted {
 			t.Fatalf("Submit: %+v, %v", l, err)
@@ -404,7 +404,7 @@ func TestClientRetryAfterDelivery(t *testing.T) {
 		if n := h.dbInt("SELECT count(*) FROM events WHERE kind = 'lease_released' AND lease_id = ?", l.ID().String()); n != 1 {
 			t.Fatalf("%d lease_released events, want exactly 1 committed outcome", n)
 		}
-		v := h.getLease(sess{id: s.ID().String(), secret: s.Secret(), tenant: "faro"}, l.ID().String())
+		v := h.getLease(sess{id: s.ID().String(), secret: s.Secret(), tenant: "client-a"}, l.ID().String())
 		wantState(t, v, "released", "client_release")
 		if v["outcome"] != "success" {
 			t.Fatalf("lease outcome %v, want success", v["outcome"])

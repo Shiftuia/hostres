@@ -41,8 +41,8 @@ func opsOn(calls []sdCall) []string {
 func TestS3LostDBusReply(t *testing.T) {
 	t.Run("S-3 inspection decides", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
-		o := h.open("video-studio", 600)
+		v := h.open("client-c", 600)
+		o := h.open("client-b", 600)
 		x := h.acquire(o, leaseReq("X", "work", 1, 0, "none"))
 		h.host.queuePlan(jobPlan{loseReply: true}) // step 1
 		mark, before := h.host.mark(), h.maxEventSeq()
@@ -94,7 +94,7 @@ func TestS3LostDBusReply(t *testing.T) {
 
 	t.Run("3b wrong properties are corrected", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
+		v := h.open("client-c", 600)
 		h.host.queuePlan(jobPlan{loseReply: true, wrongProps: true})
 		mark := h.host.mark()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 4096, "none"))
@@ -115,7 +115,7 @@ func TestS3LostDBusReply(t *testing.T) {
 
 	t.Run("3c no slice: enforcement_unavailable, retry after 5 s", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
+		v := h.open("client-c", 600)
 		h.host.queuePlan(jobPlan{loseReply: true, noUnit: true})
 		mark, before := h.host.mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
@@ -147,7 +147,7 @@ func TestS3LostDBusReply(t *testing.T) {
 
 	t.Run("3d release during the wait", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
+		v := h.open("client-c", 600)
 		h.host.queuePlan(jobPlan{loseReply: true})
 		mark, before := h.host.mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
@@ -170,8 +170,8 @@ func TestS3LostDBusReply(t *testing.T) {
 
 	t.Run("3e a leftover slice is adopted; the live rule skips a slice in preparation", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
-		g := h.open("video-studio", 600)
+		v := h.open("client-c", 600)
+		g := h.open("client-b", 600)
 		w := h.acquire(g, leaseReq("W", "work", 12, 0, "none"))
 		L := str(t, h.submitOK(v, leaseReq("L", "work", 4, 0, "none")), "lease_id")
 		slice := leaseSlice("work", L)
@@ -208,9 +208,9 @@ func TestS3LostDBusReply(t *testing.T) {
 	// starts, until that StopUnit succeeds. The submit reply does not wait for the cleanup.
 	t.Run("3f inspection cannot finish in the bound: fail closed", func(t *testing.T) {
 		h := newHarness(t)
-		g := h.open("video-studio", 600)
+		g := h.open("client-b", 600)
 		h.acquire(g, leaseReq("W", "work", 6, 0, "none"))
-		v := h.open("variants", 600)
+		v := h.open("client-c", 600)
 		inspectGate, stopGate := make(chan struct{}), make(chan struct{})
 		h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate, stopGate: stopGate})
 		mark, before := h.host.mark(), h.maxEventSeq()
@@ -267,7 +267,7 @@ func TestS3LostDBusReply(t *testing.T) {
 	// timed_out(wait_timeout), with enforcement_unavailable as its last wait reason. It is never prepared again.
 	t.Run("3g a failed try-once preparation ends timed_out", func(t *testing.T) {
 		h := newHarness(t)
-		v := h.open("variants", 600)
+		v := h.open("client-c", 600)
 		h.host.queuePlan(jobPlan{noUnit: true})
 		mark, before := h.host.mark(), h.maxEventSeq()
 		r := h.submit(v, leaseReq("T", "work", 1, 0, "none", "wait_timeout_s", 0))
@@ -296,7 +296,7 @@ func TestS3LostDBusReply(t *testing.T) {
 // pinned rule 20.
 func TestS4FailedGrantCommit(t *testing.T) {
 	h := newHarness(t)
-	v := h.open("variants", 600)
+	v := h.open("client-c", 600)
 	gate := make(chan struct{})
 	h.host.queuePlan(jobPlan{gate: gate})
 	mark := h.host.mark()
@@ -355,8 +355,8 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 	hold := jobPlan{holdJob: 8 * time.Second}
 	setup := func(t *testing.T, plans ...jobPlan) (*harness, sess, sess, string, <-chan reply) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
-		s := h.open("video-studio", 600)
+		f := h.open("client-a", 600)
+		s := h.open("client-b", 600)
 		h.host.queuePlan(plans...)
 		mark := h.host.mark()
 		subA := h.submitAsync(f, leaseReq("A", "work", 1, 0, "none"))

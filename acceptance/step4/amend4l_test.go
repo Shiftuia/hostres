@@ -77,7 +77,7 @@ func TestPhaseBFinishesAfterDirtyMarkOnMissingDrain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			d := h.startDrain(f, "D", 1, 0, "none")
 			h.stop()
 			h.host.unitExitsUnseen(d.slice, d.unit) // an empty slice; the first inspection still finds it listed
@@ -120,7 +120,7 @@ func TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
 	for _, phase := range []string{"first pass after recovery", "periodic pass"} {
 		t.Run(phase, func(t *testing.T) {
 			h := newHarness(t)
-			f, v := h.open("faro", 600), h.open("variants", 600)
+			f, v := h.open("client-a", 600), h.open("client-c", 600)
 			a := h.startDrain(f, "A", 1, 0, "exclusive")
 			h.clk.Advance(time.Millisecond)
 			b := h.startDrain(f, "B", 0, 16, "none")
@@ -202,7 +202,7 @@ func TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
 func TestFirstSteadyStatePassReleasesEveryEmptyDrain(t *testing.T) {
 	const drains = 12 // above any per-turn batch the daemon may keep for steady state
 	h := newHarness(t)
-	f, v := h.open("faro", 600), h.open("variants", 600)
+	f, v := h.open("client-a", 600), h.open("client-c", 600)
 	var all []emptyDrain
 	for i := range drains - 1 {
 		h.clk.Advance(time.Millisecond) // lease ids order by creation time
@@ -242,7 +242,7 @@ func TestFirstSteadyStatePassReleasesEveryEmptyDrain(t *testing.T) {
 // D-Bus still reports the configured limits, and restarts with D-Bus down.
 func kernelMismatchSetup(t *testing.T) (h *harness, id, slice string, epoch int64, before int64) {
 	h = newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	id, slice = str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	h.stop()
@@ -286,10 +286,10 @@ func TestPhaseBCorrectsKernelLimitMismatchOnce(t *testing.T) {
 // confirm needs a descendant (root/rel/ prefix).
 func TestConfirmRejectsTheExactSlicePath(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	h.host.placeUnit(slice, "faro-run.service") // the slice is populated, by a child
+	h.host.placeUnit(slice, "client-a-run.service") // the slice is populated, by a child
 
 	h.host.setCaller(sliceCgroup(slice)) // the slice's own path
 	before := h.maxEventSeq()
@@ -302,6 +302,6 @@ func TestConfirmRejectsTheExactSlicePath(t *testing.T) {
 		t.Fatalf("a not_placed confirm changed L: %s", dump(lv))
 	}
 
-	h.host.setCaller(sliceCgroup(slice) + "/faro-run.service")
+	h.host.setCaller(sliceCgroup(slice) + "/client-a-run.service")
 	ok2xx(t, h.confirm(id), "confirm from a descendant of the slice")
 }

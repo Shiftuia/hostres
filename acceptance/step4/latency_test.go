@@ -21,13 +21,13 @@ func onRequestWritten(signal func()) context.Context {
 // property reply. No synthetic sleep or fake-clock time enters the measurement.
 func TestGrantP99DuringCloseAndRescan(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	sentinel := h.acquire(f, leaseReq("scan", "work", 1, 0, "none"))
 	unit := str(t, sentinel, "grant", "slice")
 	const samples = 100
 	var times []time.Duration
 	for i := range samples {
-		closer := h.open("video-studio", 600)
+		closer := h.open("client-b", 600)
 		h.acquire(closer, leaseReq("closing", "work", 1, 0, "none"))
 		request := leaseReq(fmt.Sprint(i), "work", 1, 0, "none")
 		times = append(times, grantDuringCloseAndRescan(t, h, unit, f, closer, request))

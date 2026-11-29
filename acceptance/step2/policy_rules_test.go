@@ -20,11 +20,11 @@ var (
 	work        = contractv1.ClassWork
 	bg          = contractv1.ClassBg
 	// Tenants are free strings. Untyped constants compile whatever type policy.Need.Tenant has.
-	variants = "variants"
-	faro     = "faro"
-	studio   = "video-studio"
-	adhoc    = "adhoc"
-	reports  = "reports" // a made-up tenant: hostres knows no service names
+	clientC = "client-c"
+	clientA = "client-a"
+	clientB = "client-b"
+	adhoc   = "adhoc"
+	reports = "reports" // a made-up tenant: hostres knows no service names
 )
 
 func grantedIDs(d policy.Decisions) []string {
@@ -67,7 +67,7 @@ func TestAdmit(t *testing.T) {
 	base := newWorld(t, contractv1.ModeSlots).s
 	base.CPUCapacity = 6
 	base.MemBudgetMiB = 8_192
-	base.Charged = []policy.Charged{{ID: "H", Seq: 1, Need: need(work, faro, 6, 8_192, true)}}
+	base.Charged = []policy.Charged{{ID: "H", Seq: 1, Need: need(work, clientA, 6, 8_192, true)}}
 	noGPU := base
 	noGPU.HasGPU = false
 	cases := []struct {
@@ -76,17 +76,17 @@ func TestAdmit(t *testing.T) {
 		n    policy.Need
 		want *contractv1.EndReason
 	}{
-		{"fits capacity even though all of it is charged", base, need(work, faro, 6, 8_192, true), nil},
-		{"cpu above C", base, need(work, faro, 7, 0, false), ptr(contractv1.EndReasonInfeasible)},
-		{"mem above B", base, need(prod, studio, 1, 8_193, false), ptr(contractv1.EndReasonInfeasible)},
+		{"fits capacity even though all of it is charged", base, need(work, clientA, 6, 8_192, true), nil},
+		{"cpu above C", base, need(work, clientA, 7, 0, false), ptr(contractv1.EndReasonInfeasible)},
+		{"mem above B", base, need(prod, clientB, 1, 8_193, false), ptr(contractv1.EndReasonInfeasible)},
 		{"GPU on a host without one", noGPU, need(bg, adhoc, 0, 0, true), ptr(contractv1.EndReasonInfeasible)},
 		{"GPU-less request on a host without one", noGPU, need(bg, adhoc, 1, 0, false), nil},
-		{"interactive from variants", base, need(interactive, variants, 2, 1_024, true), nil},
-		{"interactive from faro", base, need(interactive, faro, 1, 0, false), nil},
-		{"interactive from video-studio", base, need(interactive, studio, 1, 0, false), nil},
+		{"interactive from client-c", base, need(interactive, clientC, 2, 1_024, true), nil},
+		{"interactive from client-a", base, need(interactive, clientA, 1, 0, false), nil},
+		{"interactive from client-b", base, need(interactive, clientB, 1, 0, false), nil},
 		{"interactive from a made-up tenant", base, need(interactive, reports, 1, 0, false), nil},
 		{"interactive from adhoc", base, need(interactive, adhoc, 1, 0, false), ptr(contractv1.EndReasonClassNotAllowed)},
-		{"variants may use other classes", base, need(bg, variants, 1, 0, false), nil},
+		{"client-c may use other classes", base, need(bg, clientC, 1, 0, false), nil},
 	}
 	for _, c := range cases {
 		got := policy.Admit(cloneSnapshot(c.s), c.n)
@@ -139,13 +139,13 @@ func TestRankAndWeights(t *testing.T) {
 // slice order; inside a class the first to fit is granted first.
 func TestQueueOrderClassThenSeq(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("H", need(work, faro, 12, 0, false), nil)
+	w.hold("H", need(work, clientA, 12, 0, false), nil)
 	w.submit("bg1", need(bg, adhoc, 2, 0, false), nil)
-	w.submit("work1", need(work, faro, 2, 0, false), nil)
-	w.submit("prod1", need(prod, studio, 2, 0, false), nil)
-	w.submit("work2", need(work, faro, 2, 0, false), nil)
-	w.submit("int1", need(interactive, variants, 2, 0, false), nil)
-	w.submit("prod2", need(prod, faro, 2, 0, false), nil)
+	w.submit("work1", need(work, clientA, 2, 0, false), nil)
+	w.submit("prod1", need(prod, clientB, 2, 0, false), nil)
+	w.submit("work2", need(work, clientA, 2, 0, false), nil)
+	w.submit("int1", need(interactive, clientC, 2, 0, false), nil)
+	w.submit("prod2", need(prod, clientA, 2, 0, false), nil)
 	var order []string
 	for _, wt := range w.last.Waits {
 		order = append(order, wt.LeaseID)
@@ -167,13 +167,13 @@ func TestQueueOrderClassThenSeq(t *testing.T) {
 // first, in the same pass.
 func TestSafeFirstFitAndInteractiveReservation(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("W", need(work, faro, 8, 0, false), nil)
-	w.submit("I", need(interactive, variants, 6, 6_144, true), nil)
+	w.hold("W", need(work, clientA, 8, 0, false), nil)
+	w.submit("I", need(interactive, clientC, 6, 6_144, true), nil)
 	r := primary(t, w, "I")
 	if r.Reason != cpuC || r.ShortBy == nil || *r.ShortBy != 2 || !equalStrings(r.BlockedBy, []string{"W"}) {
 		t.Errorf("I primary = %s, want cpu_capacity short_by 2 blocked_by [W]", show(r))
 	}
-	w.submit("M", need(work, faro, 0, 1_024, false), nil)
+	w.submit("M", need(work, clientA, 0, 1_024, false), nil)
 	w.submit("G", need(bg, adhoc, 0, 0, true), nil)
 	w.submit("C", need(bg, adhoc, 2, 0, false), nil)
 	for id, kind := range map[string]contractv1.Resource{"M": contractv1.ResourceMem, "G": contractv1.ResourceGPU, "C": contractv1.ResourceCPU} {
@@ -194,12 +194,12 @@ func TestSafeFirstFitAndInteractiveReservation(t *testing.T) {
 // reserved_for_earlier.
 func TestFirstFitPassesABlockedRequest(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("H", need(work, faro, 0, 0, true), nil) // holds the GPU
-	w.submit("P", need(prod, studio, 2, 0, true), nil)
+	w.hold("H", need(work, clientA, 0, 0, true), nil) // holds the GPU
+	w.submit("P", need(prod, clientB, 2, 0, true), nil)
 	if r := primary(t, w, "P"); r.Reason != contractv1.WaitReasonGPUHeld || !equalStrings(r.BlockedBy, []string{"H"}) {
 		t.Errorf("P primary %s, want gpu_held blocked_by [H]", show(r))
 	}
-	d := w.submit("X", need(work, faro, 10, 0, false), nil)
+	d := w.submit("X", need(work, clientA, 10, 0, false), nil)
 	if got := grantedIDs(d); !slices.Equal(got, []string{"X"}) {
 		t.Errorf("granted %v, want [X]: it needs only cpu, which P fits on", got)
 	}
@@ -214,12 +214,12 @@ func TestFirstFitPassesABlockedRequest(t *testing.T) {
 // INV-6
 func TestCPUCapacityNoOvercommit(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("H", need(work, faro, 8, 0, false), nil)
-	d := w.submit("A", need(work, faro, 4, 0, false), nil)
+	w.hold("H", need(work, clientA, 8, 0, false), nil)
+	d := w.submit("A", need(work, clientA, 4, 0, false), nil)
 	if got := grantedIDs(d); !slices.Equal(got, []string{"A"}) {
 		t.Fatalf("granted %v, want [A] (8 + 4 = 12 = C)", got)
 	}
-	w.submit("B", need(work, faro, 1, 0, false), nil)
+	w.submit("B", need(work, clientA, 1, 0, false), nil)
 	if r := primary(t, w, "B"); r.Reason != cpuC || r.ShortBy == nil || *r.ShortBy != 1 || !equalStrings(r.BlockedBy, []string{"H", "A"}) {
 		t.Errorf("B primary %s, want cpu_capacity short_by 1 blocked_by [H A] (holder seq order)", show(r))
 	}
@@ -228,7 +228,7 @@ func TestCPUCapacityNoOvercommit(t *testing.T) {
 		t.Fatal("B was not granted after A ended")
 	}
 	w.s.CPUCapacity = 6 // switch lowered below the 9 tokens charged
-	w.submit("C", need(work, faro, 1, 0, false), nil)
+	w.submit("C", need(work, clientA, 1, 0, false), nil)
 	if r := primary(t, w, "C"); r.Reason != cpuC || r.ShortBy == nil || *r.ShortBy != 4 {
 		t.Errorf("C primary %s, want cpu_capacity short_by 4 (need 1, free 6 − 9 = −3)", show(r))
 	}
@@ -246,8 +246,8 @@ func TestMemoryBudgetAndLiveFloor(t *testing.T) {
 	w.s.MemAvailableMiB = 7_000
 	w.s.MemLiveFloorMiB = 2_048
 	w.s.Paused[work] = true
-	w.submit("A", need(work, faro, 0, 3_000, false), nil)
-	w.submit("B", need(work, faro, 0, 3_000, false), nil)
+	w.submit("A", need(work, clientA, 0, 3_000, false), nil)
+	w.submit("B", need(work, clientA, 0, 3_000, false), nil)
 	w.s.Paused[work] = false
 	d := w.pass()
 	if got := grantedIDs(d); !slices.Equal(got, []string{"A"}) {
@@ -257,7 +257,7 @@ func TestMemoryBudgetAndLiveFloor(t *testing.T) {
 		t.Errorf("B primary %s, want mem_live_floor on mem", show(r))
 	}
 	w.s.MemAvailableMiB = 9_000 // the next reading after A started
-	w.submit("C", need(work, faro, 0, 5_000, false), nil)
+	w.submit("C", need(work, clientA, 0, 5_000, false), nil)
 	if r, ok := hasReason(w.waitOf("C").Reasons, contractv1.WaitReasonMemCapacity); !ok || r.ShortBy == nil || *r.ShortBy != 1_000 {
 		t.Errorf("C reasons %s, want mem_capacity short_by 1000 (B = 10000, 3000 + 3000 charged after B)", showAll(w.waitOf("C").Reasons))
 	}
@@ -272,9 +272,9 @@ func TestMemoryBudgetAndLiveFloor(t *testing.T) {
 func TestExclusiveGPU(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.at(1_000)
-	w.hold("H", need(prod, studio, 2, 0, true), ptr(600))
+	w.hold("H", need(prod, clientB, 2, 0, true), ptr(600))
 	w.at(5_000)
-	d := w.submit("V", need(interactive, variants, 2, 2_048, true), nil)
+	d := w.submit("V", need(interactive, clientC, 2, 2_048, true), nil)
 	if len(d.Granted) != 0 {
 		t.Fatalf("granted %v while the GPU is held", grantedIDs(d))
 	}
@@ -285,7 +285,7 @@ func TestExclusiveGPU(t *testing.T) {
 	if r.EtaMs == nil || *r.EtaMs != 1_000+600_000 {
 		t.Errorf("V gpu_held eta = %s, want H's grant + max_hold_s = %d", showN(r.EtaMs), 1_000+600_000)
 	}
-	w.submit("Q", need(work, faro, 0, 0, true), nil)
+	w.submit("Q", need(work, clientA, 0, 0, true), nil)
 	d = w.release("H")
 	if got := grantedIDs(d); !slices.Equal(got, []string{"V"}) {
 		t.Errorf("after H ends, granted %v, want only V (Q waits gpu_held behind V)", got)
@@ -300,11 +300,11 @@ func TestExclusiveGPU(t *testing.T) {
 func TestGPULockDelaySlotsOnly(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.s.GPULockDelayUntilMs = 15_000
-	w.submit("G", need(work, faro, 1, 0, true), nil)
+	w.submit("G", need(work, clientA, 1, 0, true), nil)
 	if r := primary(t, w, "G"); r.Reason != contractv1.WaitReasonGPULockDelay {
 		t.Errorf("G primary %s, want gpu_lock_delay", r.Reason)
 	}
-	d := w.submit("N", need(work, faro, 1, 0, false), nil)
+	d := w.submit("N", need(work, clientA, 1, 0, false), nil)
 	if !slices.Equal(grantedIDs(d), []string{"N"}) {
 		t.Errorf("granted %v, want [N]: the lock delay holds only the GPU", grantedIDs(d))
 	}
@@ -315,7 +315,7 @@ func TestGPULockDelaySlotsOnly(t *testing.T) {
 
 	c := newWorld(t, contractv1.ModeCgroup)
 	c.s.GPULockDelayUntilMs = 15_000
-	if d := c.submit("G", need(work, faro, 1, 0, true), nil); d.Prepare != "G" {
+	if d := c.submit("G", need(work, clientA, 1, 0, true), nil); d.Prepare != "G" {
 		t.Errorf("cgroup mode: picked %q, want G (no lock delay in cgroup mode)", d.Prepare)
 	}
 }
@@ -324,8 +324,8 @@ func TestGPULockDelaySlotsOnly(t *testing.T) {
 // interactive_tenant_limit.
 func TestInteractiveTenantLimit(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("V1", need(interactive, variants, 2, 0, false), nil)
-	d := w.submit("V2", need(interactive, variants, 2, 0, false), nil)
+	w.hold("V1", need(interactive, clientC, 2, 0, false), nil)
+	d := w.submit("V2", need(interactive, clientC, 2, 0, false), nil)
 	if len(d.Granted) != 0 {
 		t.Fatalf("granted %v over interactive_max_per_tenant = 1", grantedIDs(d))
 	}
@@ -344,7 +344,7 @@ func TestInteractiveTenantLimit(t *testing.T) {
 func TestPauseSkipsClassAndResumes(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.s.Paused[work] = true
-	w.submit("W1", need(work, faro, 5, 0, false), nil)
+	w.submit("W1", need(work, clientA, 5, 0, false), nil)
 	if rs := w.waitOf("W1").Reasons; len(rs) != 1 || rs[0].Reason != contractv1.WaitReasonClassPaused || rs[0].Resource != nil {
 		t.Errorf("W1 reasons %s, want only class_paused (resource null)", showAll(rs))
 	}
@@ -375,7 +375,7 @@ func TestPauseSkipsClassAndResumes(t *testing.T) {
 func TestPausedInteractiveReservesNothing(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
 	w.s.Paused[interactive] = true
-	w.submit("I", need(interactive, variants, 2, 1_024, true), nil)
+	w.submit("I", need(interactive, clientC, 2, 1_024, true), nil)
 	d := w.submit("G", need(bg, adhoc, 1, 1_024, true), nil)
 	if !slices.Equal(grantedIDs(d), []string{"G"}) {
 		t.Errorf("granted %v, want [G]", grantedIDs(d))
@@ -386,7 +386,7 @@ func TestPausedInteractiveReservesNothing(t *testing.T) {
 // mark under the current primary; never negative.
 func TestEligibleWaitLiveAndNeverNegative(t *testing.T) {
 	paused := []policy.Reason{{Reason: contractv1.WaitReasonClassPaused, BlockedBy: []string{}}}
-	q := policy.Queued{ID: "Q", Seq: 1, Need: need(work, faro, 1, 0, false), MarkMs: 10_000, Published: paused,
+	q := policy.Queued{ID: "Q", Seq: 1, Need: need(work, clientA, 1, 0, false), MarkMs: 10_000, Published: paused,
 		Folded: map[contractv1.WaitReason]int64{contractv1.WaitReasonClassPaused: 4_000, cpuC: 6_000}}
 	if got := policy.Waited(q, 15_000); got != 15_000 {
 		t.Errorf("Waited = %d, want 4000 + 6000 + 5000", got)
@@ -407,14 +407,14 @@ func TestEligibleWaitLiveAndNeverNegative(t *testing.T) {
 // blocked_by does, folding the time since the mark under the previous primary.
 func TestWaitDigestIgnoresPositionAndETA(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("H", need(work, faro, 0, 0, true), ptr(60))
+	w.hold("H", need(work, clientA, 0, 0, true), ptr(60))
 	w.submit("L", need(bg, adhoc, 0, 0, true), nil)
 	if r := primary(t, w, "L"); r.Reason != contractv1.WaitReasonGPUHeld || !equalStrings(r.BlockedBy, []string{"H"}) {
 		t.Fatalf("L primary %s, want gpu_held blocked_by [H]", show(r))
 	}
 	w.at(4_000)
 	w.s.Paused[prod] = true
-	w.submit("P", need(prod, studio, 0, 0, true), nil) // paused: reserves nothing, but L's position goes from 1 to 2
+	w.submit("P", need(prod, clientB, 0, 0, true), nil) // paused: reserves nothing, but L's position goes from 1 to 2
 	if wt := w.waitOf("L"); wt.Changed {
 		t.Errorf("L Changed after a position change only: %+v", wt)
 	}
@@ -442,9 +442,9 @@ func TestWaitDigestIgnoresPositionAndETA(t *testing.T) {
 func TestFoldsAreCadenceIndependent(t *testing.T) {
 	run := func(extra []int64) map[contractv1.WaitReason]int64 {
 		w := newWorld(t, contractv1.ModeSlots)
-		w.hold("H", need(work, faro, 10, 0, false), nil)
+		w.hold("H", need(work, clientA, 10, 0, false), nil)
 		w.s.Paused[work] = true
-		w.submit("L", need(work, faro, 4, 0, false), nil)
+		w.submit("L", need(work, clientA, 4, 0, false), nil)
 		for _, at := range extra {
 			if at < 20_000 {
 				w.advance(at)
@@ -477,10 +477,10 @@ func TestFoldsAreCadenceIndependent(t *testing.T) {
 // (the policy asks for it with NextMs), not before; an unbounded lease never is.
 func TestWaitTimeout(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("H", need(work, faro, 12, 0, false), nil)
+	w.hold("H", need(work, clientA, 12, 0, false), nil)
 	w.at(1_000)
-	w.submit("T", need(work, faro, 2, 0, false), ptr(30))
-	w.submit("U", need(work, faro, 2, 0, false), nil)
+	w.submit("T", need(work, clientA, 2, 0, false), ptr(30))
+	w.submit("U", need(work, clientA, 2, 0, false), nil)
 	w.advance(30_999)
 	if !w.isQueued("T") {
 		t.Fatalf("T timed out before 30 s of waited time: %+v", w.ended["T"])
@@ -503,11 +503,11 @@ func TestWaitTimeout(t *testing.T) {
 // fit is timed out in it.
 func TestTryOnceSlots(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("H", need(work, faro, 10, 0, false), nil)
-	if d := w.submit("Y", need(prod, faro, 2, 0, false), tryOnce); !slices.Equal(grantedIDs(d), []string{"Y"}) {
+	w.hold("H", need(work, clientA, 10, 0, false), nil)
+	if d := w.submit("Y", need(prod, clientA, 2, 0, false), tryOnce); !slices.Equal(grantedIDs(d), []string{"Y"}) {
 		t.Errorf("granted %v, want [Y]", grantedIDs(d))
 	}
-	d := w.submit("N", need(prod, faro, 1, 0, false), tryOnce)
+	d := w.submit("N", need(prod, clientA, 1, 0, false), tryOnce)
 	if len(d.TimedOut) != 1 || d.TimedOut[0].LeaseID != "N" {
 		t.Errorf("TimedOut %+v, want N in its first pass", d.TimedOut)
 	}
@@ -517,10 +517,10 @@ func TestTryOnceSlots(t *testing.T) {
 // grant_preparing behind it are, when due.
 func TestOwnPreparationNeverTimesOut(t *testing.T) {
 	w := newWorld(t, contractv1.ModeCgroup)
-	if d := w.submit("A", need(work, faro, 1, 0, false), ptr(1)); d.Prepare != "A" {
+	if d := w.submit("A", need(work, clientA, 1, 0, false), ptr(1)); d.Prepare != "A" {
 		t.Fatalf("picked %q, want A", d.Prepare)
 	}
-	w.submit("D", need(work, faro, 2, 0, false), ptr(5))
+	w.submit("D", need(work, clientA, 2, 0, false), ptr(5))
 	if r := primary(t, w, "D"); r.Reason != gp || !equalStrings(r.BlockedBy, []string{"A"}) {
 		t.Errorf("D primary %s, want grant_preparing blocked_by [A]", show(r))
 	}
@@ -545,8 +545,8 @@ func TestOwnPreparationNeverTimesOut(t *testing.T) {
 func TestCgroupOnePreparationAtATime(t *testing.T) {
 	w := newWorld(t, contractv1.ModeCgroup)
 	w.s.EnforcementDown = true
-	w.submit("A", need(prod, faro, 1, 0, false), nil)
-	w.submit("B", need(work, faro, 1, 0, false), nil)
+	w.submit("A", need(prod, clientA, 1, 0, false), nil)
+	w.submit("B", need(work, clientA, 1, 0, false), nil)
 	if r := primary(t, w, "A"); r.Reason != contractv1.WaitReasonEnforcementUnavailable {
 		t.Errorf("A primary %s, want enforcement_unavailable", r.Reason)
 	}
@@ -581,7 +581,7 @@ func TestCgroupOnePreparationAtATime(t *testing.T) {
 // daemon_recovering (existing rows kept, the new mark is now); after a reset it cancels them and folds nothing.
 func TestRecoverCrashFold(t *testing.T) {
 	qs := []policy.Queued{
-		{ID: "A", Seq: 1, Need: need(work, faro, 2, 0, false), MarkMs: 1_000,
+		{ID: "A", Seq: 1, Need: need(work, clientA, 2, 0, false), MarkMs: 1_000,
 			Folded: map[contractv1.WaitReason]int64{cpuC: 500}, Published: []policy.Reason{{Reason: cpuC}}},
 		{ID: "B", Seq: 2, Need: need(bg, adhoc, 1, 0, false), MarkMs: 7_000,
 			Folded: map[contractv1.WaitReason]int64{}, Published: []policy.Reason{{Reason: contractv1.WaitReasonClassPaused}}},
@@ -606,7 +606,7 @@ func TestRecoverCrashFold(t *testing.T) {
 // TestExitFold: a lease leaving the queue outside a pass (grant commit, cancel, session end) folds now − mark under
 // its previous primary reason.
 func TestExitFold(t *testing.T) {
-	q := policy.Queued{ID: "Q", Seq: 3, Need: need(work, faro, 2, 0, false), MarkMs: 4_000,
+	q := policy.Queued{ID: "Q", Seq: 3, Need: need(work, clientA, 2, 0, false), MarkMs: 4_000,
 		Folded: map[contractv1.WaitReason]int64{cpuC: 1_000}, Published: []policy.Reason{{Reason: contractv1.WaitReasonGPUHeld}}}
 	if f := policy.ExitFold(q, 9_500); f != (policy.Fold{Reason: contractv1.WaitReasonGPUHeld, Ms: 5_500}) {
 		t.Errorf("ExitFold = %+v, want gpu_held 5500", f)
@@ -617,8 +617,8 @@ func TestExitFold(t *testing.T) {
 // queued time.
 func TestClientCancelConservesWait(t *testing.T) {
 	w := newWorld(t, contractv1.ModeSlots)
-	w.hold("H", need(work, faro, 12, 0, false), nil)
-	w.submit("L", need(work, faro, 4, 0, false), nil)
+	w.hold("H", need(work, clientA, 12, 0, false), nil)
+	w.submit("L", need(work, clientA, 4, 0, false), nil)
 	w.at(2_500)
 	w.s.Paused[work] = true
 	w.pass()
@@ -632,9 +632,9 @@ func TestTenantLimitedInteractiveRequestReservesNothing(t *testing.T) {
 	for _, mode := range []contractv1.Mode{contractv1.ModeSlots, contractv1.ModeCgroup} {
 		t.Run(string(mode), func(t *testing.T) {
 			w := newWorld(t, mode)
-			w.hold("holder", need(interactive, variants, 2, 0, false), nil)
-			w.enqueue("limited", need(interactive, variants, 4, 512, true), nil, nil)
-			w.enqueue("too-large", need(work, faro, 11, 0, false), nil, nil)
+			w.hold("holder", need(interactive, clientC, 2, 0, false), nil)
+			w.enqueue("limited", need(interactive, clientC, 4, 512, true), nil, nil)
+			w.enqueue("too-large", need(work, clientA, 11, 0, false), nil, nil)
 			w.enqueue("fits", need(bg, adhoc, 0, 512, true), nil, nil)
 			d := w.pass()
 			if mode == contractv1.ModeSlots && !w.isCharged("fits") || mode == contractv1.ModeCgroup && d.Prepare != "fits" {

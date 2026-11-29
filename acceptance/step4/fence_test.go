@@ -46,11 +46,11 @@ func onlyConfirm(t testing.TB, p *faultProxy, id string) proxied {
 func TestS1NoNestedAcquisitionCanWait(t *testing.T) {
 	t.Run("S-1 8/6/12", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
-		v := h.open("variants", 600)
+		f := h.open("client-a", 600)
+		v := h.open("client-c", 600)
 		w := h.acquire(f, leaseReq("W", "work", 8, 0, "none")) // step 1
 		W := str(t, w, "lease_id")
-		slice := h.placeIn(w, "faro-W.service")
+		slice := h.placeIn(w, "client-a-W.service")
 		if code, rec := h.runExec(grantEnv(t, w, ""), "step"); code != 0 || rec.n() != 1 {
 			t.Fatalf("W's payload: hostres exec exit %d, %d execs; want 0 and one exec", code, rec.n())
 		}
@@ -94,8 +94,8 @@ func TestS1NoNestedAcquisitionCanWait(t *testing.T) {
 			t.Fatalf("gpu holder %v, want null: no request waits on a holder that itself waits", hid)
 		}
 
-		before := h.maxEventSeq() // step 5: W fails, faro releases it; its slice is empty
-		h.host.unitExits(slice, "faro-W.service")
+		before := h.maxEventSeq() // step 5: W fails, client-a releases it; its slice is empty
+		h.host.unitExits(slice, "client-a-W.service")
 		r := h.release(f, W, "failure")
 		ok2xx(t, r, "release W")
 		if str(t, r.obj, "state") != "released" {
@@ -113,8 +113,8 @@ func TestS1NoNestedAcquisitionCanWait(t *testing.T) {
 
 	t.Run("S-1b declared up front", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
-		v := h.open("variants", 600)
+		f := h.open("client-a", 600)
+		v := h.open("client-c", 600)
 		w := h.acquire(f, leaseReq("W", "work", 8, 0, "exclusive", "max_hold_s", 600))
 		W := str(t, w, "lease_id")
 		i := h.submitOK(v, leaseReq("I", "interactive", 6, 6144, "exclusive"))
@@ -161,12 +161,12 @@ func TestS1NoNestedAcquisitionCanWait(t *testing.T) {
 	})
 }
 
-// s2Setup: session F (faro, ttl 300) holds L (work, 2 tokens), granted, its slice active and empty; session G
+// s2Setup: session F (client-a, ttl 300) holds L (work, 2 tokens), granted, its slice active and empty; session G
 // has M queued (work, 11 tokens) behind L.
 func s2Setup(t *testing.T) (h *harness, f, g sess, l map[string]any, L, M, slice string) {
 	h = newHarness(t)
-	f = h.open("faro", 300)
-	g = h.open("video-studio", 600)
+	f = h.open("client-a", 300)
+	g = h.open("client-b", 600)
 	l = h.acquire(f, leaseReq("run-L", "work", 2, 0, "none"))
 	L = str(t, l, "lease_id")
 	slice = str(t, l, "grant", "slice")
@@ -203,8 +203,8 @@ func TestS2PostPlacementFencing(t *testing.T) {
 			t.Fatalf("transitions %v: want L expired, then M granted in the same tick", kindsOf(tr))
 		}
 
-		before = h.maxEventSeq() // step 3: faro starts its unit; systemd re-creates the slice with defaults
-		h.placeIn(l, "faro-run.service")
+		before = h.maxEventSeq() // step 3: client-a starts its unit; systemd re-creates the slice with defaults
+		h.placeIn(l, "client-a-run.service")
 		code, rec, p := h.execVia(l, "cli") // step 4
 		r := onlyConfirm(t, p, L)
 		if r.status != http.StatusGone || decodeObj(t, r.body)["code"] != "lease_expired" {
@@ -225,7 +225,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 	t.Run("S-2b confirm before expiry", func(t *testing.T) {
 		h, f, g, l, L, M, slice := s2Setup(t)
 		rev0 := num(t, l, "rev")
-		h.placeIn(l, "faro-run.service") // step 1
+		h.placeIn(l, "client-a-run.service") // step 1
 		code, rec, p := h.execVia(l, "cli", "--step", "7")
 		if r := onlyConfirm(t, p, L); r.status != http.StatusOK || code != 0 {
 			t.Fatalf("confirm while granted: HTTP %d, exit %d; want 200 and 0", r.status, code)
@@ -252,7 +252,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 		u := usage{cpuUsec: 7_000_000, peak: 3 << 30, high: 2, max: 1, oomKill: 0, cpuPSI: 1500, memPSI: 250}
 		h.host.setUsage(slice, u)
 		mark, before := h.host.mark(), h.maxEventSeq()
-		h.host.unitExits(slice, "faro-run.service") // step 3
+		h.host.unitExits(slice, "client-a-run.service") // step 3
 		lv = h.awaitState(f, L, "expired")
 		wantState(t, lv, "expired", "session_expired")
 		measuredUsage(t, lv["usage"], u)
@@ -270,7 +270,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 			t.Fatalf("transitions %v: want L expired, then M granted in the same tick", kindsOf(tr))
 		}
 
-		rel := h.release(f, L, "success") // step 4: faro resumes with F's old secret
+		rel := h.release(f, L, "success") // step 4: client-a resumes with F's old secret
 		wantErr(t, rel, "lease_expired")
 		if str(t, rel.obj, "lease_id") != L {
 			t.Fatalf("tombstone without lease_id: %v", rel)
@@ -286,7 +286,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 	for _, order := range []string{"confirm first", "expiry first", "same tick"} {
 		t.Run("S-2c "+order, func(t *testing.T) {
 			h, f, _, l, L, _, slice := s2Setup(t)
-			h.placeIn(l, "faro-run.service")
+			h.placeIn(l, "client-a-run.service")
 			before := h.maxEventSeq()
 			var code int
 			var rec *execRecorder
@@ -338,7 +338,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 			if n := len(eventsOf(h.eventsSince(before), "lease_expired", L)); n != 0 {
 				t.Fatal("L ended while a process was in its slice")
 			}
-			h.host.unitExits(slice, "faro-run.service")
+			h.host.unitExits(slice, "client-a-run.service")
 			end := h.awaitState(f, L, "expired")
 			if has(end, "confirmed_at") != (code == 0) {
 				t.Fatalf("terminal confirmed_at %v, want it iff the confirm won (exit %d)", end["confirmed_at"], code)
@@ -357,13 +357,13 @@ func TestS2PostPlacementFencing(t *testing.T) {
 		other := h.acquire(g, leaseReq("N", "work", 1, 0, "none")) // another granted lease, another slice
 		otherSlice := str(t, other, "grant", "slice")
 		h.host.placeUnit(otherSlice, "hs-render-1.scope")
-		h.host.placeUnit(slice, "faro-run.service") // L's slice is populated, but not by the caller
+		h.host.placeUnit(slice, "client-a-run.service") // L's slice is populated, but not by the caller
 		callers := []string{
 			appSlice, // a process in app.slice
-			sliceCgroup(otherSlice) + "/hs-render-1.scope",                                            // another lease's slice
-			cgRoot + "/res.slice/res-work.slice/x.service",                                            // the class slice
-			sliceCgroup(slice) + "x/faro-run.service",                                                 // a sibling whose name starts like L's slice
-			"/user.slice/user-1001.slice/user@1001.service/" + slicePath(slice) + "/faro-run.service", // another manager
+			sliceCgroup(otherSlice) + "/hs-render-1.scope",                                                // another lease's slice
+			cgRoot + "/res.slice/res-work.slice/x.service",                                                // the class slice
+			sliceCgroup(slice) + "x/client-a-run.service",                                                 // a sibling whose name starts like L's slice
+			"/user.slice/user-1001.slice/user@1001.service/" + slicePath(slice) + "/client-a-run.service", // another manager
 		}
 		for i, cg := range callers {
 			h.host.setCaller(cg)

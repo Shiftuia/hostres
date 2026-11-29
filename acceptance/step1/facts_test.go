@@ -20,7 +20,7 @@ func TestContractLeafExportsWireFacts(t *testing.T) {
 		t.Fatal("common schema has no error code enum")
 	}
 	wantStatuses := map[string][]int{
-		"invalid_request": {400}, "unauthorized": {401}, "forbidden": {403}, "not_owner": {403}, "not_placed": {403},
+		"invalid_request": {400, 404, 405}, "unauthorized": {401}, "forbidden": {403}, "not_owner": {403}, "not_placed": {403},
 		"unknown_session": {404}, "unknown_lease": {404}, "idempotency_conflict": {409}, "invalid_transition": {409},
 		"session_ended": {410}, "lease_released": {410}, "lease_expired": {410}, "lease_cancelled": {410},
 		"lease_timed_out": {410}, "lease_revoked": {410}, "cursor_unknown": {410}, "lease_rejected": {422},
@@ -81,6 +81,7 @@ var schemaNumericFacts = []numericFact{
 	{"MaxNoteLength", commonSchema, "$defs", "note", "maxLength"},
 	{"MaxEndpointLength", commonSchema, "$defs", "endpoint", "maxLength"},
 	{"MaxHostIDLength", commonSchema, "$defs", "host_id", "maxLength"},
+	{"MaxUnitNameLength", commonSchema, "$defs", "unit_name", "maxLength"},
 	{"MinSecretLength", commonSchema, "$defs", "secret", "minLength"},
 	{"MaxSecretLength", commonSchema, "$defs", "secret", "maxLength"},
 	{"MinTTLSeconds", "session-open.schema.json", "properties", "ttl_s", "minimum"},

@@ -1,7 +1,7 @@
 package acceptance_test
 
-// Amendment 3i-a: the validator-free models leaf contractv1/types. faro's pure core maps hostres $ids to
-// hostres Go types, so it must be able to import the models without the validator, which pulls in os, io/fs,
+// Amendment 3i-a: the validator-free models leaf contractv1/types. Consumers can map hostres $ids to Go types
+// without importing the validator, which pulls in os, io/fs,
 // net/url, regexp and jsonschema. The leaf declares the generated models only; contractv1 keeps its public API as
 // type aliases of the leaf types, plus the registry, the decoders and the formats.
 

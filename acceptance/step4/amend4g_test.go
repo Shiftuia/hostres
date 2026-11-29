@@ -17,7 +17,7 @@ import (
 func TestPhaseBFindsSlicesOmittedFromListUnits(t *testing.T) {
 	t.Run("charged GPU orphan", func(t *testing.T) {
 		h := newHarness(t)
-		v, g := h.open("variants", 600), h.open("video-studio", 600)
+		v, g := h.open("client-c", 600), h.open("client-b", 600)
 		slice := h.makeGPUOrphan(v)
 		h.host.omitUnitFromList(slice)
 		h.restart(time.Second)
@@ -54,7 +54,7 @@ func TestPhaseBFindsSlicesOmittedFromListUnits(t *testing.T) {
 
 func TestSlotsRestartRefusesSurvivingCgroupOrphan(t *testing.T) {
 	h := newHarness(t)
-	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	v, g := h.open("client-c", 600), h.open("client-b", 600)
 	slice := h.makeGPUOrphan(v)
 	h.stop()
 	h.openStore()
@@ -89,7 +89,7 @@ func TestSlotsRestartRefusesSurvivingCgroupOrphan(t *testing.T) {
 
 func TestRecreatedSliceCountersStayLostAfterRestart(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	h.host.setUsage(slice, usage{cpuUsec: 900, peak: 8192})
@@ -117,7 +117,7 @@ func TestThrottleGrowthSurvivesRestart(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
+			f := h.open("client-a", 600)
 			l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 			id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 			before := h.maxEventSeq()
@@ -165,7 +165,7 @@ func TestConfirmedPayloadDrainsOnTerminalRequest(t *testing.T) {
 		for _, phase := range []string{"first confirm", "replayed confirm"} {
 			t.Run(op.name+"/"+phase, func(t *testing.T) {
 				h := newHarness(t)
-				f, g := h.open("faro", 600), h.open("video-studio", 600)
+				f, g := h.open("client-a", 600), h.open("client-b", 600)
 				l := h.acquire(f, leaseReq("L", "work", 1, 0, "exclusive"))
 				id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 				const unit = "payload.scope"

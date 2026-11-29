@@ -60,7 +60,7 @@ func TestDaemonLogsJSONLines(t *testing.T) {
 	h.logSink = sink
 	h.start()
 
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	L := str(t, h.submitOK(f, leaseReq("L", "work", 2, 0, "none")), "lease_id")
 	leaseSeq := num(t, h.getLease(f, L), "seq")
 	ok2xx(t, h.release(f, L, "success"), "release")

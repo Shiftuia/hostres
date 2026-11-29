@@ -25,7 +25,7 @@ func (h *harness) orphanCharged(slice string) bool {
 // populated while the writer reads B. A stale absence must never free the GPU.
 func TestRecoveredGPUOrphanReappearsDuringLaterOrphanRead(t *testing.T) {
 	h := newHarness(t)
-	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	v, g := h.open("client-c", 600), h.open("client-b", 600)
 	a := h.makeGPUOrphan(v)
 	aID := h.leaseIDOf(v, "L")
 	b := h.makeChargedOrphan(g, "B", 1, "none")
@@ -119,7 +119,7 @@ func TestRecoveredGPUOrphanReappearsDuringLaterOrphanRead(t *testing.T) {
 // without a watch event while B's inspection is in flight.
 func TestDrainThatEmptiesDuringRecoveryReleasesInFirstSteadyStatePass(t *testing.T) {
 	h := newHarness(t)
-	f, v := h.open("faro", 600), h.open("variants", 600)
+	f, v := h.open("client-a", 600), h.open("client-c", 600)
 	a := h.startDrain(f, "A", 1, 0, "exclusive")
 	b := h.acquire(f, leaseReq("B", "work", 0, 16, "none"))
 	bSlice := str(t, b, "grant", "slice")
@@ -180,7 +180,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			f, v := h.open("faro", 600), h.open("variants", 600)
+			f, v := h.open("client-a", 600), h.open("client-c", 600)
 			bad := h.acquire(f, leaseReq("bad", "work", 2, 1024, "exclusive"))
 			id := str(t, bad, "lease_id")
 			slice := h.placeIn(bad, "payload.scope")
@@ -284,7 +284,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 // effective limits drift during B's recovery inspection.
 func TestConfirmRefusesLimitsThatDriftDuringRecovery(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	a := h.acquire(f, leaseReq("A", "work", 2, 1024, "none"))
 	aID := str(t, a, "lease_id")
 	aSlice := h.placeIn(a, "a.scope")
@@ -314,7 +314,7 @@ func TestConfirmRereadsEffectiveLimitsForFirstAndReplayedSuccess(t *testing.T) {
 		for _, mode := range []string{"first", "replay"} {
 			t.Run(file+"/"+mode, func(t *testing.T) {
 				h := newHarness(t)
-				f := h.open("faro", 600)
+				f := h.open("client-a", 600)
 				l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 				id := str(t, l, "lease_id")
 				slice := h.placeIn(l, "payload.scope")
@@ -335,7 +335,7 @@ func TestConfirmRereadsEffectiveLimitsForFirstAndReplayedSuccess(t *testing.T) {
 // rebuild that pass from disk without waiting for a periodic timer.
 func TestCrashAfterReclaimBeforeOrphanReleaseKeepsGPUCharged(t *testing.T) {
 	h := newHarness(t)
-	v, g := h.open("variants", 600), h.open("video-studio", 600)
+	v, g := h.open("client-c", 600), h.open("client-b", 600)
 	slice := h.makeGPUOrphan(v)
 	id := h.leaseIDOf(v, "L")
 	next := h.submitOK(g, leaseReq("next", "prod", 1, 0, "exclusive"))

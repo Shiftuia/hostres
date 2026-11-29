@@ -39,14 +39,14 @@ func holderOf(t testing.TB, holders []map[string]any, pid int64) map[string]any 
 // status.schema.json capacity.gpu.scan; pinned rules 12, 13.
 func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("video-studio", 600)
+	f := h.open("client-b", 600)
 	g := h.acquire(f, leaseReq("G", "prod", 2, 0, "exclusive")) // a charged GPU lease
 	n := h.acquire(f, leaseReq("N", "work", 1, 0, "none"))      // a charged lease without the GPU
 	G, gSlice, nSlice := str(t, g, "lease_id"), str(t, g, "grant", "slice"), str(t, n, "grant", "slice")
 	ffmpeg := cgRoot + "/app.slice/ffmpeg.service"
 	h.host.addGPUHolder(4100, "ffmpeg", ffmpeg, 1000, 4096, false)                                      // unleased
 	h.host.addGPUHolder(4200, "render", sliceCgroup(gSlice)+"/hs-render-4200.scope", 5000, 8192, false) // in G's slice
-	h.host.addGPUHolder(4300, "python3", sliceCgroup(nSlice)+"/faro-n.service", 0, 1024, false)         // lease without GPU
+	h.host.addGPUHolder(4300, "python3", sliceCgroup(nSlice)+"/client-a-n.service", 0, 1024, false)     // lease without GPU
 	h.host.addGPUHolder(4400, "Xorg", "/system.slice/display-manager.service", 0, 0, true)              // another uid
 	before := h.maxEventSeq()
 
@@ -110,7 +110,7 @@ func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 // lease_mem_throttled. The lease is otherwise unaffected and its receipt keeps the totals.
 func TestMemThrottledOnce(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	before := h.maxEventSeq()
@@ -161,7 +161,7 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 	drain := func(t *testing.T, h *harness, f sess) (string, string, time.Time) {
 		l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 		L := str(t, l, "lease_id")
-		slice := h.placeIn(l, "faro-hung.service")
+		slice := h.placeIn(l, "client-a-hung.service")
 		if r := h.release(f, L, "success"); r.obj["state"] != "draining" {
 			t.Fatalf("release: %v, want draining", r)
 		}
@@ -174,7 +174,7 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 
 	t.Run("lease_zombie once, never killed", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		before := h.maxEventSeq()
 		L, slice, drained := drain(t, h, f)
 		mark := h.host.mark()
@@ -202,7 +202,7 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 
 	t.Run("lease_zombie re-armed across a restart", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		before := h.maxEventSeq()
 		L, _, _ := drain(t, h, f)
 		h.clk.Advance(200 * time.Second)
@@ -219,7 +219,7 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 
 	t.Run("hold_overdue once", func(t *testing.T) {
 		h := newHarness(t)
-		f := h.open("faro", 600)
+		f := h.open("client-a", 600)
 		before := h.maxEventSeq()
 		l := h.acquire(f, leaseReq("L", "work", 1, 0, "none", "max_hold_s", 60))
 		L := str(t, l, "lease_id")
@@ -249,13 +249,13 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 // stops it, never touches res.slice or the class slices, and re-arms the watches.
 func TestPhaseBSliceRule(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	kv := h.acquire(f, leaseReq("K", "work", 1, 0, "none"))
 	mv := h.acquire(f, leaseReq("M", "work", 1, 0, "none"))
 	dv := h.acquire(f, leaseReq("D", "work", 1, 0, "none"))
 	K, M, D := str(t, kv, "lease_id"), str(t, mv, "lease_id"), str(t, dv, "lease_id")
 	kSlice, mSlice := str(t, kv, "grant", "slice"), str(t, mv, "grant", "slice")
-	dSlice := h.placeIn(dv, "faro-D.service")
+	dSlice := h.placeIn(dv, "client-a-D.service")
 	if r := h.release(f, D, "success"); r.obj["state"] != "draining" {
 		t.Fatalf("release of D: %v", r)
 	}
@@ -311,7 +311,7 @@ func TestPhaseBSliceRule(t *testing.T) {
 
 	u := usage{cpuUsec: 42, peak: 7 << 20}
 	h.host.setUsage(dSlice, u)
-	h.host.unitExits(dSlice, "faro-D.service") // the watch re-armed by phase B ends D
+	h.host.unitExits(dSlice, "client-a-D.service") // the watch re-armed by phase B ends D
 	measuredUsage(t, h.awaitState(f, D, "released")["usage"], u)
 }
 
@@ -319,13 +319,13 @@ func TestPhaseBSliceRule(t *testing.T) {
 // orphan_slice (a late unit re-created the slice of an ended lease, S-2a step 3) and stops it once it is empty.
 func TestLiveReconcileOrphans(t *testing.T) {
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	mark := h.host.mark()
 	ok2xx(t, h.release(f, L, "success"), "release L")
 	h.host.awaitStopped(t, mark, slice)
-	h.host.placeUnit(slice, "faro-late.service")
+	h.host.placeUnit(slice, "client-a-late.service")
 	before := h.maxEventSeq()
 	tenMinutes := func() {
 		for range 2 {
@@ -338,7 +338,7 @@ func TestLiveReconcileOrphans(t *testing.T) {
 		return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == slice
 	})
 	mark = h.host.mark()
-	h.host.unitExits(slice, "faro-late.service")
+	h.host.unitExits(slice, "client-a-late.service")
 	tenMinutes()
 	h.host.awaitStopped(t, mark, slice)
 	eventually(t, livenessLimit, "the stopped orphan leaves status.unleased_slices", func() bool {
@@ -362,11 +362,11 @@ func TestManagerRestartReset(t *testing.T) {
 	}{{"new pid", 1301, 5500}, {"same pid, new start ticks", mgrPID, 5600}} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			f := h.open("faro", 600)
-			g := h.open("video-studio", 600)
+			f := h.open("client-a", 600)
+			g := h.open("client-b", 600)
 			l := h.acquire(f, leaseReq("L", "work", 4, 0, "none"))
 			L := str(t, l, "lease_id")
-			slice := h.placeIn(l, "faro-L.service")
+			slice := h.placeIn(l, "client-a-L.service")
 			if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 				t.Fatalf("confirm: exit %d", code)
 			}

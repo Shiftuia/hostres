@@ -43,7 +43,7 @@ var (
 type example struct {
 	schema  string // schema file name, e.g. "lease.schema.json"
 	dir     string // examples subdirectory, e.g. "lease"
-	name    string // file name, e.g. "variants-queued.json"
+	name    string // file name, e.g. "client-c-queued.json"
 	data    []byte
 	invalid bool // the file name starts with "invalid-": the contract must reject it
 }

@@ -65,7 +65,7 @@ func (d recoveryDir) ReadDir(n int) ([]fs.DirEntry, error) {
 func TestPhaseBIdentityChecksAndDiscoveryAreBoundedPerWriterTurn(t *testing.T) {
 	const leases, batch = 50, 8
 	h := newHarness(t)
-	f := h.open("faro", 600)
+	f := h.open("client-a", 600)
 	for i := range leases {
 		h.acquire(f, leaseReq(fmt.Sprintf("L-%d", i), "work", 0, 16, "none"))
 	}
