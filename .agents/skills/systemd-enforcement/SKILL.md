@@ -1,6 +1,6 @@
 ---
 name: systemd-enforcement
-description: Use when changing or debugging cgroup-mode enforcement: transient slices and units over D-Bus, grant preparation and its 10 s budget, slice inspection and correction, inotify watches, usage receipts, confirm placement, hostres exec and hostres run, or the realproc suite.
+description: Use when changing or debugging cgroup-mode enforcement, transient slices and units over D-Bus, grant preparation and its 10 s budget, slice inspection and correction, inotify watches, usage receipts, confirm placement, hostres exec and hostres run, or the realproc suite.
 ---
 # systemd, D-Bus and cgroup enforcement
 

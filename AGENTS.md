@@ -30,7 +30,8 @@ hostres is the host resource broker: one Linux daemon that leases CPU tokens, me
 ## Documentation rules (enforced by `tools/doccheck`)
 - Markdown is allowed only at: `AGENTS.md` (≤ 100 lines), `CLAUDE.md` (exactly `@AGENTS.md`), `README.md` (≤ 30), `docs/SPEC.md` (byte budget in doccheck), `docs/status.md` (≤ 150), `docs/decisions/<nnnn>-<slug>.md` (≤ 25), `.agents/skills/<name>/SKILL.md` (≤ 300) with optional `references/`, and short `acceptance/<step>/README.md` (≤ 60). Working briefs go in untracked `plan/`.
 - Backticked repo paths must exist; every cited `INV-n`, `FR-n`, `NFR-n`, `S-n` and `ADR NNNN` must be defined; every `INV-n` must be cited by a `// INV-n` comment in a test that proves it.
-- Go comments explain why. They never cite document paths, section numbers, decision ids or requirement ids; they may cite `INV-n` or `ADR NNNN`.
+- Go comments explain why. They never cite document paths, section numbers, decision ids or requirement ids; they may cite `INV-n`, `S-n` or `ADR NNNN`. An `INV-n` counts as proved only in the doc comment or body of a `TestXxx` function.
+- Skill frontmatter is flat YAML: quote a value that contains `: ` or ` #`. Fenced blocks never define ids or headings; link fragments must match a heading.
 - `.claude/skills` is a symlink to `../.agents/skills`; skills start with `name` and a `description` that begins "Use when".
 
 ## Package map

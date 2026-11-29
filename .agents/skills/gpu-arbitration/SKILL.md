@@ -1,6 +1,6 @@
 ---
 name: gpu-arbitration
-description: Use when changing or debugging how hostres grants, holds or reports the exclusive GPU: gpu_held waits, the slots lock delay, the unleased-holder scan, GPU presence, or the Studio and variants GPU-lock handoff.
+description: Use when changing or debugging how hostres grants, holds or reports the exclusive GPU, gpu_held waits, the slots lock delay, the unleased-holder scan, GPU presence, or the Studio and variants GPU-lock handoff.
 ---
 # GPU arbitration
 

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
 	"go/scanner"
 	"go/token"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // specMaxBytes is the spec's size when the layout migration landed (48382
@@ -241,7 +244,7 @@ func (r *repo) checkADRs() {
 		if !isADR(f) {
 			continue
 		}
-		lines := strings.Split(r.read(f), "\n")
+		lines := unfenced(r.read(f))
 		seen := map[string]int{}
 		for i, l := range lines {
 			if strings.HasPrefix(l, "## ") {
@@ -295,12 +298,15 @@ func (r *repo) checkSkills() {
 		}
 		keys := map[string]string{}
 		for _, l := range strings.Split(front, "\n") {
-			k, v, ok := strings.Cut(l, ":")
-			if !ok {
-				r.addf("%s: frontmatter line %q is not key: value", f, l)
+			k, v, err := frontmatterLine(l)
+			if err != "" {
+				r.addf("%s: frontmatter line %q: %s", f, l, err)
 				continue
 			}
-			keys[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			if _, dup := keys[k]; dup {
+				r.addf("%s: frontmatter key %q appears twice", f, k)
+			}
+			keys[k] = v
 		}
 		if len(keys) != 2 || keys["name"] == "" || keys["description"] == "" {
 			r.addf("%s: frontmatter must hold exactly name and description", f)
@@ -312,6 +318,65 @@ func (r *repo) checkSkills() {
 			r.addf("%s: description must start \"Use when \"", f)
 		}
 	}
+}
+
+// frontmatterLine parses one "key: value" line of skill frontmatter under the
+// YAML rules a skill loader applies, and returns the problem, if any. Only the
+// flat subset skills need is accepted: an unindented key, then a plain,
+// single-quoted or double-quoted scalar on the same line. A plain scalar
+// containing ": " or " #", or opening with an indicator, does not parse as one
+// string in YAML, so the loader would drop the skill or read a different value.
+func frontmatterLine(l string) (key, value, problem string) {
+	k, v, ok := strings.Cut(l, ":")
+	if !ok {
+		return "", "", "not key: value"
+	}
+	if k == "" || strings.TrimSpace(k) != k {
+		return "", "", "key must be unindented and non-empty"
+	}
+	for _, c := range k {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return "", "", "key must be lowercase letters, digits, - or _"
+		}
+	}
+	if v != "" && v[0] != ' ' {
+		return "", "", "a space must follow the key's colon"
+	}
+	v = strings.TrimSpace(v)
+	if strings.ContainsRune(v, '\t') {
+		return "", "", "tab in value"
+	}
+	switch {
+	case v == "":
+		return k, "", ""
+	case v[0] == '"':
+		inner := v[1:]
+		if len(v) < 2 || !strings.HasSuffix(inner, `"`) {
+			return "", "", "unterminated double-quoted value"
+		}
+		inner = strings.TrimSuffix(inner, `"`)
+		if strings.ContainsAny(inner, "\"\\") {
+			return "", "", "double-quoted value may not contain quotes or backslashes"
+		}
+		return k, inner, ""
+	case v[0] == '\'':
+		inner := v[1:]
+		if len(v) < 2 || !strings.HasSuffix(inner, "'") {
+			return "", "", "unterminated single-quoted value"
+		}
+		inner = strings.TrimSuffix(inner, "'")
+		if strings.Contains(strings.ReplaceAll(inner, "''", ""), "'") {
+			return "", "", "a quote inside a single-quoted value must be doubled"
+		}
+		return k, strings.ReplaceAll(inner, "''", "'"), ""
+	case strings.ContainsRune("-?:,[]{}#&*!|>%@`", rune(v[0])):
+		return "", "", "plain value starts with a YAML indicator; quote it"
+	case strings.Contains(v, ": ") || strings.HasSuffix(v, ":"):
+		return "", "", "plain value contains \": \"; quote it or use a comma"
+	case strings.Contains(v, " #"):
+		return "", "", "plain value contains \" #\", which starts a YAML comment; quote it"
+	}
+	return k, v, ""
 }
 
 func (r *repo) checkStatus() {
@@ -331,19 +396,30 @@ func (r *repo) checkStatus() {
 	}
 }
 
-// codeSpans returns the inline code spans of a Markdown text, with the line
-// each starts on. Fenced blocks are skipped.
-func codeSpans(text string) (spans []string, lines []int) {
+// unfenced returns the lines of a Markdown text with every fenced block line,
+// fences included, blanked, so examples inside a fence never count as
+// definitions, headings, references or links. Line numbers are kept.
+func unfenced(text string) []string {
+	lines := strings.Split(text, "\n")
 	fenced := false
-	for i, l := range strings.Split(text, "\n") {
+	for i, l := range lines {
 		t := strings.TrimSpace(l)
 		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
 			fenced = !fenced
+			lines[i] = ""
 			continue
 		}
 		if fenced {
-			continue
+			lines[i] = ""
 		}
+	}
+	return lines
+}
+
+// codeSpans returns the inline code spans of a Markdown text, with the line
+// each starts on. Fenced blocks are skipped.
+func codeSpans(text string) (spans []string, lines []int) {
+	for i, l := range unfenced(text) {
 		for {
 			start := strings.IndexByte(l, '`')
 			if start < 0 {
@@ -367,9 +443,21 @@ func codeSpans(text string) (spans []string, lines []int) {
 	return spans, lines
 }
 
-// links returns the targets of inline Markdown links, with their lines.
+// links returns the targets of inline Markdown links and of reference-style
+// link definitions ("[label]: target"), with their lines. Code spans and
+// fenced blocks are not links.
 func links(text string) (targets []string, lines []int) {
-	for i, l := range strings.Split(text, "\n") {
+	for i, l := range unfenced(text) {
+		l = withoutCodeSpans(l)
+		if t := strings.TrimLeft(l, " "); len(l)-len(t) <= 3 && strings.HasPrefix(t, "[") {
+			if j := strings.Index(t, "]:"); j > 1 {
+				if target, _, _ := strings.Cut(strings.TrimSpace(t[j+2:]), " "); target != "" {
+					targets = append(targets, strings.TrimSuffix(strings.TrimPrefix(target, "<"), ">"))
+					lines = append(lines, i+1)
+				}
+				continue
+			}
+		}
 		for {
 			j := strings.Index(l, "](")
 			if j < 0 {
@@ -388,10 +476,72 @@ func links(text string) (targets []string, lines []int) {
 	return targets, lines
 }
 
+// withoutCodeSpans drops the inline code spans of one line.
+func withoutCodeSpans(l string) string {
+	var b strings.Builder
+	for {
+		start := strings.IndexByte(l, '`')
+		if start < 0 {
+			break
+		}
+		n := 0
+		for start+n < len(l) && l[start+n] == '`' {
+			n++
+		}
+		end := strings.Index(l[start+n:], l[start:start+n])
+		if end < 0 {
+			break
+		}
+		b.WriteString(l[:start])
+		l = l[start+n+end+n:]
+	}
+	b.WriteString(l)
+	return b.String()
+}
+
+// anchors returns the fragment ids GitHub gives the headings of a Markdown
+// text: lowercased, punctuation other than "-" and "_" dropped, spaces turned
+// into "-", and "-1", "-2" … appended to repeats.
+func anchors(text string) map[string]bool {
+	out := map[string]bool{}
+	seen := map[string]int{}
+	for _, l := range unfenced(text) {
+		t := strings.TrimLeft(l, "#")
+		if t == l || len(l)-len(t) > 6 || (t != "" && t[0] != ' ') {
+			continue
+		}
+		var b strings.Builder
+		for _, c := range strings.ToLower(strings.TrimSpace(t)) {
+			switch {
+			case c == ' ':
+				b.WriteByte('-')
+			case c == '-' || c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c):
+				b.WriteRune(c)
+			}
+		}
+		id := b.String()
+		if n := seen[id]; n > 0 {
+			out[fmt.Sprintf("%s-%d", id, n)] = true
+		} else {
+			out[id] = true
+		}
+		seen[id]++
+	}
+	return out
+}
+
+// checkedExtensions mark a code span as a file reference whatever directory
+// it names, so a path under a deleted top-level directory is still checked.
+var checkedExtensions = map[string]bool{
+	".go": true, ".md": true, ".json": true, ".sql": true, ".py": true, ".sh": true,
+	".toml": true, ".yml": true, ".yaml": true, ".mod": true,
+}
+
 // repoPath reports whether a code span names a path in this repository and
 // returns it normalized. A span is a repo path when it has no spaces or
 // placeholder characters and either starts with a top-level tracked name
-// followed by a slash or names a Markdown file.
+// followed by a slash, or is a relative path with a slash ending in a checked
+// file extension, or names a Markdown file.
 func (r *repo) repoPath(s string) (string, bool) {
 	if s == "" || strings.ContainsAny(s, " \t<>*{}$~|=\"'()[],;?#@") || strings.Contains(s, "://") {
 		return "", false
@@ -408,6 +558,9 @@ func (r *repo) repoPath(s string) (string, bool) {
 	s = strings.TrimSuffix(s, "/...")
 	s = strings.TrimSuffix(s, "/")
 	if hasSlash && r.top[first] {
+		return s, true
+	}
+	if hasSlash && first != "" && first != ".." && checkedExtensions[path.Ext(s)] {
 		return s, true
 	}
 	if !hasSlash && strings.HasSuffix(s, ".md") {
@@ -433,19 +586,28 @@ func (r *repo) checkReferences() {
 		text := r.read(f)
 		spans, lines := codeSpans(text)
 		for i, s := range spans {
-			if p, ok := r.repoPath(s); ok && !r.exists(p) {
+			// A path resolves from the repository root or, as a skill's
+			// `references/…` does, from the document's own directory.
+			if p, ok := r.repoPath(s); ok && !r.exists(p) && !r.exists(path.Join(path.Dir(f), p)) {
 				r.addf("%s:%d: `%s` does not exist in the repository", f, lines[i], s)
 			}
 		}
 		targets, tl := links(text)
 		for i, t := range targets {
-			if t == "" || strings.HasPrefix(t, "#") || strings.Contains(t, "://") || strings.HasPrefix(t, "mailto:") {
+			if t == "" || strings.Contains(t, "://") || strings.HasPrefix(t, "mailto:") {
 				continue
 			}
-			t, _, _ = strings.Cut(t, "#")
-			p := path.Clean(path.Join(path.Dir(f), t))
-			if !r.exists(p) {
-				r.addf("%s:%d: link target %s does not exist", f, tl[i], t)
+			file, frag, _ := strings.Cut(t, "#")
+			p := f
+			if file != "" {
+				p = path.Clean(path.Join(path.Dir(f), file))
+				if !r.exists(p) {
+					r.addf("%s:%d: link target %s does not exist", f, tl[i], file)
+					continue
+				}
+			}
+			if frag != "" && strings.HasSuffix(p, ".md") && r.tracked[p] && !anchors(r.read(p))[frag] {
+				r.addf("%s:%d: link fragment #%s has no matching heading in %s", f, tl[i], frag, p)
 			}
 		}
 	}
@@ -500,7 +662,7 @@ func (r *repo) definitions() map[string]bool {
 	if !r.tracked["docs/SPEC.md"] {
 		return defs
 	}
-	for i, l := range strings.Split(r.read("docs/SPEC.md"), "\n") {
+	for i, l := range unfenced(r.read("docs/SPEC.md")) {
 		var id string
 		switch {
 		case strings.HasPrefix(l, "- **"):
@@ -619,10 +781,39 @@ func (r *repo) checkGoComments() {
 				}
 			}
 			if len(bad) > 0 {
-				r.addf("%s:%d: comment cites %s; comments explain why and may cite only INV-n or ADR NNNN", f, c.line, strings.Join(bad, ", "))
+				r.addf("%s:%d: comment cites %s; comments explain why and may cite only INV-n, S-n or ADR NNNN", f, c.line, strings.Join(bad, ", "))
 			}
 		}
 	}
+}
+
+// testCitations returns the invariants cited in the doc comment or body of a
+// TestXxx function of a _test.go file. A citation elsewhere in the file, such
+// as the package comment or a helper, proves nothing by itself.
+func (r *repo) testCitations(f string) []string {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, f, r.read(f), parser.ParseComments)
+	if err != nil {
+		r.addf("%s: %v", f, err)
+		return nil
+	}
+	var out []string
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+			continue
+		}
+		start, end := fn.Pos(), fn.End()
+		if fn.Doc != nil {
+			start = fn.Doc.Pos()
+		}
+		for _, g := range file.Comments {
+			if g.Pos() >= start && g.End() <= end {
+				out = append(out, citations(g.Text(), "INV-")...)
+			}
+		}
+	}
+	return out
 }
 
 func (r *repo) checkInvariantCoverage(defs map[string]bool) {
@@ -631,15 +822,13 @@ func (r *repo) checkInvariantCoverage(defs map[string]bool) {
 		if !strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		for _, c := range r.goComments(f) {
-			for _, id := range citations(c.text, "INV-") {
-				cited[id] = true
-			}
+		for _, id := range r.testCitations(f) {
+			cited[id] = true
 		}
 	}
 	for _, id := range sortedKeys(defs) {
 		if strings.HasPrefix(id, "INV-") && !cited[id] {
-			r.addf("docs/SPEC.md: %s is not cited by any _test.go; add // %s to a test that proves it", id, id)
+			r.addf("docs/SPEC.md: %s is not cited by any TestXxx in a _test.go; add // %s to the doc comment or body of a test that proves it", id, id)
 		}
 	}
 }
