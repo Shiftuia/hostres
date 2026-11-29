@@ -1,20 +1,22 @@
 # Working on hostres
 
-hostres is the host resource broker: one Linux daemon that leases CPU tokens, memory and the exclusive GPU to Faro, video-studio and variants. The desired system is `docs/SPEC.md`; current work and gaps are `docs/status.md`; active decisions are `docs/decisions/`. Load a skill below when the task touches its domain.
+hostres is a host resource broker: one Linux daemon that leases CPU tokens, memory and the exclusive GPU to independent clients it knows nothing about. The desired system is `docs/SPEC.md`; current work and gaps are `docs/status.md`; active decisions are `docs/decisions/`. Load a skill below when the task touches its domain.
 
 ## Commands
 - `make check` — the merge gate. Run it before every commit with `GOFLAGS=-count=1` and a short `TMPDIR` (UNIX socket paths). It regenerates contracts and queries and fails on drift, runs doccheck, then vet, golangci-lint, the strict step-4 latency gate, `go test -race ./...` with per-package time warnings, and the contract checker.
-- `make contracts` regenerates `contractv1/` from `contracts/v1/`; `make queries` regenerates `store/` with sqlc. Never edit generated files by hand.
+- `make contract-manifest BUMP=patch|minor|major` records a schema change under a new contract version (`contracts/manifest.json`); `make check` fails without it.
+- `make contracts` regenerates `contractv1/` from `contracts/v1/` and the manifest version; `make queries` regenerates `store/` with sqlc. Never edit generated files by hand.
 - `make realproc` runs the real-systemd suite on the host (read the systemd-enforcement skill first).
 - `go run ./tools/doccheck` checks only the documentation rules.
 
 ## Hard rules
-- **No regex anywhere:** no `regexp` import in this module (tests and tools included), no `pattern` or `patternProperties` in a schema, no `GLOB`, `LIKE` or `REGEXP` in SQL. Parse with typed fields and plain string functions. Exceptions need Dima's approval.
+- **No regex anywhere:** no `regexp` import in this module (tests and tools included), no `pattern` or `patternProperties` in a schema, no `GLOB`, `LIKE` or `REGEXP` in SQL. Parse with typed fields and plain string functions. Exceptions need the owner's approval.
+- **No client knowledge:** no client name or client-specific logic in code, contracts, examples, tests or documents; the contract is the only coupling and integration designs live in the client repositories (ADR 0018).
 - **Ids:** broker identities are UUIDv7; order and fencing use committed writer sequences. `boot_id` is the only plain UUID.
 - **Never run other agent CLIs** (codex, gemini, claude or similar) from a task.
 - **Never open `.env` files or anything under `_secrets`**, and never print tokens or secrets.
 - **The implementing run never edits `acceptance/`.** The acceptance author owns it; report a wrong test with evidence in the step result's `questions`.
-- **Host access is read-only.** Automation Ansible owns installation and persistent host configuration. Faro, shuffler, Studio and the variants bot are read-only references.
+- **Host access is read-only.** Automation Ansible owns installation and persistent host configuration. Other repositories, clients included, are read-only references.
 - Deterministic tests only: inject clocks and host ports; real time is a liveness bound, never an outcome.
 - The daemon never kills, freezes or signals client processes and never sets `CPUQuota` (ADR 0003).
 - Freeze `db/migrations/0001_init.sql` at the first deploy; after that only numbered forward migrations with a startup upgrade test.
@@ -44,12 +46,13 @@ hostres is the host resource broker: one Linux daemon that leases CPU tokens, me
 | `store`, `db` | the only SQLite access; goose migrations in `db/migrations`, sqlc queries in `db/queries` |
 | `contracts/v1`, `contracts/examples` | wire schemas and valid/invalid examples |
 | `contractv1` | strict decoders and generated models (`contractv1/types`, `contractv1/enum` leaves) |
-| `internal/contractgen` | post-processing for `make contracts` |
+| `internal/contractgen` | post-processing and version constants for `make contracts` |
 | `client`, `clock` | portable Go client and clocks (also build on macOS) |
 | `adapters` | real host ports: `systemd`, `cgroupfs`, `inotify`, `pidfd`, `procfs` |
 | `acceptance/step1`–`step5` | acceptance suites per delivery step; `realproc` under step 5 |
 | `scripts` | `check.sh` and the Python contract, migration and test-time checkers |
 | `tools/doccheck` | the documentation check |
+| `tools/contractmanifest` | the schema manifest gate and version bump |
 
 ## Skills (`.agents/skills`)
 - `leases-and-permits` — CPU and memory admission, queue order, wait reasons and folds, try-once, the lease life cycle.
@@ -57,5 +60,5 @@ hostres is the host resource broker: one Linux daemon that leases CPU tokens, me
 - `crash-recovery` — startup, reset, phase A and B, the recovery gate, steady-state disposition, orphans, mode changes.
 - `systemd-enforcement` — slices and units over D-Bus, preparation, inspection, watches, receipts, confirm placement, `hostres exec`/`run`, realproc.
 - `failure-triage` — diagnosing alerts, stuck leases and restarts; the register of rare failures.
-- `client-integration` — the Go client, retries and replay, contract versioning, Faro, Studio and variants integration.
+- `client-integration` — how any client uses sessions, leases and events; the Go client, retries and replay, contract versioning.
 - `acceptance-tests` — writing and running acceptance tests, fakes, deterministic time, each step's pinned rules.

@@ -3,9 +3,9 @@
 Update this file in the commit that changes it; history lives in git.
 
 ## Next
-1. **Install and pilot (step 5b).** Install `hostres.service` through automation Ansible with Dima's approval, freeze `db/migrations/0001_init.sql` at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
-2. **Faro and later clients.** Ф3: Faro integration against the installed broker and warning and alert forwarding through Faro, plus the installed unit's failure alert. Ф5: Studio and variants migration with legacy-lock handoff and fallback alerts; confirm the Ф5 resource and deadline defaults first.
-3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once Dima schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
+1. **Install and pilot (step 5b).** Delete any database an earlier build created (contract 2.0.0 amended `db/migrations/0001_init.sql` in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
+2. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
+3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
 
 ## Known defects
 - **K-6** (minor): a late removal notification for an earlier slice of the same name can fail a running preparation, raising `enforcement_error` and delaying the grant by 5 s (a try-once request times out). The removal hint is forwarded from the watcher in `daemon/cgroup_worker.go` and fails the preparation check in `daemon/writer_cgroup.go`. Fix: when the notification generation is the only failed check, inspect again at once without the alert or the retry mark. Residue noted in `acceptance/step4/amend4a5_test.go`.
@@ -13,6 +13,8 @@ Update this file in the commit that changes it; history lives in git.
 - **K-13** (minor, docs): S-16 cites the "S-13 steps 1–3" that no longer exist. S-13 and the crash-recovery skill misstate startup: only active sessions end on reboot, a failed phase-A commit fails that start, and readiness follows phase A independently of phase B. Fix: name the reset case S-13a, point S-16 at it, and correct the skill. Source: layout review round 2, finding 2.
 - **K-14** (minor, tooling): doccheck false passes. A `Testimony` helper counts as a test citation; a `~~~` line inside a backtick fence closes the fence; a reference definition split across lines escapes the link check; extensionless paths such as `retired/Makefile` escape the path check; an untracked `.claude/skills` symlink passes. Fix: follow Go's test-name and signature rule, track the fence marker and its length, and check the tracked file set. Add a fixture for each case. Source: layout review round 2, findings 3–4.
 - **K-15** (minor, docs): ADR 0016 still allows only `INV-n` and ADR ids in comments, while AGENTS.md and doccheck also allow `S-n`. ADR 0015 dropped the rule to rank findings and propose the simplest fix. Fix: align both ADRs. Source: layout review round 2, finding 5.
+- **K-17** (major, test): `TestCLIOperatorErrors` in `acceptance/step5/cli_admin_test.go` expects `pause --actor nobody` to be refused. Since contract 2.0.0 any bounded name is an actor, so that test and `make check` fail. Fix (acceptance author): use a name the rules refuse, such as `no.body`.
+- **K-18** (minor, naming): acceptance suites still use old client names as tenants and actors and pin six example files whose names carry them, such as `contracts/examples/session-open/faro-restartable.json`. Fix (acceptance author): neutral names, renaming the files in the same commit.
 - Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
 
 ## Not verified
@@ -30,9 +32,8 @@ Update this file in the commit that changes it; history lives in git.
 | Memory throttle warning under real pressure; fakes only. | `hostres run --mem 64 -- <command holding about 80 MiB>` produces `lease_mem_throttled`. | 5b (proposed) |
 | Daemon footprint target: RSS under 50 MB and under 1 % of one core with 50 non-terminal leases (not a requirement). A private slots-mode daemon with 50 queued `hostres run` clients used 0.67 % (22.7 % before the long-poll fix); cgroup mode and RSS are unmeasured. | `systemctl --user status hostres.service` with 50 queued leases. | 5b (proposed) |
 | Unit failure alert through `OnFailure=automation-alert@%n`. | Make the installed unit fail on purpose and see the notification arrive. | 5b |
-| Warning and alert delivery through Faro. | Cause one warning on the host and see it arrive through Faro's notify path. | Ф3 |
-| Faro integration with the installed broker: tenant token, session resume, placement, exit evidence. | Faro's real-host steps pass against the service. | Ф3 |
-| Studio and variants migration, legacy-lock handoff and fallback alert; design only. | Ф5 integration tests, plus a broker outage during real renders. | Ф5 |
+| Warning and alert delivery through a client that reads events. | Cause one warning on the host and see it arrive through that client's notify path. | first client |
+| A client against the installed broker: tenant token, session resume, placement, exit evidence. | The client's real-host steps pass against the service. | first client |
 | Portable client at run time; `make check` only cross-builds `client` and `clock` for macOS. | `go test ./client/... ./clock/...` on a Mac. | unassigned |
 | `Lease.Watch` in the Go client; no test calls it. | A client test that follows a lease to its terminal view. | unassigned |
 | Upgrade of a deployed database; no forward migration exists yet. | The first forward migration ships with a startup upgrade test. | first schema change |
