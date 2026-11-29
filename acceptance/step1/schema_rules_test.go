@@ -44,12 +44,12 @@ func TestSchemasUseNoRegexKeyword(t *testing.T) {
 }
 
 // knownFormats are the formats the strict decoders assert. The validator is jsonschema/v6 with these registered
-// as project formats, each checked by structure without regex (docs/adr/0003-codegen.md). uuidv7 is the broker
+// as project formats, each checked by structure without regex (docs/ARCHITECTURE.md §2). uuidv7 is the broker
 // identity format (review 0005, R-3); uuid stays for identities the broker does not mint (boot_id).
 var knownFormats = map[string]bool{"date-time": true, "uuid": true, "uuidv7": true, "hostname": true, "uri": true}
 
 // TestSchemaFormatsAreKnown: every `format` is one the strict decoders check (date-time, uuid, uuidv7, hostname,
-// uri). Spec: contracts/README.md (formats checked by structure); NFR-17; docs/adr/0003-codegen.md; review 0005 R-3.
+// uri). Spec: contracts/README.md (formats checked by structure); NFR-17; docs/ARCHITECTURE.md §2; review 0005 R-3.
 func TestSchemaFormatsAreKnown(t *testing.T) {
 	for name, schema := range loadSchemas(t) {
 		walkSchema(schema, "#", func(ptr, key string, value any) {
@@ -159,7 +159,7 @@ func TestBrokerIdentitiesAreUUIDv7(t *testing.T) {
 // TestSchemasUseNoExtensionKeyword: no schema uses an `x-` keyword. Every rule a decoder enforces is a standard
 // draft 2020-12 keyword or a registered format, so a plain draft 2020-12 validator with the project formats sees
 // the whole contract. Member names under properties, $defs, dependentRequired and dependentSchemas are names,
-// not keywords. Spec: review 0005 R-3 (the `x-format` workaround is removed); ADR-0001 §15; docs/adr/0003-codegen.md.
+// not keywords. Spec: review 0005 R-3 (the `x-format` workaround is removed); ADR-0001 §15; docs/ARCHITECTURE.md §2.
 func TestSchemasUseNoExtensionKeyword(t *testing.T) {
 	schemas := loadSchemas(t)
 	for _, name := range slices.Sorted(maps.Keys(schemas)) {

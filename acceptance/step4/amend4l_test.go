@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Regression scenarios for review 0019 and plan/f2-04l-part1.md: recovery without batching, one correction
+// Regression scenarios for review 0019 and docs/archive/plan/f2-04l-part1.md: recovery without batching, one correction
 // of a kernel-limit mismatch, and the strict placement predicate (rule 7).
 
 import (

@@ -191,7 +191,7 @@ func TestDaemonDrivesThePolicyCore(t *testing.T) {
 
 // TestClientIsAThinHTTPClient: package client (and its subpackages) imports from this module only contractv1 and
 // clock, and no SQLite driver or goose: faro and the CLI link it without the daemon, the store or the policy.
-// Spec: docs/client-integration.md §5 ("message types are generated from contracts/v1 into contractv1");
+// Spec: docs/ARCHITECTURE.md §3 ("message types are generated from contracts/v1 into contractv1");
 // FR-96; ADR-0001 §1.
 func TestClientIsAThinHTTPClient(t *testing.T) {
 	files := 0

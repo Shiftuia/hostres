@@ -182,7 +182,7 @@ func s2Setup(t *testing.T) (h *harness, f, g sess, l map[string]any, L, M, slice
 }
 
 // TestS2PostPlacementFencing: S-2a–d with hostres exec on the fake Exec seam. Spec: ADR-0001 §3, §7.2 (X-5),
-// §13; docs/client-integration.md §0 (exit 77); FR-17, FR-20, FR-21, FR-25.
+// §13; docs/ARCHITECTURE.md §3 (exit 77); FR-17, FR-20, FR-21, FR-25.
 func TestS2PostPlacementFencing(t *testing.T) {
 	t.Run("S-2a expiry before confirm", func(t *testing.T) {
 		h, f, g, l, L, M, slice := s2Setup(t)

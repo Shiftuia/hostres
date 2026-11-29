@@ -1,9 +1,9 @@
 package acceptance_test
 
-// Tests of the Go client package (docs/client-integration.md §5) against the in-process slots daemon: typed
+// Tests of the Go client package (docs/ARCHITECTURE.md §3) against the in-process slots daemon: typed
 // errors that map to the contract error codes, replay idempotency and cancel by request, waiting, resuming a
 // session after a restart, and event-cursor resume across a daemon restart and across a DB restore (a new
-// instance_id forces a resync). Spec: FR-96, ADR-0001 §14 (G-13), docs/client-integration.md §0 and §5.
+// instance_id forces a resync). Spec: FR-96, ADR-0001 §14 (G-13), docs/ARCHITECTURE.md §3 and docs/SPEC.md FR-21.
 
 import (
 	"context"
@@ -73,7 +73,7 @@ func wantCode(t testing.TB, err error, code contractv1.ErrorCode) {
 func intp(v int) *int { return &v }
 
 // TestClientSessionAndLease: open, submit, env, release, final usage, close; status, metrics and health decode.
-// Spec: FR-96, FR-44; docs/client-integration.md §5.
+// Spec: FR-96, FR-44; docs/ARCHITECTURE.md §3.
 func TestClientSessionAndLease(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -120,7 +120,7 @@ func TestClientSessionAndLease(t *testing.T) {
 }
 
 // TestClientTypedErrors: every non-2xx reply surfaces as a *client.Error with the reply's code and tombstone
-// fields; the sentinels match with errors.Is. Spec: docs/client-integration.md §5 (Error, Err*); FR-96.
+// fields; the sentinels match with errors.Is. Spec: docs/ARCHITECTURE.md §3 (Error, Err*); FR-96.
 func TestClientTypedErrors(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -233,7 +233,7 @@ func TestClientReplayAndCancelByRequest(t *testing.T) {
 }
 
 // TestClientAcquireWaitsForTheGrant: Acquire = Submit + long-poll; it returns once the lease is granted.
-// Spec: docs/client-integration.md §5 (Acquire, Wait); FR-22, FR-33, FR-34.
+// Spec: docs/ARCHITECTURE.md §3 (Acquire, Wait); FR-22, FR-33, FR-34.
 func TestClientAcquireWaitsForTheGrant(t *testing.T) {
 	h := newHarness(t)
 	c := newClient(t, h)
@@ -291,7 +291,7 @@ func TestClientResumeSessionAfterRestart(t *testing.T) {
 
 // TestClientUnavailable: connect failures, and 503 daemon_recovering for longer than 30 s, are ErrUnavailable;
 // a 503 that clears within 30 s is retried transparently. Waits run on Options.Clock.
-// Spec: docs/client-integration.md §0 ("Unreachable", 503 rule); FR-63.
+// Spec: docs/ARCHITECTURE.md §3 ("Unreachable", 503 rule); FR-63.
 func TestClientUnavailable(t *testing.T) {
 	t.Run("no daemon at the endpoint", func(t *testing.T) {
 		clk := newFakeClock()
@@ -581,7 +581,7 @@ func TestClientProjectionReadsTheViewOnATrigger(t *testing.T) {
 
 // TestClientInheritedCovers: Inherited reads HOSTRES_* from the environment; Covers compares a request with the
 // inherited lease on cpu, memory and GPU, so a nested holder decides without a daemon call (no child leases).
-// Spec: ADR-0001 §2 (X-4, G-11); FR-19, FR-47; docs/client-integration.md §5 (Inherited).
+// Spec: ADR-0001 §2 (X-4, G-11); FR-19, FR-47; docs/ARCHITECTURE.md §3 (Inherited).
 func TestClientInheritedCovers(t *testing.T) {
 	t.Setenv("HOSTRES_LEASE", "0193a6f2-5555-7aaa-8bbb-ccccdddd0005")
 	t.Setenv("HOSTRES_CPU", "8")
@@ -618,7 +618,7 @@ func TestClientInheritedCovers(t *testing.T) {
 	}
 }
 
-// TestClientAdmin: SetSwitch and Revoke on admin.sock. Spec: docs/client-integration.md §5 (Admin); FR-70,
+// TestClientAdmin: SetSwitch and Revoke on admin.sock. Spec: docs/ARCHITECTURE.md §3 (Admin); FR-70,
 // FR-73, FR-74.
 func TestClientAdmin(t *testing.T) {
 	h := newHarness(t)

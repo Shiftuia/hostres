@@ -1,6 +1,6 @@
 # Acceptance tests: Ф2 step 1 (Go module + contract types)
 
-These tests define "done" for ADR-0001 §16 row 1: the Go module, the `contractv1` types generated from `contracts/v1`, and the contract test of §15. They were written from the contracts and the spec before any implementation exists (brief `plan/f2-01a-acceptance.md`), and amended once (see Amendments). **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+These tests define "done" for docs/SPEC.md S-16 step 1: the Go module, the `contractv1` types generated from `contracts/v1`, and the contract tests in S-16. They were written from the contracts and the spec before any implementation exists (brief `f2-01a-acceptance`), and amended once (see Amendments). **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
 
 ## Run
 ```
@@ -138,18 +138,18 @@ Every message schema goes through the registry (`TestRegistryCoversEveryMessageS
 Every mutation row was checked against the schemas, using draft 2020-12 with the structural format checks of `scripts/check-contracts.py`, before it was committed. So no row asks for more than the contract says.
 
 ## Amendments
-- **1d, `uuidv7` (brief `plan/f2-01d-acceptance-amend.md`).** Code review 0005, finding R-3, made broker identities UUIDv7. `TestSchemaFormatsAreKnown` knew only `uuid`, so the implementation marked them with an `x-format: uuidv7` annotation that its decoder promotes. That hides the rule from any plain draft 2020-12 validator, so the workaround goes. Changes:
+- **1d, `uuidv7` (brief `f2-01d-acceptance-amend`).** Code review 0005, finding R-3, made broker identities UUIDv7. `TestSchemaFormatsAreKnown` knew only `uuid`, so the implementation marked them with an `x-format: uuidv7` annotation that its decoder promotes. That hides the rule from any plain draft 2020-12 validator, so the workaround goes. Changes:
   - `uuidv7` joins `knownFormats`;
   - `TestBrokerIdentitiesAreUUIDv7` and `TestSchemasUseNoExtensionKeyword` pin the schemas;
   - `TestBrokerIdentitiesMustBeUUIDv7` pins the decoders (9 rows).
 
   No existing test was weakened. The two schema tests fail until `common.schema.json#/$defs/uuid` says `format: uuidv7` with no `x-format`.
-- **2c, enum leaf (brief `plan/f2-02c-acceptance-amend.md`).** Code review 0007 found that `policy` pulls in jsonschema/v6, `os`, `io`, `net/url` and `regexp` through `contractv1`. Its binding decision moves the shared enums to `contractv1/enum`. Changes:
+- **2c, enum leaf (brief `f2-02c-acceptance-amend`).** Code review 0007 found that `policy` pulls in jsonschema/v6, `os`, `io`, `net/url` and `regexp` through `contractv1`. Its binding decision moves the shared enums to `contractv1/enum`. Changes:
   - `TestSchemaEnumsAreTypedConstants` reads `contractv1` and the leaf;
   - `TestSharedEnumsLiveInLeafPackage` pins the leaf, its imports, its six enums and the aliases in `contractv1`.
 
   It fails until the leaf exists. The R3-n policy and store findings are in `acceptance/step2/`.
-- **3i-a, models leaf (brief `plan/f2-03i-a-acceptance-amend.md`).** Step 3i moves the generated models into `contractv1/types` and aliases them in `contractv1`. Changes:
+- **3i-a, models leaf (brief `f2-03i-a-acceptance-amend`).** Step 3i moves the generated models into `contractv1/types` and aliases them in `contractv1`. Changes:
   - `checkGeneratedType` accepts a named type of `contractv1` or `contractv1/types`;
   - `typedStringConstants` also reads `contractv1/types`;
   - `TestTypesLeafDepsAreExactlyLeaves` pins the leaf's whole closure;

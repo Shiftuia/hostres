@@ -1,0 +1,21 @@
+> Historical, not authoritative. Current: docs/ARCHITECTURE.md §6–§9 and docs/status.md §Now.
+
+<!-- Step 4l verification by Codex gpt-6.2-sol (sasha), 28.11: fix step needed. Same class twice (D-099) -> design change D-102, approved by Dima. -->
+
+Step 4l closes the three original drain reproductions and restores rule 7 at `f314e48`. Recovery still has a path to silently drop a GPU charge, and the kernel-limit correction can still wedge startup.
+
+### Ranked findings
+
+1. **Blocker · silent wrong GPU grant.** Phase B still applies all orphan hints in one transaction. If it confirms charged GPU orphan A absent, then A reappears populated while the writer reads orphan B, the transaction deletes A’s charge. The first scheduling pass can grant the GPU again. Keep the recovered GPU hold until the writer rechecks absence as part of the admission decision. [Orphan batch](daemon/writer_cgroup.go:1016) · [Charge deletion](daemon/writer_cgroup.go:634)
+
+2. **Blocker · a failed correction can retry silently forever.** When forced `SetUnitProperties` returns an error, the worker exits the attempt before the writer can emit `enforcement_error`. It repeats five seconds later. If the call succeeds but the limits stay wrong, the writer emits one alert and suppresses further forced corrections, while phase B still retries indefinitely and blocks admission. Send both outcomes to the writer and use one explicit failed-recovery state that retains the charge and keeps admission closed until the fault is cleared. [D-Bus error path](daemon/cgroup_worker.go:514) · [Worker early return](daemon/cgroup_worker.go:1098) · [Persistent mismatch](daemon/writer_cgroup.go:779)
+
+3. **Major · recovery can accept stale enforcement.** After phase B verifies lease A, change `cpu.weight` or `memory.max` on the same cgroup while it inspects B. The final gate checks the saved epoch and watcher marks, and confirm checks directory identity. Both pass, so a caller can receive HTTP 200 under the wrong limits. Restore a final writer-side identity and effective-limit check for kept leases and reinspect failures before `reclaim_done`. The per-drain terminal commits can stay inline. [Final gate](daemon/writer_cgroup.go:1202) · [Confirm](daemon/writer.go:2845)
+
+4. **Major · a drain that empties during recovery can still hold the GPU for 10 seconds.** The writer stages drains that are already empty at inspection and discards population notifications during recovery. If a payload exits after its inspection, the final pass can miss it and leave the charge until periodic reinspection. Reuse the final per-slice path for every draining lease. Also, `reclaim_done` currently counts all staged candidates as ended before their final reads, so a repopulated drain can be reported as ended while it remains charged. Report committed outcomes. [Staging](daemon/writer_cgroup.go:861) · [Notification handling](daemon/writer_cgroup.go:2831) · [Reclaim counts](daemon/writer_cgroup.go:1257)
+
+**Plan and tests.** Verified absence clears the dirty mark. The final **drain** loop reads, decides and commits one slice at a time, with no eight-drain cap. Recovery still uses paged discovery and one orphan transaction. Rule 7 rejects the exact slice path. Decision-relevant cgroupfs, meminfo and placement reads remain writer-owned. `13563b0` preserved prior assertions and both p99 thresholds. Its new rank-2 test can exit as soon as `reclaim_done` appears, which at HEAD can precede the interleaving it is meant to exercise. [Drain loop](daemon/writer_cgroup.go:1309) · [Placement](daemon/cgroup.go:932) · [Rank-2 test](acceptance/step4/amend4l_test.go:152)
+
+`git diff --check` was clean. The contract checker checked 21 schemas and 108 examples, and the in-memory migration ended with `down ok: 0 objects left`. The three recorded implementer `make check` runs passed with non-race p99s of 11.98, 10.88 and 12.01 ms against 100 ms. The Go results came from those logs. [Implementer log](/home/shiftuia/agent-workspace/runs/step4-f2-04l/stream.jsonl:212)
+
+**fix step needed**

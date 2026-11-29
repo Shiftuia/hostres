@@ -1,6 +1,6 @@
 package acceptance_test
 
-// S-8 (try once behind a preparation) and S-14 (restart close to the timeout) of docs/acceptance-scenarios.md, at
+// S-8 (try once behind a preparation) and S-14 (restart close to the timeout) of docs/SPEC.md, at
 // policy level, step by step on the fake boot clock (S-16 row 2). The model writer of policy_harness_test.go stands
 // in for the daemon: a preparation's end is prepDone, a daemon start is restart (reclaim phase A, ADR-0001 §8).
 // Times are ms on the boot clock; t = 0 is the first submit.

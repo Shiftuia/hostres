@@ -1,6 +1,6 @@
 # Acceptance tests: Ф2 step 2 (store and policy core)
 
-These tests define "done" for ADR-0001 §16 row 2 and the S-16 row "2": the goose migration, the single-writer store with fault injection, sqlc queries, and the pure `policy` core, with its property tests (NFR-6) and S-8 and S-14 at policy level. Brief: `plan/f2-02a-acceptance.md`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+These tests define "done" for docs/SPEC.md S-16 step 2: the goose migration, the single-writer store with fault injection, sqlc queries, and the pure `policy` core, with its property tests (NFR-6) and S-8 and S-14 at policy level. Brief: `f2-02a-acceptance`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
 
 **Until `store/` and `policy/` exist, this package does not compile**, and so `make check` stops at `go vet ./...`. That is expected.
 
@@ -104,7 +104,7 @@ How the writer applies the decisions is what the model writer in `policy_harness
 - **Pass timing.** A pass runs after every input change and at `NextMs`.
 
 ## Pinned semantics
-These rules are where the ADR leaves room. The tests fix them as follows; `REPORT.md` has the reasoning.
+These rules are where the original design left room. The following rules pin the acceptance behavior.
 1. **Fold rule (§5.4).**
    - Every `Fold.Ms` is `now − MarkMs`.
    - When it is > 0, `Fold.Reason` is the previous primary reason, `Published[0]`. Phase A folds under `daemon_recovering`.
@@ -219,7 +219,7 @@ All of these tests were compiled and run against a throwaway reference `policy` 
 - **Mutations, each caught.** Interactive requests that do not reserve, timeouts during a lease's own preparation, ignoring class order, a missing timeout timer, ignoring an injected commit failure, and a writable `Read`.
 
 ## Amendments
-- **2c, code review 0007 (brief `plan/f2-02c-acceptance-amend.md`).** The oracle let policy and store bugs through. Changes:
+- **2c, code review 0007 (brief `f2-02c-acceptance-amend`).** The oracle let policy and store bugs through. Changes:
   - **R3-1.** `checkPass` no longer over-approximates the reservations of a request in its retry, and checks work conservation in every pass.
   - **R3-2.** The harness can commit a preparation's end without a pass (`prepEnd`). `checkPass` and the model writer fail any second preparation of a try-once lease, and require its timeout after its own failure.
   - **R3-4.** The GPU fits only when `HasGPU` (pinned rule 10). The harness can restore an admitted waiter without `Admit` (`restore`).

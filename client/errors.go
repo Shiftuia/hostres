@@ -1,5 +1,5 @@
 // Package client implements the thin Go HTTP/Unix client for the hostres broker
-// (docs/client-integration.md §5; FR-96).
+// (docs/ARCHITECTURE.md §3; FR-96).
 package client
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/Shiftuia/hostres/contractv1"
 )
 
-// Sentinel errors matched with errors.Is (docs/client-integration.md §5).
+// Sentinel errors matched with errors.Is (docs/ARCHITECTURE.md §3).
 var (
 	ErrUnavailable    = errors.New("hostres: daemon unavailable")
 	ErrWaitTimeout    = errors.New("hostres: wait timed out")

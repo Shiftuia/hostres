@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Amendment 2c (brief plan/f2-02c-acceptance-amend.md): policy cases from code review 0007 (docs/reviews/
+// Amendment 2c (brief docs/archive/plan/f2-02c-acceptance-amend.md): policy cases from code review 0007 (docs/archive/reviews/
 // 0007-f2-step2-code-review.md) that the step 2a oracle let through. Each test names its finding (R3-n).
 
 import (

@@ -1,15 +1,13 @@
 # hostres
 
-`hostres` is the host resource broker for Dima's home server, and later for remote workers. Any client asks it for a lease on CPU tokens, GPU, or memory; the lease carries a priority class, a wait timeout, and a fencing `seq`. The clients are faro (the agent executor), video-studio (renders, tests), and the variants Telegram bot.
+`hostres` is the host resource broker for Dima's home server. Faro, video-studio and variants ask for leases on CPU tokens, memory and the exclusive GPU. Requests queue by class and FIFO within a class, with safe first-fit and live wait reasons. On Linux with cgroup v2, systemd slices enforce CPU weights and memory limits. Linux hosts without cgroups can explicitly use slots mode. The Go client also builds on macOS.
 
-hostres puts each lease into a systemd slice with a `cpu.weight`. Idle CPU is shared automatically as burst, and the weights restore the agreed shares under contention. Requests wait in one queue ordered by class (`interactive` > `prod` > `work` > `bg`), FIFO inside a class, with safe first-fit and live wait reasons; only variants is `interactive`. The GPU is one exclusive lease. Nothing is ever killed or frozen. Per-lease usage, wait time per reason, events with severity and a `/v1/metrics` summary make it observable. On hosts without cgroups, hostres runs in plain-slot mode, chosen explicitly in the config.
+The **Ф2 pilot** has completed steps 1–4. Step 5 covers the remaining CLI, real-host verification and the no-client installation pilot. See [status](docs/status.md) and the [delivery gates](docs/SPEC.md#s-16--ф2-delivery-gates-v-15).
 
-Status: **Ф2 pilot** — steps 1–3 in `main`, step 4 in review; see [docs/status.md](docs/status.md). Design: [ADR-0001](docs/adr/0001-hostres-architecture.md) (its §16 is the Ф2 implementation order), [PROJECT_SPEC](docs/PROJECT_SPEC.md), [contracts](contracts/README.md), [scenarios](docs/acceptance-scenarios.md), [client integration](docs/client-integration.md), [open questions](docs/open-questions.md). Plan of record: `~/second-brain/areas/self-hosted-services/shuffler-v2-plan.md`.
+- [Specification and acceptance scenarios](docs/SPEC.md)
+- [Architecture and client integration](docs/ARCHITECTURE.md)
+- [Invariants](docs/INVARIANTS.md), [decisions](docs/decisions.md) and [exotic failures](docs/exotic-failures.md)
+- [Wire contracts, routes and configuration](contracts/README.md)
+- [Contributor guide](AGENTS.md)
 
-Decisions and progress: [decision log](docs/decisions.md) · [implementation status](docs/status.md).
-
-Design-time checks (temporary; Go tests replace them in Ф2):
-```
-python3 -I scripts/check-contracts.py -v .
-python3 -I scripts/check-migration.py db/migrations/0001_init.sql
-```
+Run `make check` for document rules, generated code parity, lint, and acceptance and unit tests.

@@ -1,4 +1,4 @@
-// Package cli implements the hostres CLI subcommands (ADR-0001 §1, §7.2; docs/client-integration.md §0).
+// Package cli implements the hostres CLI subcommands (ADR-0001 §1, §7.2; docs/ARCHITECTURE.md §3).
 package cli
 
 import (
@@ -22,7 +22,7 @@ import (
 
 const defaultConfirmAttemptTimeout = 10 * time.Second
 
-// Exit codes specified by docs/client-integration.md §0.
+// Exit codes specified by docs/ARCHITECTURE.md §3.
 const (
 	ExitUsage       = 2
 	ExitRejected    = 65

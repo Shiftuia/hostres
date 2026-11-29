@@ -1,6 +1,6 @@
 # Acceptance tests: Ф2 step 3 (slots-mode daemon + Go client)
 
-These tests define "done" for ADR-0001 §16 row 3 and the S-16 row "3" of `docs/acceptance-scenarios.md`. That covers the slots-mode API, reclaim phase A, retention GC and the Go client package. Brief: `plan/f2-03a-acceptance.md`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+These tests define "done" for docs/SPEC.md S-16 step 3. That covers the slots-mode API, reclaim phase A, retention GC and the Go client package. Brief: `f2-03a-acceptance`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
 
 Until `clock/`, `daemon/` and `client/` exist, this package does not compile, so `make check` stops at `go vet ./...`. That is expected.
 
@@ -75,8 +75,8 @@ Until phase A commits, every call on either socket answers `503 daemon_recoverin
 - Events are SSE (`text/event-stream`). Each message has `id: <seq>` and one `data:` line holding the event JSON; other fields and comments are allowed. The stream stays open and delivers new events as they commit.
 - Every reply carries `Hostres-Contract` with major 1. A request with another major answers 426 `unsupported_version`.
 
-### `github.com/Shiftuia/hostres/client` (docs/client-integration.md §5)
-This is §5 with the generated names: `contractv1.LeaseView` for `Lease` and `contractv1.EventRecord` for `Event`. The tests call:
+### `github.com/Shiftuia/hostres/client` (docs/ARCHITECTURE.md §3)
+The generated view and event types are `contractv1.LeaseView` and `contractv1.EventRecord`. The tests call:
 ```go
 type Options struct { Endpoint string; Clock clock.Clock; Timeout time.Duration; Retry RetryPolicy } // always the unix socket (R4-17)
 func New(Options) (*Client, error); func NewAdmin(Options) (*Admin, error)   // Admin: Endpoint = admin.sock
@@ -210,14 +210,14 @@ Slots mode never enters `draining`, so each step that depends on a populated sli
 - The client's `Lease.Watch`.
 
 ## Amendment 3e (code review 0008)
-Brief: `plan/f2-03e-acceptance-amend.md`. Only `acceptance/step3/` changed.
+Brief: `f2-03e-acceptance-amend`. Only `acceptance/step3/` changed.
 - **R4-26 (lint).** The unchecked `*client.Error` returns in `client_test.go` now go through `wantCode`, which has no return value. There were 6 sites; golangci-lint's default cap of 3 repeats showed the review only 3 of them. The De Morgan form at `api_test.go` (QF1001) is rewritten. `golangci-lint run` passes once the two step-3a exclusions are removed from `.golangci.yml`. Removing them is the implementer's change; this step does not touch `.golangci.yml`.
 - **R4-9 (heartbeat carries the TTL).** Pre-release, so there is no compatibility constraint: `heartbeat-response.schema.json` gets a **required** `ttl_s` (10..600), equal to the session's negotiated TTL, and the daemon returns it on every heartbeat, a resume after a restart included. `client.ResumeSession(ctx, id, secret)` takes no TTL. The client schedules from the wire `ttl_s`, and `Session.Run` heartbeats every `ttl_s/3`. The tests accept gaps of `ttl_s/4..ttl_s/2`, measured on the fake boot clock at a test proxy. `ResumeSessionWithTTL` may exist; the tests do not use it.
 - **R4-8 (retry classification).** A test-owned unix proxy (`faultProxy`) forwards to `hostres.sock`. It can read the daemon's reply in full, so the call has committed, and then close the connection without writing it. If this happens on `POST /v1/sessions`, `OpenSession` must return an error matching `client.ErrOutcomeUnknown`, after exactly one request. On `POST /v1/leases/{id}/release`, `Release` must retry once, get the `replay: true` receipt, and leave exactly one `lease_released` event.
 - **Expected to fail until the implementation follows:** `TestHeartbeatResponseCarriesTheSessionTTL` and `TestClientResumedSessionHeartbeatsAtItsTTL/ttl_s=300`, both because no reply has `ttl_s` yet. `ttl_s=10` passes already because of the client's 10 s fallback. The R4-8 tests pass against the step-3d client.
 
 ## Deterministic time (amendment 3h)
-Brief: `plan/f2-03h-deterministic-tests.md`. Only `acceptance/step3/` changed. The fake clock never moves on real time. Every advance is one of two kinds: an explicit `Advance` followed by a call (pinned rule 1), or a driver step taken only while the system under test is quiescent.
+Brief: `f2-03h-deterministic-tests`. Only `acceptance/step3/` changed. The fake clock never moves on real time. Every advance is one of two kinds: an explicit `Advance` followed by a call (pinned rule 1), or a driver step taken only while the system under test is quiescent.
 - **Ledger.** `fakeClock` numbers every timer arm, proxied reply, mark and advance with one sequence. `faultProxy` counts a request as in flight from the moment it reads it until it writes or drops the reply. It records the reply in the ledger *before* the first reply byte reaches the client; otherwise the client could arm its next timer first and look busy forever (step 3j). Waiters block on a change channel, not on a poll.
 - **Owner views.** The client under test gets `clk.as(clientOwner)`: the same clocks, with its timers tagged so they can be told apart from the daemon's. This uses only the `clock.Clock` port, so no implementation seam is needed.
 - **Driver** (`fakes_test.go`). It replaces the real-time `pump`. It advances only when all of these hold:
@@ -243,7 +243,7 @@ Brief: `plan/f2-03h-deterministic-tests.md`. Only `acceptance/step3/` changed. T
 | `holdPhaseA` | `eventually` with 5 s | `eventually` with `livenessLimit` |
 
 ## Amendment 4a8 (crash-only on failed writer commits, D-093)
-Brief: `plan/f2-04a8.md`. Only `acceptance/step3/` changed.
+Brief: `f2-04a8`. Only `acceptance/step3/` changed.
 - Under D-093 (`f2-04f`), a failed writer commit stops the daemon crash-only (`Daemon.Run` returns a non-nil fatal error, and subsequent calls get 503 `daemon stopping` or a closed connection) rather than setting `health.status = failing` and continuing to serve.
 - `harness.start()` now drives `Daemon.Run` (matching `acceptance/step4`), with `awaitFatal`, `assertNotServing`, `assertNoGrantsAfter`, and `restartAfterCrash`.
 - Updated to crash-only shape (daemon stops, nothing granted or visible after failure, fresh daemon on the same DB recovers state and succeeds on retry, keeping all other assertions):

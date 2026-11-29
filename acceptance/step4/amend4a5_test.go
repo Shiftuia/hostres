@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Amendments 4a5 (review 0011, plan/f2-04e-fix.md) and 4a7 (review 0012, D-093, plan/f2-04f-crash-only.md).
+// Amendments 4a5 (review 0011, docs/archive/plan/f2-04e-fix.md) and 4a7 (review 0012, D-093, docs/archive/plan/f2-04f-crash-only.md).
 //   - T-1: in 3f (prep_test.go), the cleanup hold charges capacity; it is not a global EnforcementDown.
 //   - T-2: a cleanup that cannot stop the slice (populated, unreadable, StopUnit failing). R7-2: release the
 //     hold, report orphan_slice, keep the capacity charged, and alert while the cleanup keeps failing.
@@ -91,7 +91,7 @@ func failClosed(t *testing.T, h *harness, g, v sess, plan jobPlan, before func(s
 }
 
 // TestUnstoppableCleanup: T-2 and R7-2. The cleanup of a failed preparation finds a slice it must not or cannot
-// stop. Spec: review 0011 R7-2, plan/f2-04e-fix.md; ADR-0001 §3 (never kill), §7.1, §8 (orphan rule); FR-62;
+// stop. Spec: review 0011 R7-2, docs/archive/plan/f2-04e-fix.md; ADR-0001 §3 (never kill), §7.1, §8 (orphan rule); FR-62;
 // README pinned rules 18, 19.
 func TestUnstoppableCleanup(t *testing.T) {
 	// The prod probe precedes L's CPU reservation. It can use one of the two free tokens
@@ -200,7 +200,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 //
 // Covers every scenario of the old rollback tests: preparation in flight, cleanup in flight, a populated orphan,
 // an unreadable orphan, repeated StopUnit failures with an alert pending, and try-once with a hold.
-// Spec: D-093, plan/f2-04f-crash-only.md, docs/reviews/0012-f2-step4-verify-sol.md findings 2–5; README rule 20.
+// Spec: D-093, docs/archive/plan/f2-04f-crash-only.md, docs/archive/reviews/0012-f2-step4-verify-sol.md findings 2–5; README rule 20.
 func TestCrashOnlyFailedCommit(t *testing.T) {
 	t.Run("preparation in flight", func(t *testing.T) {
 		t.Parallel()
@@ -478,7 +478,7 @@ func (h *harness) makeChargedOrphan(s sess, requestID string, cpu int, gpu strin
 // TestOrphanKeepsCapacityCharge: pins review 0012 blocker 1. A failed GPU+CPU preparation whose slice becomes a
 // populated orphan keeps its declared capacity charge across a same-boot restart AND across failed StopUnit
 // retries in live reconcile until cleanup confirms the slice is gone.
-// Spec: docs/reviews/0012-f2-step4-verify-sol.md blocker 1, plan/f2-04f-crash-only.md; README pinned rule 19.
+// Spec: docs/archive/reviews/0012-f2-step4-verify-sol.md blocker 1, docs/archive/plan/f2-04f-crash-only.md; README pinned rule 19.
 func TestOrphanKeepsCapacityCharge(t *testing.T) {
 	t.Run("after a same-boot restart", func(t *testing.T) {
 		h := newHarness(t)
@@ -577,7 +577,7 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 // for a draining lease whose memory.events high counter grows before its last process exits, the 10 s periodic
 // reinspection sees both the increased counter and the empty drain in the same pass and must keep the growth
 // (emit lease_mem_throttled and increment the alert counter before ending the drain).
-// Spec: docs/reviews/0012-f2-step4-verify-sol.md finding 6, plan/f2-04f-crash-only.md; FR-89; ADR-0001 §8;
+// Spec: docs/archive/reviews/0012-f2-step4-verify-sol.md finding 6, docs/archive/plan/f2-04f-crash-only.md; FR-89; ADR-0001 §8;
 // README pinned rules 14, 21.
 func TestPeriodicReinspectKeepsThrottleGrowthOnDrain(t *testing.T) {
 	h := newHarness(t)

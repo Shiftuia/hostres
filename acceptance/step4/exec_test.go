@@ -20,7 +20,7 @@ import (
 )
 
 // TestExecArgvAndEnv: exit 2 for bad argv or a missing or malformed HOSTRES_LEASE, before any daemon call and
-// without exec; 77 for a confirm on an unknown lease. Spec: docs/client-integration.md §0 (exit codes), §5;
+// without exec; 77 for a confirm on an unknown lease. Spec: docs/SPEC.md FR-21 and docs/ARCHITECTURE.md §3;
 // ADR-0001 §7.2.
 func TestExecArgvAndEnv(t *testing.T) {
 	h := newHarness(t)
@@ -63,7 +63,7 @@ func TestExecArgvAndEnv(t *testing.T) {
 }
 
 // TestExecBinary: the static binary has the exec subcommand: `hostres exec` with bad env exits 2 and never
-// starts cmd. Spec: ADR-0001 §1 (one binary for daemon and CLI), §7.2; docs/client-integration.md §0.
+// starts cmd. Spec: ADR-0001 §1 (one binary for daemon and CLI), §7.2; docs/ARCHITECTURE.md §3.
 func TestExecBinary(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "hostres")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/hostres")

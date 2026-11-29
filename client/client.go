@@ -52,7 +52,7 @@ type attemptDialState struct {
 	connected atomic.Bool
 }
 
-// RetryPolicy configures connect-failure and 503 daemon_recovering retries (docs/client-integration.md §0).
+// RetryPolicy configures connect-failure and 503 daemon_recovering retries (docs/ARCHITECTURE.md §3).
 type RetryPolicy struct {
 	ConnectBackoff []time.Duration
 	RecoverMaxWait time.Duration

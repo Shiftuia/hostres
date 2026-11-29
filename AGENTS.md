@@ -1,27 +1,17 @@
-# AGENTS.md: hostres
+# Working on hostres
 
-hostres is the host resource broker. It has three equal clients: faro (shuffler v2), video-studio, and variants. Read `README.md` first.
+Read `README.md` first. Read archived historical documents only when a brief explicitly names a file there.
 
-## Ground rules (all steps)
-- Plan of record: `~/second-brain/areas/self-hosted-services/shuffler-v2-plan.md` §5.5. The decisions in it are accepted:
-  - hostres is a separate repo and a separate daemon;
-  - it is a mandatory dependency of faro, which waits when the broker is down;
-  - variants and production renders fall back to their legacy locks and send an alert;
-  - the GPU is exclusive;
-  - limits use `cpu.weight`, not `CPUQuota`;
-  - no preemption; borrow/yield deferred (ADR §17).
+| Task | Start here |
+|---|---|
+| Change lease behavior, queue policy or an API | `docs/SPEC.md`, `docs/INVARIANTS.md`, and the relevant schema and examples in `contracts/` |
+| Change the writer, SQLite, clocks or restart | `docs/ARCHITECTURE.md`, `docs/INVARIANTS.md`, `db/migrations/`, and `db/queries/` |
+| Change systemd, cgroupfs or confirm | `docs/ARCHITECTURE.md`, `docs/INVARIANTS.md`, and the relevant fake-host or `realproc` cases in `docs/SPEC.md` |
+| Change a client guarantee | `docs/SPEC.md`, `contracts/README.md`, and the client's pinned schema and integration invariants |
+| Trace a decision or failure | `docs/decisions.md`, `docs/exotic-failures.md`, and `docs/status.md` |
 
-  Raise any real problem in your step result `questions`, with evidence and an alternative.
-- Prefer adopting or borrowing a proven project over writing our own. Prior-art findings live in `docs/research/`.
-- Method:
-  - architecture goes in ADRs (`docs/adr/`);
-  - the contract (API schema in `contracts/`) comes before logic;
-  - acceptance tests are written by a separate run, and the implementing run must not edit `acceptance/`.
-- Stack (unless an ADR changes it): Go, with one static binary for the daemon and the CLI. State lives in SQLite with a single writer. systemd D-Bus is used through `go-systemd`. Tests use fake clocks and a fake systemd.
-- The daemon must work on Linux with cgroup v2, and on macOS or cgroup-less Linux in plain-slot mode.
-- Host access is read-only inspection only: no installs, no sudo, no systemctl, docker, or cgroup mutations.
-- `~/dev/shuffler`, `~/dev/video-studio`, and the variants bot are read-only references.
-- Write in English in the repo. Commit and push to `origin main` after every commit, and never force-push.
-- `make check` must pass before every commit.
-- Every new decision gets a D-NNN entry in docs/decisions.md in the same commit; docs/status.md is updated on every merge to main.
-- Keep documents tight. An ADR should be about 250 lines or fewer.
+- **Before logic:** write numbered acceptance criteria and update architecture, schemas and DDL first. Use a separate acceptance author and cross-family review. The implementing run leaves `acceptance/` to its author. Use deterministic clocks and fake host ports. Follow D-091, D-098, D-099 and D-100 for gates, escalation and review limits.
+- **Plan of record:** read `~/second-brain/areas/self-hosted-services/shuffler-v2-plan.md` §5.5 and its decision journal. The accepted choices are in the spec and invariants. Report a real conflict in the step result's `questions` with evidence and an alternative.
+- **Changes and checks:** record each new decision (`D-NNN`) in the change commit and update status on merge to `main`. Run `make check` before every commit. Freeze `0001_init.sql` after first deploy and use tested forward migrations. Follow the step branch workflow and push completed commits to `origin main`. Never force-push.
+- **Boundaries:** host access is read-only. Automation Ansible owns installation and persistent host configuration. Faro, shuffler, Studio and the variants bot are read-only references. Write repo material in English.
+- **Design:** prefer borrowing a proven approach. Keep current documents tight and use the rationale in `docs/ARCHITECTURE.md` when revisiting a design choice.

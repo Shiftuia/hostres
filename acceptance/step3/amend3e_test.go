@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Amendment 3e (plan/f2-03e-acceptance-amend.md), from code review 0008:
+// Amendment 3e (docs/archive/plan/f2-03e-acceptance-amend.md), from code review 0008:
 //   - R4-9: heartbeat-response carries a required ttl_s equal to the session's negotiated TTL, so a client that
 //     resumes from only (id, secret) heartbeats at the cadence of that TTL and never lets the session expire;
 //   - R4-8: the client retries a transport error after delivery only where the operation replays (release), and
@@ -281,8 +281,7 @@ func TestHeartbeatResponseCarriesTheSessionTTL(t *testing.T) {
 // TestClientResumedSessionHeartbeatsAtItsTTL: a session opened elsewhere with ttl_s = 10 (and = 300) is resumed
 // by the Go client from only its id and secret: ResumeSession(id, secret), no TTL argument. Session.Run then
 // heartbeats at the cadence of that TTL (ttl_s/3; every gap between ttl_s/4 and ttl_s/2), and over 4 TTLs of
-// boot clock the session and its granted lease never expire. Spec: review 0008 R4-9; docs/client-integration.md
-// §0 ("heartbeat every ttl_s/3"), §5 (ResumeSession, Session.Run); ADR-0001 §2 (H-7); FR-4, FR-6.
+// boot clock the session and its granted lease never expire. Spec: review 0008 R4-9; docs/ARCHITECTURE.md §3 ("heartbeat every ttl_s/3"), §5 (ResumeSession, Session.Run); ADR-0001 §2 (H-7); FR-4, FR-6.
 func TestClientResumedSessionHeartbeatsAtItsTTL(t *testing.T) {
 	for _, ttl := range []int{10, 300} {
 		t.Run(fmt.Sprintf("ttl_s=%d", ttl), func(t *testing.T) {
@@ -346,7 +345,7 @@ func TestClientResumedSessionHeartbeatsAtItsTTL(t *testing.T) {
 // TestClientRetryAfterDelivery: a transport error after the request reached the daemon (the reply is lost, the
 // call committed). Session open has no idempotency key, so the client returns ErrOutcomeUnknown and does not
 // send the request again; release replays, so the client retries and the lease has exactly one committed
-// outcome. Spec: review 0008 R4-8; docs/client-integration.md §0 ("Retry safety"); ADR-0001 §2; FR-24, FR-25.
+// outcome. Spec: review 0008 R4-8; docs/ARCHITECTURE.md §3 ("Retry safety"); ADR-0001 §2; FR-24, FR-25.
 func TestClientRetryAfterDelivery(t *testing.T) {
 	t.Run("session open: outcome unknown, one request", func(t *testing.T) {
 		h := newHarness(t)

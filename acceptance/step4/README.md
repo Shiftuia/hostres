@@ -1,6 +1,6 @@
 # Acceptance tests: Ф2 step 4 (cgroup mode on fakes + `hostres exec`)
 
-These tests define "done" for ADR-0001 §16 row 4 and S-16 row "4" of `docs/acceptance-scenarios.md`. Brief: `plan/f2-04a-acceptance.md`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
+These tests define "done" for docs/SPEC.md S-16 step 4. Brief: `f2-04a-acceptance`. **The implementing run must not edit `acceptance/`.** If a test looks wrong, raise it with evidence instead.
 
 Until the seams below exist, the package does not compile, so `make check` stops at `go vet ./...`. That is expected.
 
@@ -19,7 +19,7 @@ Each test starts a **cgroup-mode** daemon in-process on unix sockets (as step 3:
 ## What the implementation must provide
 Everything of `acceptance/step3/README.md` stays. Added:
 
-### `daemon` (ports, ADR-0001 §15)
+### `daemon` (ports, architecture §9)
 ```go
 type Options struct {
 	Store *store.Store; Clock clock.Clock; ProcFS, DevFS fs.FS // as step 3
@@ -57,7 +57,7 @@ type ExecOptions struct {
 }
 func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
 ```
-`hostres exec` confirms `HOSTRES_LEASE` through the Go client (`client.Confirm`) at `HOSTRES_ENDPOINT`, then calls `o.Exec(argv, Env)` with argv = everything after `--` and the env unchanged. When the seam returns nil (only a fake does), `Exec` returns 0. Exit codes (`docs/client-integration.md` §0): **2** argv without `--` and a cmd, or `HOSTRES_LEASE` missing or not a UUID, with no daemon call; **77** a 4xx confirm (tombstone, `invalid_transition`, `not_placed`, `unknown_lease`); **69** `client.ErrUnavailable` (unreachable, or 503 for 30 s). `cmd/hostres` is the one binary; `hostres exec -- cmd` runs `cli.Exec` with `os.Args[2:]` and `os.Environ()`.
+`hostres exec` confirms `HOSTRES_LEASE` through the Go client (`client.Confirm`) at `HOSTRES_ENDPOINT`, then calls `o.Exec(argv, Env)` with argv = everything after `--` and the env unchanged. When the seam returns nil (only a fake does), `Exec` returns 0. Exit codes (`docs/SPEC.md` FR-21): **2** argv without `--` and a cmd, or `HOSTRES_LEASE` missing or not a UUID, with no daemon call; **77** a 4xx confirm (tombstone, `invalid_transition`, `not_placed`, `unknown_lease`); **69** `client.ErrUnavailable` (unreachable, or 503 for 30 s). `cmd/hostres` is the one binary; `hostres exec -- cmd` runs `cli.Exec` with `os.Args[2:]` and `os.Environ()`.
 
 ## What the fakes model (`host_test.go`)
 - **Systemd.** `StartTransientUnit` creates the unit with the `CPUWeight`/`MemoryHigh`/`MemoryMax` given and, for a slice, its cgroup directory; the job result (`done`, `failed`) goes to `ch`. A loaded unit answers `ErrUnitExists`. Per-unit plans: refused call, no unit (`failed`), default properties, a lost reply (the call returns only when its ctx ends, no `JobRemoved`), a held or never-sent `JobRemoved`, gates. `GetUnitProperties` of an unloaded unit answers `LoadState "not-found"`, `ActiveState "inactive"`, no error; a loaded one adds `CPUWeight`, `MemoryHigh`, `MemoryMax` (uint64, `math.MaxUint64` = not set) and `ControlGroup`. "Down" fails every call. **Every call honours its ctx** (R6-11): it fails at once when the ctx has already ended, and every blocking point (gates, a lost reply, a held inspection or stop) returns when the ctx ends, as the real go-systemd adapter does. `StopUnit` of a populated slice **fails the test** (never kill).
@@ -66,7 +66,7 @@ func Exec(ctx context.Context, o ExecOptions) int // hostres exec; the exit code
 - **ProcFS.** `sys/kernel/random/boot_id`, `meminfo`, `pressure/{cpu,memory}`, `<pid>/stat` (start ticks = field 22) and `<pid>/cgroup` (`0::<path>`) for the manager and the test process. A GPU holder adds `<pid>/comm`, `<pid>/fd/<n>` symlinks (`fs.ReadLinkFS`) to `/dev/dri/renderD128` and `/dev/null`, and amdgpu `<pid>/fdinfo/<n>`. Another uid's process answers EACCES under `fd` and `fdinfo`. A manager restart changes the pid or start ticks in `init.scope/cgroup.procs` and `<pid>/stat`, and every unit and slice is gone.
 - **Watcher.** `Add` takes a file or a directory of CgroupFS. A change of a watched `cgroup.events` sends an event; removing a directory sends `Removed` for every watch at or under it. The watcher also implements the optional overflow signal the implementation reads, `Rescan() <-chan struct{}`: a receive means watch events were lost (`IN_Q_OVERFLOW`), and the daemon re-reads every watched slice (R7-3).
 
-### Seam rule (§15, S-15 step 7)
+### Seam rule (architecture §9, S-15 step 7)
 D-097 permits cgroupfs reads inside the writer turn that consumes them. The same exception covers `/proc/meminfo` and confirm’s pinned peer placement. The fake systemd, watcher registration, other procfs reads and pid watcher check their goroutine's stack for `store.(*Store).Write`. S-3 also requires heartbeats and releases to commit while a D-Bus call hangs.
 
 ## Pinned semantics (step 3's twelve rules hold; these add to them)
@@ -104,7 +104,7 @@ D-097 permits cgroupfs reads inside the writer turn that consumes them. The same
       - `active` = engine time grew since the previous scan;
       - `first_seen` is kept across scans;
       - `engine_ns` and `vram_bytes` are null or the fdinfo values.
-14. **Watches.** The daemon watches each charged lease slice's `cgroup.events` and `memory.events` (ADR-0001 §8). `lease_mem_throttled` fires once per lease on growth of `high` or `max`. Its payload carries the counters, `mem_high_mib` and `memory.current`.
+14. **Watches.** The daemon watches each charged lease slice's `cgroup.events` and `memory.events` (docs/ARCHITECTURE.md §7). `lease_mem_throttled` fires once per lease on growth of `high` or `max`. Its payload carries the counters, `mem_high_mib` and `memory.current`.
 15. **Orphans.** The phase-B rule and the 10-min live rule report a populated lease slice with no charged lease once as `orphan_slice` (warning), list it in `status.unleased_slices` while it exists, and stop it once it is empty.
 16. **Overdue alerts.** `lease_zombie` and `hold_overdue` carry `since` = the start of the drain or hold, or that start plus the threshold (both accepted), and `overdue_s ≥ 0`. Neither changes the lease view (`rev` included).
 17. **A failed try-once preparation** (review 0010 R6-13) ends the lease `timed_out` with `end_reason` `wait_timeout` and last wait reason `enforcement_unavailable`. That is the contract as written; there is no new `end_reason`. The lease is never prepared again: its retry mark is consumed.
@@ -112,7 +112,7 @@ D-097 permits cgroupfs reads inside the writer turn that consumes them. The same
     - its need stays charged (`status.capacity`);
     - no other preparation starts;
     - a request that fits and needs no kind reserved by an earlier request waits `grant_preparing` (blocked_by the held lease);
-    - a request that does not fit waits on its resource (`cpu_capacity` …). If an earlier request reserves a kind it needs, `reserved_for_earlier` takes precedence (ADR-0001 §5.4).
+    - a request that does not fit waits on its resource (`cpu_capacity` …). If an earlier request reserves a kind it needs, `reserved_for_earlier` takes precedence (docs/ARCHITECTURE.md §5).
 
     The hold is **not** a global `EnforcementDown`: no other lease waits `enforcement_unavailable` because of it. The hold outlives a lease that ended meanwhile (a try-once ends `timed_out` at once) and is released, with its charge, when the cleanup confirms. If a writer commit fails while a hold is active or finishing, crash-only (rule 20) applies rather than in-process rollback.
 19. **A cleanup that cannot stop the slice, and orphan charge retention** (R7-2, review 0012 blocker 1).
@@ -168,7 +168,7 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestLiveReconcileOrphans` | coverage_test.go | **`orphan_slice`** (live rule); §7.1, §8; FR-62 |
 | `TestManagerRestartReset` (new pid; same pid, new start ticks) | coverage_test.go | **manager-restart reset**; §8 phase A (H-15), §13; FR-61, FR-87 |
 | `TestUnstoppableCleanup` (populated, unreadable, StopUnit keeps failing) | amend4a5_test.go | review 0011 T-2, R7-2; §3, §7.1, §8; FR-62; pinned rules 18, 19 |
-| `TestCrashOnlyFailedCommit` (preparation in flight, cleanup in flight, populated orphan, unreadable orphan, repeated StopUnit failures with alert pending, try-once with hold) | amend4a5_test.go | D-093, review 0012 findings 2–5, plan/f2-04f-crash-only.md; pinned rule 20 |
+| `TestCrashOnlyFailedCommit` (preparation in flight, cleanup in flight, populated orphan, unreadable orphan, repeated StopUnit failures with alert pending, try-once with hold) | amend4a5_test.go | D-093, review 0012 findings 2–5, f2-04f-crash-only; pinned rule 20 |
 | `TestOrphanKeepsCapacityCharge` (after a same-boot restart, while empty orphan StopUnit fails during live reconcile) | amend4a5_test.go | review 0012 blocker 1; §8; pinned rule 19 |
 | `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | amend4a5_test.go | review 0012 finding 6; §8; FR-89; pinned rules 14, 21 |
 | `TestTryOnceUnderCleanupHold` (try-once fails closed under a hold; a preparation waits for its slice's stop) | amend4a5_test.go | review 0011 T-4; §5.4, §7.1; R6-5; pinned rules 9, 17, 18 |
@@ -194,7 +194,7 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 | `TestOrphanKeepsCapacityCharge/while_empty_orphan_StopUnit_fails_during_live_reconcile` | review 0012 blocker 1: live reconcile omits an empty orphan whose `StopUnit` fails, dropping its charge while the slice still exists (rule 19) |
 | `TestPeriodicReinspectKeepsThrottleGrowthOnDrain` | review 0012 finding 6: periodic reinspection ends the draining lease before applying the sampled throttle alert, discarding `lease_mem_throttled` (rule 21) |
 
-## ADR-0001 §16 row 4 → tests (AC-2)
+## docs/SPEC.md S-16 step 4 → tests (AC-2)
 | §16 row 4 item | tests |
 |---|---|
 | `Systemd` port | every test runs on `fakeSystemd`: `TestS3LostDBusReply`, `TestS4FailedGrantCommit`, `TestCgroupGrantAndSliceShape` (class slices, properties) |
@@ -210,14 +210,14 @@ The clock never moves on real time (step-3 "Deterministic time"; `clock_test.go`
 ## Coverage notes
 - **S-1 step 3.** It runs through `client.Inherited().Covers` with W's real grant env and `HOSTRES_ENDPOINT` pointed at a counting proxy: zero requests, no lease row. Exit 65 is `hostres run`'s, which is step 5.
 - **S-2c.** `hostres exec` runs inside the slice, so the slice is populated at the expiry in every order. L drains whatever the order. A confirm that comes second is denied with `409` (`lease_state: draining`), and L ends only once the slice is empty.
-- **S-15 step 7.** `bind_peer=true` is refused until step 5 (ADR-0005), so the test writes two peer-bound session rows directly while the daemon is down: one whose ticks match, one whose ticks do not.
+- **S-15 step 7.** `bind_peer=true` is refused until step 5 (D-070), so the test writes two peer-bound session rows directly while the daemon is down: one whose ticks match, one whose ticks do not.
 - **S-13c** runs live: the slice empties while `cpu.stat` is unreadable.
 
 ## Not covered here
-Every §16 row 4 item now has a test. What remains belongs to step 5 (ADR-0001 §16 row 5):
+Every S-16 step-4 item now has a test. What remains belongs to step 5 (docs/SPEC.md S-16 step 5):
 - **`hostres run` and its exits 65 and 75.** Step 5 delivers the `run` CLI; S-1 step 3 with exit 65 is on the step-5 list of S-16.
 - **The admin CLI.** It is a step-5 deliverable. The admin API itself (switches, revoke) is tested here and in step 3.
-- **`bind_peer=true` sessions opened through the API, and `peer_exited` on a live exit.** ADR-0005 refuses `bind_peer` until step 5, which also brings `hostres run`, their only opener. Phase A's pidfd check is tested here (S-15 step 7).
+- **`bind_peer=true` sessions opened through the API, and `peer_exited` on a live exit.** D-070 rejects `bind_peer` until step 5, which also brings `hostres run`, their only opener. Phase A's pidfd check is tested here (S-15 step 7).
 - **Real systemd, cgroups and the installed unit (`realproc`).** These are step 5's host checks: S-2a, S-2b and S-15 step 3 with real systemd.
 
-Outside §16 row 4 and still untested is **`writer_stall`** (ADR-0001 §2 Clock). No step owns it. It needs a deterministic writer stall, and no seam gives one: blocking `store.Write` from the test cannot tell when the daemon's writer is waiting on it. See REPORT questions.
+Outside S-16 step 4 and still untested is **`writer_stall`** (FR-8). Step 5 owns it (D-077). It needs a deterministic writer stall, and no seam gives one: blocking `store.Write` from the test cannot tell when the daemon's writer is waiting on it.

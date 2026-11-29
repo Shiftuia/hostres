@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Regression scenarios for review 0015 and plan/f2-04i-fix.md, Part 1.
+// Regression scenarios for review 0015 and docs/archive/plan/f2-04i-fix.md, Part 1.
 
 import (
 	"sync"
