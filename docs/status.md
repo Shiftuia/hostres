@@ -8,7 +8,6 @@ Update this file in the commit that changes it; history lives in git.
 3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
 
 ## Known defects
-- **K-13** (minor, docs): the crash-recovery skill needs to match S-13a. A reset ends only active sessions, a failed phase-A commit fails that start, and readiness follows phase A independently of phase B. Source: layout review round 2, finding 2. Also `acceptance/step3/scenarios_test.go:4` and `:723` still cite "S-13 (steps 1–3)"; rename to S-13a (test author).
 - **K-19** (minor, tooling): doccheck nits left after the K-14 fix: the path check catches an extensionless path only when its file name matches a tracked file (`retired/LICENSE` escapes); `isTest` accepts `*x.T` from any package alias. Source: kbatch verify (Opus).
 - Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
 

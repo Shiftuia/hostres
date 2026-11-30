@@ -1,7 +1,7 @@
 package acceptance_test
 
 // The scenarios of S-16 row 3, step by step, on a slots-mode daemon:
-// S-2e, S-5, S-6, S-7, S-10, S-11 (paths without draining), S-12 (12–12e), S-13 (steps 1–3), S-14.
+// S-2e, S-5, S-6, S-7, S-10, S-11 (paths without draining), S-12 (12–12e), S-13a, S-14.
 // Slots mode has no slice, so `draining` never occurs; where a scenario step depends on a
 // populated slice, the test checks the documented slots result instead and says so.
 
@@ -720,7 +720,7 @@ func strings32(c byte) string {
 	return string(b)
 }
 
-// TestS13ResetReceipt: S-13 steps 1–3 in slots mode (no draining lease, no slice).
+// TestS13ResetReceipt: S-13a in slots mode (no draining lease, no slice).
 func TestS13ResetReceipt(t *testing.T) {
 	// Step 1: F holds L (granted, confirmed, 4 s waited under cpu_capacity); the host reboots.
 	h := newHarness(t)
