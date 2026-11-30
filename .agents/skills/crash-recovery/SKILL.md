@@ -9,17 +9,17 @@ Normative: FR-60 to FR-68, INV-14 and INV-15. Rationale: ADR 0007 (charges are p
 ## Lifecycle
 1. `hostres daemon` validates its TOML before opening host ports or state, then takes `$STATE_DIR/hostres.lock` before opening the store. A second daemon exits non-zero and writes nothing.
 2. Listen on both sockets. Until phase A commits every call answers `503 daemon_recovering` with `retry_after_s`.
-3. Phase A, then `READY=1`. Phase B runs after that (cgroup mode).
+3. Signal `READY=1` once phase A commits. Readiness is independent of phase B, which runs afterward in cgroup mode (S-13a).
 4. Stop commits nothing: for state, a stop is a kill. SIGTERM closes listeners and the store through the lifecycle and exits 0; the D-Bus connection is dialled with a cancellation-detached context so a routine stop raises no manager-loss alert.
 
 ## Phase A (no D-Bus)
 - Outside any transaction: boot id, delegated controllers, manager identity (pid in `init.scope/cgroup.procs` plus its start ticks from `/proc/<pid>/stat`), and for peer-bound sessions a pidfd opened from pid and start ticks.
 - One transaction: new epoch and instance row, then one of:
-  - **Reset** (new boot id, or same mode but a different manager identity): sessions `expired(host_reboot)`, queued leases `cancelled(host_reboot)`, charged leases `expired(host_reboot)` with reset receipts (stored close outcomes kept on the row, omitted from the event), obsolete charges cleared, `daemon_started.reset_cause` set. No cgroupfs read and no D-Bus call for them.
+  - **Reset** (new boot id, or same mode but a different manager identity): only active sessions become `expired(host_reboot)`, queued leases become `cancelled(host_reboot)`, and charged leases become `expired(host_reboot)` with reset receipts (stored close outcomes kept on the row, omitted from the event). Clear obsolete charges and set `daemon_started.reset_cause`. Create the reset receipts without slice reads or D-Bus calls.
   - **Same boot, same manager**: restore every hold and retry mark, fold queue wait under `daemon_recovering`, renew eligible active sessions, rearm hold and drain alerts from wall times.
 - A durable `ttl_elapsed` beats renewal and a later peer exit. A dead peer in cgroup mode records a pending `peer_exited` and waits for phase B; a heartbeat cannot renew an elapsed TTL during recovery. Before reporting a TTL end during cgroup recovery, commit the pending reason or exit.
 - **Mode change.** Persisted grant mode lets a same-boot restart in the other mode fail before mutation while leases, preparations or orphans of the old mode survive, naming them.
-- A failed phase-A commit exits or retries; exactly one phase A commits in the end.
+- A failed phase-A commit publishes nothing and fails that start. A fresh start commits the reset once.
 
 ## Phase B (cgroup)
 - Create or check `res.slice` and the class slices, list units, and reconcile the union of durable DB ownership, live kernel directories and D-Bus unit hints. The worker makes D-Bus calls; the writer applies one unit decision per turn, in bounded work units (at most eight entries or identities per turn in production discovery and identity inspection).
