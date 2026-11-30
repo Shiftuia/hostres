@@ -26,10 +26,9 @@ type release struct {
 }
 
 // baseRelease reads the contract of the merge base of HEAD and mainBranch, or
-// of the last tag when that has no manifest to offer. Without anything to
-// compare with it returns a nil release and the reason. A checkout in which
-// neither commit resolves is an error: passing it would switch the gate off
-// unnoticed.
+// of the last reachable tag when that has no manifest to offer. It can skip
+// comparison only before any tag carries a manifest. A checkout in which
+// neither commit resolves is an error.
 func baseRelease(root string) (*release, string, error) {
 	switch _, err := os.Lstat(filepath.Join(root, ".git")); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -66,6 +65,20 @@ func baseRelease(root string) (*release, string, error) {
 	if !resolved {
 		return nil, "", fmt.Errorf("no commit to compare the contract with; fetch %s or the tags:\n%w",
 			mainBranch, errors.Join(failures...))
+	}
+	tags, err := git(root, "for-each-ref", "--format=%(refname)", "refs/tags")
+	if err != nil {
+		return nil, "", err
+	}
+	for _, tag := range strings.Fields(string(tags)) {
+		listed, err := git(root, "ls-tree", "--name-only", tag, "--", manifestPath)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(listed) > 0 {
+			return nil, "", fmt.Errorf("no baseline manifest at the merge base or last reachable tag, but %s carries one; rebase onto %s with a manifest",
+				strings.TrimPrefix(tag, "refs/tags/"), mainBranch)
+		}
 	}
 	return nil, "no earlier commit records a manifest", nil
 }

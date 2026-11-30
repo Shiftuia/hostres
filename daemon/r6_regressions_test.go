@@ -720,7 +720,7 @@ func TestR6_2_PopulatedLeftoverNotAdopted(t *testing.T) {
 
 // R6-3: Removal while queued blocks grant verification; removal with failed DB commit still blocks Confirm.
 func TestR6_3_VerificationInvalidatedOnRemovalAndQueuedReplacement(t *testing.T) {
-	t.Run("removal during prep while queued blocks grant", func(t *testing.T) {
+	t.Run("slice removed during prep blocks grant", func(t *testing.T) {
 		h := newR6CgroupHarness(t)
 		h.mustStartCgroup()
 		_, sec := h.openClient(600)
@@ -729,8 +729,8 @@ func TestR6_3_VerificationInvalidatedOnRemovalAndQueuedReplacement(t *testing.T)
 		h.host.mu.Lock()
 		h.host.getPropsHook = func(_ context.Context, name string) (map[string]any, error, bool) {
 			if _, _, isLease := parseLeaseSliceName(name); isLease && removedOnce.CompareAndSwap(false, true) {
-				// Deliver Removed event while lease is still queued (after watch install, during inspection).
-				h.host.events <- CgroupEvent{Path: sliceRelPath(name) + "/cgroup.events", Removed: true}
+				// Remove the watched slice so live evidence agrees with the notification.
+				h.host.removeSlice(name, true)
 				// Let eventWorkerLoop process the removal before inspection returns.
 				_ = h.d.syncHostEvents(context.Background())
 			}
@@ -742,7 +742,7 @@ func TestR6_3_VerificationInvalidatedOnRemovalAndQueuedReplacement(t *testing.T)
 			"request_id": "r6-3a", "class": "work", "cpu_tokens": 2, "mem_mib": 0, "gpu": "none",
 		})
 		if code != http.StatusCreated || lv["state"] != "queued" {
-			t.Fatalf("submit after removal during prep = %d %v, want 201 queued (must not grant replaced slice)", code, lv)
+			t.Fatalf("submit after removal during prep = %d %v, want 201 queued (slice is absent)", code, lv)
 		}
 	})
 

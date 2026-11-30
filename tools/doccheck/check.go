@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // specMaxBytes started as the spec's size when the layout migration landed
@@ -56,6 +57,7 @@ type repo struct {
 	tracked  map[string]bool
 	dirs     map[string]bool
 	top      map[string]bool
+	basename map[string]bool
 	cache    map[string]string
 	problems []string
 }
@@ -64,17 +66,19 @@ type repo struct {
 // to root) and returns the problems found, sorted.
 func Check(root string, files []string) []string {
 	r := &repo{
-		root:    root,
-		files:   append([]string(nil), files...),
-		tracked: map[string]bool{},
-		dirs:    map[string]bool{},
-		top:     map[string]bool{},
-		cache:   map[string]string{},
+		root:     root,
+		files:    append([]string(nil), files...),
+		tracked:  map[string]bool{},
+		dirs:     map[string]bool{},
+		top:      map[string]bool{},
+		basename: map[string]bool{},
+		cache:    map[string]string{},
 	}
 	sort.Strings(r.files)
 	for _, f := range r.files {
 		r.tracked[f] = true
 		r.top[strings.SplitN(f, "/", 2)[0]] = true
+		r.basename[path.Base(f)] = true
 		for d := path.Dir(f); d != "."; d = path.Dir(d) {
 			r.dirs[d] = true
 		}
@@ -385,7 +389,7 @@ func (r *repo) checkStatus() {
 		return
 	}
 	var got []string
-	for _, l := range strings.Split(r.read("docs/status.md"), "\n") {
+	for _, l := range unfenced(r.read("docs/status.md")) {
 		if strings.HasPrefix(l, "## ") {
 			got = append(got, strings.TrimSpace(l[3:]))
 		} else if strings.HasPrefix(l, "### ") {
@@ -402,15 +406,23 @@ func (r *repo) checkStatus() {
 // definitions, headings, references or links. Line numbers are kept.
 func unfenced(text string) []string {
 	lines := strings.Split(text, "\n")
-	fenced := false
+	var marker byte
+	var length int
 	for i, l := range lines {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fenced = !fenced
-			lines[i] = ""
-			continue
+		t := strings.TrimLeft(l, " ")
+		n := 0
+		if len(l)-len(t) <= 3 && t != "" && (t[0] == '`' || t[0] == '~') {
+			for n < len(t) && t[n] == t[0] {
+				n++
+			}
 		}
-		if fenced {
+		if length != 0 {
+			lines[i] = ""
+			if n >= length && t[0] == marker && strings.TrimSpace(t[n:]) == "" {
+				length = 0
+			}
+		} else if n >= 3 && (t[0] == '~' || !strings.ContainsRune(t[n:], '`')) {
+			marker, length = t[0], n
 			lines[i] = ""
 		}
 	}
@@ -448,12 +460,17 @@ func codeSpans(text string) (spans []string, lines []int) {
 // link definitions ("[label]: target"), with their lines. Code spans and
 // fenced blocks are not links.
 func links(text string) (targets []string, lines []int) {
-	for i, l := range unfenced(text) {
+	unfencedLines := unfenced(text)
+	for i, l := range unfencedLines {
 		l = withoutCodeSpans(l)
 		if t := strings.TrimLeft(l, " "); len(l)-len(t) <= 3 && strings.HasPrefix(t, "[") {
 			if j := strings.Index(t, "]:"); j > 1 {
-				if target, _, _ := strings.Cut(strings.TrimSpace(t[j+2:]), " "); target != "" {
-					targets = append(targets, strings.TrimSuffix(strings.TrimPrefix(target, "<"), ">"))
+				dest := strings.TrimSpace(t[j+2:])
+				if dest == "" && i+1 < len(unfencedLines) {
+					dest = strings.TrimSpace(unfencedLines[i+1])
+				}
+				if target := referenceDestination(dest); target != "" {
+					targets = append(targets, target)
 					lines = append(lines, i+1)
 				}
 				continue
@@ -475,6 +492,19 @@ func links(text string) (targets []string, lines []int) {
 		}
 	}
 	return targets, lines
+}
+
+func referenceDestination(s string) string {
+	if dest, ok := strings.CutPrefix(s, "<"); ok {
+		if target, _, ok := strings.Cut(dest, ">"); ok {
+			return target
+		}
+		return ""
+	}
+	if fields := strings.Fields(s); len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
 }
 
 // withoutCodeSpans drops the inline code spans of one line.
@@ -541,8 +571,8 @@ var checkedExtensions = map[string]bool{
 // repoPath reports whether a code span names a path in this repository and
 // returns it normalized. A span is a repo path when it has no spaces or
 // placeholder characters and either starts with a top-level tracked name
-// followed by a slash, or is a relative path with a slash ending in a checked
-// file extension, or names a Markdown file.
+// followed by a slash, is a relative path with a slash ending in a checked
+// file extension or known basename, or names a Markdown file.
 func (r *repo) repoPath(s string) (string, bool) {
 	if s == "" || strings.ContainsAny(s, " \t<>*{}$~|=\"'()[],;?#@") || strings.Contains(s, "://") {
 		return "", false
@@ -561,7 +591,7 @@ func (r *repo) repoPath(s string) (string, bool) {
 	if hasSlash && r.top[first] {
 		return s, true
 	}
-	if hasSlash && first != "" && first != ".." && checkedExtensions[path.Ext(s)] {
+	if hasSlash && first != "" && first != ".." && (checkedExtensions[path.Ext(s)] || r.basename[path.Base(s)]) {
 		return s, true
 	}
 	if !hasSlash && strings.HasSuffix(s, ".md") {
@@ -788,6 +818,32 @@ func (r *repo) checkGoComments() {
 	}
 }
 
+// isTest uses the name and signature the Go test loader looks for.
+func isTest(fn *ast.FuncDecl) bool {
+	suffix, ok := strings.CutPrefix(fn.Name.Name, "Test")
+	first, _ := utf8.DecodeRuneInString(suffix)
+	if !ok || unicode.IsLower(first) || fn.Recv != nil ||
+		fn.Type.TypeParams.NumFields() != 0 || fn.Type.Results.NumFields() != 0 {
+		return false
+	}
+	params := fn.Type.Params.List
+	if len(params) != 1 || len(params[0].Names) > 1 {
+		return false
+	}
+	ptr, ok := params[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch typ := ptr.X.(type) {
+	case *ast.Ident:
+		return typ.Name == "T"
+	case *ast.SelectorExpr:
+		return typ.Sel.Name == "T"
+	default:
+		return false
+	}
+}
+
 // testCitations returns the invariants cited in the doc comment or body of a
 // TestXxx function of a _test.go file. A citation elsewhere in the file, such
 // as the package comment or a helper, proves nothing by itself.
@@ -801,7 +857,7 @@ func (r *repo) testCitations(f string) []string {
 	var out []string
 	for _, d := range file.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+		if !ok || !isTest(fn) {
 			continue
 		}
 		start, end := fn.Pos(), fn.End()
@@ -835,6 +891,10 @@ func (r *repo) checkInvariantCoverage(defs map[string]bool) {
 }
 
 func (r *repo) checkSkillsLink() {
+	if !r.tracked[skillsLink] {
+		r.addf("%s: missing from the tracked files; it must be a symlink to %s", skillsLink, skillsLinkTarget)
+		return
+	}
 	name := filepath.Join(r.root, filepath.FromSlash(skillsLink))
 	fi, err := os.Lstat(name)
 	if err != nil {
