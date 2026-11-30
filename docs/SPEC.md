@@ -1,10 +1,10 @@
 # hostres specification
 
-The single description of the desired system. Ids `INV-n`, `FR-n`, `NFR-n` and `S-n` are stable: never renumber one or reuse a removed one. Rationale for non-obvious choices is in `docs/decisions/`; domain detail loads on demand from `.agents/skills/`.
+The single description of the desired system. Ids `INV-n`, `FR-n`, `NFR-n` and `S-n` are stable: never renumber one or reuse a removed one. Rationale is in `docs/decisions/`; domain detail in `.agents/skills/`.
 
 ## Scope and terms
 
-hostres is a Linux daemon that leases CPU tokens, memory and the one exclusive GPU on a single host to independent clients, all equals. It knows no client by name: the wire contract is the only coupling, so a client can swap hostres for another broker that serves it, and what a client does while the broker is down is that client's policy. Out of scope: borrowing, GPU yield, preemption, a five-minute interactive guarantee, measured admission, IO limits (until the user manager gets IO delegation), GPU device enforcement and any root helper.
+hostres is a Linux daemon that leases CPU tokens, memory and the one exclusive GPU on a single host to independent clients, all equals. It knows no client by name: the wire contract is the only coupling, so a client can swap hostres for another broker, and what it does while the broker is down is its own policy. Out of scope: borrowing, GPU yield, preemption, a five-minute interactive guarantee, measured admission, IO limits (until the user manager gets IO delegation), GPU device enforcement and any root helper.
 
 - A *charged* lease is `granted` or `draining`. The *charge set* is the charged leases, preparation holds (including cleanup holds) and charged orphans.
 - *C* is the current `cpu_capacity_tokens` switch. *B* is MemTotal minus `mem_reserve_mib`.
@@ -65,7 +65,7 @@ One clock drives TTLs, the queue, alerts and preparation deadlines: `CLOCK_BOOTT
 
 ### Observability and installation
 
-Events are immutable and have a fixed severity per kind. Alerts: `gpu_unleased_detected`, `enforcement_error`. Warnings: `lease_zombie`, `hold_overdue`, `lease_wait_long`, `lease_mem_throttled`, `lease_confirm_denied`, `orphan_slice`, `writer_stall`. Every other kind is informational. Logs are JSON via `slog` to journald. Metrics counters reset per instance. Host configuration management installs the same-UID user service with `Type=notify`, `WatchdogSec=30`, failure restart and `OnFailure=automation-alert@%n`, with the owner's approval. journald and metrics carry warnings and alerts; forwarding them further is the work of a client that reads events.
+Events are immutable and have a fixed severity per kind. Alerts: `gpu_unleased_detected`, `enforcement_error`. Warnings: `lease_zombie`, `hold_overdue`, `lease_wait_long`, `lease_mem_throttled`, `lease_confirm_denied`, `orphan_slice`, `writer_stall`. Every other kind is informational. Logs are JSON via `slog` to journald. Metrics counters reset per instance. Host configuration management installs the same-UID user service with `Type=notify`, `WatchdogSec=30`, failure restart and `OnFailure=automation-alert@%n`, with the owner's approval. Forwarding warnings and alerts beyond journald and metrics is a client's work.
 
 ## Wire contract
 
@@ -229,7 +229,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 - **FR-79** Every record on the wire carries `host_id`.
 
 ### Observability
-- **FR-85** `GET /v1/status` returns capacity, charged and free amounts, every switch, all non-terminal leases (queued ones in queue order), unleased slices, GPU holders and host PSI.
+- **FR-85** `GET /v1/status` returns capacity, charged and free amounts, every switch, all non-terminal leases (queued in queue order), unleased slices, GPU holders and host PSI.
 - **FR-86** `GET /v1/events?since=N&instance=I` streams every event with `seq > N` in `seq` order as SSE when this DB holds event N written by instance I (or N = 0), else answers `410 cursor_unknown`; every event carries the `instance_id` that wrote it; stored events are never updated; each event's `severity` is the one fixed for its kind.
 - **FR-87** A formerly granted lease gets one terminal receipt and keeps its waits. In cgroup mode read CPU µs, memory peak, memory-event growth and slice PSI stall µs before stopping the slice. Recheck population and identity around the read. Ambiguous presence retains the charge. Slots, reset, definitively missing slices and unusable counters give `measured=false`, null counters and `wall_ms` only. Use boot-clock elapsed time within one boot, otherwise wall difference clamped to zero. The receipt, terminal state and corresponding event commit together (S-13).
 - **FR-88** A lease leaving the queue has its wait time per primary reason stored (FR-39); the release reply and every later view and transition event carry it.
@@ -238,6 +238,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 - **FR-91** `GET /v1/health` returns contract version, mode, `instance_id`, start time and check results; `status` is `failing` when the DB is not writable and `degraded` when any other check fails.
 - **FR-92** Every daemon log line is one JSON object with `ts`, `level`, `msg` and the ids that apply (`epoch`, event `seq`, `lease_id`, `lease_seq`, `session_id`).
 - **FR-96** Provide the Go `client` package for callers and the CLI, with wire types, session/resume, lease, read-only lookup, observability, confirm and admin operations.
+- **FR-97** (proposed) A read-only web page in the daemon over the FR-85 to FR-91 reads; HQ embeds it; no config edits.
 
 ## Non-functional requirements
 - **NFR-1** One static Go binary (`CGO_ENABLED=0`) for daemon and CLI on Linux, including linux/amd64. Linux supports explicit cgroup and slots modes. The Go client and clock build on Linux and macOS, including darwin/arm64.
