@@ -25,7 +25,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 - Before logic: numbered acceptance criteria, then spec, schema and DDL changes, from a separate acceptance author with a cross-family review (ADR 0015). Prefer reusing an existing primitive or a proven outside approach over new machinery.
 - Plan of record: `~/second-brain/areas/self-hosted-services/shuffler-v2-plan.md` §5.5 and its decision journal (read-only). Report a real conflict in `questions` with evidence and an alternative.
 - Work on the step branch; commit in logical pieces; push completed commits to `origin main`; never force-push.
-- A new decision that is active and non-obvious gets an ADR (≤ 25 lines, Context, Decision, Consequences, Status) in the change commit. Superseding one means a new ADR and `Superseded by NNNN` on the old.
+- A new active, non-obvious decision gets an ADR (≤ 25 lines, Context, Decision, Consequences, Status) in the change commit. Keep active ADRs only. Record replacements in new ADRs and delete superseded or rejected records. Git preserves the history.
 - Update `docs/status.md` (Next, Known defects, Not verified only) in the commit that changes the state.
 - Write repo material in English.
 

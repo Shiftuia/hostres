@@ -55,7 +55,7 @@ Slots mode is the weaker, explicit fence for hosts without cgroups: a confirmed 
 
 `store` is the only package that opens SQLite (pure-Go `modernc.org/sqlite`, WAL, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`). One connection and a mutex serialize writes and migrations; readers use a separate `mode=ro`, `query_only=ON` pool; the exported API uses typed transactions, never raw handles. Goose applies embedded migrations and sqlc generates `store/` queries; `make check` checks both generators for parity. `FailNextCommit(err)` is claimed by the next write at entry, even if its callback fails. The writer begins and commits under a cancellation-detached context while statements keep request cancellation. The state directory is `$XDG_STATE_HOME/hostres`, by default `$HOME/.local/state/hostres`.
 
-The single writer owns policy, serialized mutations and authoritative kernel reads. Each write publishes an immutable read snapshot after commit; a long poll woken by a commit rebuilds its view only when that snapshot shows the lease gone or past the requested `rev`, deadline work is due or views cannot be computed, else shares one `meminfo` read per commit, whose failure answers `500 internal`; status, metrics and health read it, terminal views read one SQLite snapshot, and an unreadable view answers `503 internal`. A policy panic rolls back and marks health failing while unaffected reads continue. Entropy comes from a source seeded outside transactions.
+The single writer owns policy, mutations and authoritative kernel reads. Commits publish immutable snapshots. A woken poll rebuilds if the lease is gone or past its requested `rev`, work is due or views cannot be computed. Otherwise polls share one meminfo check per commit. Its failure, or a failed host sample for status or metrics, returns `500 internal`. Health still reports its checks. Terminal views use one SQLite snapshot. Unreadable views return `503 internal`. A policy panic rolls back and marks health failing. Unaffected reads continue. Entropy is seeded outside transactions.
 
 One clock drives TTLs, the queue, alerts and preparation deadlines: `CLOCK_BOOTTIME` with a timerfd and a timer heap on Linux, Go monotonic time elsewhere. Wall times annotate records and rearm hold and drain alerts after restart. Persisted marks: queue and grant boot marks, published reasons, final waits, retry deadlines, the slots GPU lock delay and pending session ends. The writer commits due work before it answers a call and writes nothing for no-op work. Due work and command execution are timed as two separate segments on the boot clock (FR-8), store-lock waits and synchronous host reads included and idle time excluded.
 
@@ -71,7 +71,7 @@ Events are immutable and have a fixed severity per kind. Alerts: `gpu_unleased_d
 
 `contracts/v1/*.schema.json` (draft 2020-12, `$id` under `https://hostres.invalid/contracts/v1/`, never fetched) defines every message; `common.schema.json` holds the shared enums, and the DDL `CHECK` lists change with them in the same commit. `contracts/examples/<schema>/` holds instances that must validate and `invalid-*.json` instances that must be rejected; `scripts/check-contracts.py` and the Go contract tests check them. Broker ids are `format: uuidv7` (`boot_id` is `uuid`), times are `date-time`, integers are bounded to signed 64 bits, and every other string is an enum, an actor name (`format: actor-name`) or an opaque bounded string compared whole (`request_id`, secrets, labels, notes, unit names). An actor is the caller's free audit name, bounded like a tenant: 1–64 characters, at most 255 bytes, no `/`, `\\`, `.` or NUL. hostres itself emits only `cli`. Memory is in MiB, times in `*_s` or `*_ms`, stall in `*_usec`; versions are `{major, minor, patch}` objects.
 
-HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hostres/` (0700): `hostres.sock` for clients, `admin.sock` for operators, observability on both. Clients send `Hostres-Contract: 1.<minor>`, the wire namespace, parsed by splitting on `.` into integers; a missing header is accepted and another major or a malformed value answers `426`. Every reply carries `Hostres-Contract: 1.0`, not the requested value. Session and lease calls use `Authorization: Bearer <session secret>`; session open uses the tenant token; confirm uses live peer evidence instead of a secret. Token files `$STATE_DIR/tokens/<tenant>` are opened relative to the token directory without following symlinks and must be regular, owned by the daemon UID, mode 0600 and at most 4 KiB; surrounding whitespace is trimmed, an empty token never matches, and the rest is compared by SHA-256. Routes without a request body reject any body, chunked included, with `400 invalid_request`. Server timeouts bound headers, reads and idle connections; long polls and SSE set their own write deadlines, and an SSE reader that misses its deadline is dropped. Sandbox permissions of untrusted same-UID processes exclude the admin socket and the token directory.
+HTTP/1.1 with JSON or SSE runs on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hostres/` (0700): `hostres.sock` for clients, `admin.sock` for operators, observability on both. Clients may send `Hostres-Contract: 1.<minor>`, parsed as dot-separated integers. Another major or malformed value returns `426`. Replies always carry `Hostres-Contract: 1.0`. Session and lease calls use `Authorization: Bearer <session secret>`; session open uses the tenant token; confirm uses live peer evidence instead of a secret. Open `$STATE_DIR/tokens/<tenant>` relative to the directory without following symlinks. Tokens must be regular files owned by the daemon UID, mode 0600, at most 4 KiB. Trim whitespace, reject empty tokens and compare SHA-256 digests. Routes without a request body reject any body, chunked included, with `400 invalid_request`. Server timeouts bound headers, reads and idle connections; long polls and SSE set their own write deadlines, and an SSE reader that misses its deadline is dropped. The host or client isolation policy must keep untrusted same-UID processes away from `admin.sock` and the tenant token directory.
 
 | Request → reply | Route (socket) |
 |---|---|
@@ -238,7 +238,7 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 - **FR-91** `GET /v1/health` returns contract version, mode, `instance_id`, start time and check results; `status` is `failing` when the DB is not writable and `degraded` when any other check fails.
 - **FR-92** Every daemon log line is one JSON object with `ts`, `level`, `msg` and the ids that apply (`epoch`, event `seq`, `lease_id`, `lease_seq`, `session_id`).
 - **FR-96** Provide the Go `client` package for callers and the CLI, with wire types, session/resume, lease, read-only lookup, observability, confirm and admin operations.
-- **FR-97** (proposed) A read-only web page in the daemon over the FR-85 to FR-91 reads; HQ embeds it; no config edits.
+- **FR-97** (proposed) The daemon serves a read-only page over status, metrics, health and events. External dashboards may embed it.
 
 ## Non-functional requirements
 - **NFR-1** One static Go binary (`CGO_ENABLED=0`) for daemon and CLI on Linux, including linux/amd64. Linux supports explicit cgroup and slots modes. The Go client and clock build on Linux and macOS, including darwin/arm64.
@@ -294,7 +294,7 @@ The old secret still reads the draining lease of an expired session; the same `r
 A try-once request waits only `grant_preparing` behind another 8 s preparation and is not timed out by its own 8 s preparation; it is granted after about 16 s with `wait_ms_by_reason = {grant_preparing: ~16000}`, equal to `waited_ms`. **8b–8e:** it times out at once when it does not fit, at 10 s of waited time when preparations hang or another request goes first, and after its own failed preparation.
 
 ### S-9 · Restart while D-Bus is down (FR-21, FR-63, FR-77)
-Phase A renews sessions with no state change and degraded health; heartbeats, reads and submits work, confirm answers 503 (exit 69 after 30 s), releases defer, and queue timeouts continue; after phase B every ending is decided from fresh evidence.
+On an established bus, failed manager calls leave phase B retrying after phase A renews eligible sessions. Health degrades. Heartbeats, reads, submits and queue timeouts continue. Confirm returns 503 (exit 69 after 30 s). Releases defer until phase B, then use fresh evidence. A failed initial bus dial exits before phase A.
 
 ### S-10 · Backward wall-clock step (FR-7)
 A 1 h backward wall step at any point fails no commit and changes no waited time, timeout, TTL or `usage.wall_ms`.
@@ -316,7 +316,7 @@ A same-boot restart folds the downtime under `daemon_recovering` and times the l
 A slice re-created with defaults during recovery answers confirm 503 until phase B corrects and verifies it; then the next `hostres exec` retry succeeds. **15b:** recovery past 30 s gives exit 69. **15c:** a live removal unverifies at once until re-verified. **Seam:** PidWatcher and every ProcFS read except `/proc/meminfo` and the pinned peer's `/proc/<pid>/cgroup` (which the deciding writer reads itself, ADR 0006) never run inside a write transaction, and a peer with mismatched start ticks records `peer_exited`, deferred past phase B.
 
 ### S-16 · Delivery gates
-A delivery step ends only when its row passes on that step's build.
+A step ends when its gate passes on its own build.
 
 | Step | Must pass |
 |---|---|
@@ -324,6 +324,5 @@ A delivery step ends only when its row passes on that step's build.
 | 2 | migration up/down; policy property tests (NFR-6); S-8 and S-14 at policy level |
 | 3 | slots daemon and Go client: S-2e, S-5, S-6, S-7, S-10, S-11 without `draining`, S-12, S-13a, S-14 |
 | 4 | cgroup mode on fakes and `hostres exec`: S-1 (nested check through `Inherited().Covers`), S-2a–d, S-3, S-4, S-8, S-9, S-11, S-13, S-15; unleased GPU scan (FR-52), throttle warning (FR-89), same-boot manager reset (FR-61) |
-| 5 | `make realproc` on the host with every `TestReal*` passing and none skipped (S-2a, S-2b and S-15's confirm on real systemd; S-1's exit 65 through `hostres run`); `hostres.service` installed with health `ok` |
-
-After installation a no-client pilot exercises status, metrics and the unleased GPU scan before any client connects.
+| 5a | Landed: CLI, daemon command, peer binding and realproc suite |
+| 5b | Open: saved `make realproc` host output, every `TestReal*` passing and none skipped (S-2a, S-2b, S-15 confirm, S-1 exit 65). Install `hostres.service` with health `ok`. Pilot status, metrics and unleased GPU scan before clients connect. |

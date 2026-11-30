@@ -244,7 +244,6 @@ func (r *repo) adrNumbers() map[string]string {
 }
 
 func (r *repo) checkADRs() {
-	adrs := r.adrNumbers()
 	for _, f := range r.files {
 		if !isADR(f) {
 			continue
@@ -272,15 +271,8 @@ func (r *repo) checkADRs() {
 				break
 			}
 		}
-		switch {
-		case status == "Active":
-		case strings.HasPrefix(status, "Superseded by "):
-			n := strings.TrimSpace(strings.TrimPrefix(status, "Superseded by "))
-			if _, ok := adrs[n]; !ok {
-				r.addf("%s: superseded by unknown ADR %q", f, n)
-			}
-		default:
-			r.addf("%s: status must be Active or Superseded by NNNN, got %q", f, status)
+		if status != "Active" {
+			r.addf("%s: status must be Active, got %q", f, status)
 		}
 	}
 }

@@ -118,10 +118,11 @@ func TestRules(t *testing.T) {
 		}, false, "missing section ## Consequences"},
 		{"adr status", func(m map[string]string) {
 			m["docs/decisions/0001-one-writer.md"] = strings.Replace(goodADR, "Active", "Accepted", 1)
-		}, false, "status must be Active or Superseded by NNNN"},
-		{"adr superseded by unknown", func(m map[string]string) {
+		}, false, "status must be Active"},
+		{"superseded adr", func(m map[string]string) {
+			m["docs/decisions/0009-replacement.md"] = goodADR
 			m["docs/decisions/0001-one-writer.md"] = strings.Replace(goodADR, "Active", "Superseded by 0009", 1)
-		}, false, "superseded by unknown ADR"},
+		}, false, "status must be Active"},
 		{"duplicate adr number", func(m map[string]string) { m["docs/decisions/0001-again.md"] = goodADR }, false, "ADR number 0001 is also used"},
 		{"skill budget", func(m map[string]string) {
 			m[".agents/skills/recovery/SKILL.md"] = goodSkill + strings.Repeat("w\n", 300)

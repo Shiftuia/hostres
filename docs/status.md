@@ -1,11 +1,11 @@
 # hostres status
 
-Update this file in the commit that changes it; history lives in git.
-
 ## Next
-1. **Install and pilot (step 5b).** Delete any database an earlier build created (contract 2.0.0 amended `db/migrations/0001_init.sql` in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
+1. **Install and pilot (step 5b).** Recreate an expendable pre-v0.7.0 pilot database if present (`db/migrations/0001_init.sql` changed in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Save the all-pass host realproc output and close the Not verified rows owned by 5b.
 2. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
 3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
+4. Clean up retired review and G, L, R, X and K ids where present in code comments, preserving the rationale. Update schema descriptions at the source and regenerate. Touch the frozen migration only with a schema change.
+5. Remove regex exclusions from `.golangci.yml`. Give generated SQL its own lint config and fix acceptance diagnostics at the source.
 
 ## Known defects
 - **K-19** (minor, tooling): doccheck nits left after the K-14 fix: the path check catches an extensionless path only when its file name matches a tracked file (`retired/LICENSE` escapes); `isTest` accepts `*x.T` from any package alias. Source: kbatch verify (Opus).
@@ -29,5 +29,5 @@ Update this file in the commit that changes it; history lives in git.
 | Warning and alert delivery through a client that reads events. | Cause one warning on the host and see it arrive through that client's notify path. | first client |
 | A client against the installed broker: tenant token, session resume, placement, exit evidence. | The client's real-host steps pass against the service. | first client |
 | Upgrade of a deployed database; no forward migration exists yet. | The first forward migration ships with a startup upgrade test. | first schema change |
-| pilot DB must be recreated on upgrade to v0.7.0 (0001 changed in place) | Delete the database an earlier build created; the installed v0.7.0 service then starts and `H http://hostres/v1/health` reports `ok`. | 5b |
+| An expendable pre-v0.7.0 pilot DB needs recreation (0001 changed in place). | With the pilot database recreated, the installed service starts and `H http://hostres/v1/health` reports `ok`. | 5b |
 | Idle CPU of the installed v0.7.0 daemon (K-16 fix). | 30 s of `/proc/PID/stat` with 50 queued and 1 granted lease on the host after upgrade; target < 1% of a core. | Randy |
