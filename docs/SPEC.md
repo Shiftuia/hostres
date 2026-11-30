@@ -266,7 +266,11 @@ Each scenario runs on fake wall and boot clocks (steered independently), fake Sy
 A payload of an 8-token lease running `hostres run --gpu exclusive` without the GPU exits 65 with zero daemon requests, while an interactive waiter reserves cpu, mem and gpu and is granted in the tick its blocker ends. **S-1b:** a lease that declared the GPU up front runs the nested command in place.
 
 ### S-2 · Post-placement fencing (FR-17, FR-20, FR-21)
-**2a:** a lease that expired before its unit started is denied at confirm (`410 lease_expired`, one `lease_confirm_denied {cause: not_granted, lease_state: expired}`, exit 77, no exec), even though systemd re-created its slice. **2b:** a confirmed lease drains with its charge at expiry and ends `expired` with usage within 1 s of the slice emptying. **2c:** confirm and expiry in either order give exactly 2a or 2b. **2d:** a confirm from `app.slice` gets `403 not_placed` with `lease_confirm_denied {cause: not_placed}`, and the lease and its `rev` stay unchanged. **2e (slots):** 2b ends at once with no drain, and an expired GPU lease starts the lock delay.
+**2a:** expiry before placement gives `410 lease_expired` at confirm even if systemd re-creates the slice (denial `not_granted`, state `expired`, exit 77 with no exec).
+**2b:** confirm sets `confirmed_at` and bumps `rev`. At expiry the populated slice drains while charged. Within 1 s of emptying the lease expires with usage and the waiter grants.
+**2c:** after placement, confirm and expiry in either order lead to a drain. Confirm succeeds if first and gets `409 invalid_transition` in `draining` if second. The lease expires after emptying.
+**2d:** confirm from outside the slice gives `403 not_placed` with a denial event and leaves the lease unchanged.
+**2e (slots):** run 2a and 2b in slots. Expiry ends the lease at once with unmeasured usage and grants the waiter while the payload may still run. GPU expiry starts the lock delay.
 
 ### S-3 · Lost D-Bus reply, live recovery (FR-48, FR-49)
 A start whose reply and `JobRemoved` are lost is inspected after 8 s and granted when the slice is right; heartbeats and releases commit within 100 ms during the wait. **3b:** wrong properties are corrected once and re-inspected. **3c:** no slice gives `enforcement_unavailable`, exactly one `enforcement_error {operation: job_wait}` and a second attempt 5 s later, which grants once systemd succeeds. **3d:** a release during the wait cancels at once and the empty slice is stopped. **3e:** a leftover slice answering `UnitExists` is adopted.
@@ -275,7 +279,9 @@ A start whose reply and `JobRemoved` are lost is inspected after 8 s and granted
 A failed grant commit leaves the lease queued, stops all further grants, preparations and stops, and exits; a same-boot restart cleans up the verified empty slice and grants the lease, or keeps the charge of a populated or unreadable leftover.
 
 ### S-5 · Cancel by session and request id (FR-15, FR-24)
-**5a:** replay then release `abandoned` cancels a queued lease, repeats idempotently with `replay=true`, and makes a delayed original submit return the terminal view without a new row. **5b:** when the submit never landed, the replay creates the lease, which may be granted at once; the release ends it `cancelled` or `released`, and a unit the client's racing start launched from that grant is denied at confirm as in 2a. **5c:** a granted, confirmed lease drains with `client_release`; after its slice empties it is `released`, and a replayed release returns `released` with `usage`.
+**5a:** replay then release `abandoned` ends a queued lease `cancelled(client_cancel)`. Repeated release gives `replay=true` and delayed submit returns the terminal view without a new row.
+**5b:** if the submit never landed, replay creates a lease that grants when it fits. Release `abandoned` with an empty slice ends it `released(client_release)` with usage. A racing confirm gets `410 lease_released` and records the denial.
+**5c:** a confirmed lease with a populated slice drains on release and ends `released` after emptying. In slots it releases at once. Release replay returns the same usage.
 
 ### S-6 · Replay after a lost reply (FR-10, FR-14)
 Resending the stored request bytes returns the same lease, no `idempotency_conflict` and an unchanged `wait_deadline_at`; the engine's own deadline cancels by request.
@@ -299,7 +305,8 @@ Every holding-to-terminal event carries usage equal to the terminal view's, atom
 After a lost submit reply and session expiry, the lookup by request with the old secret returns the terminal view and changes nothing; a submit with the old secret answers `410 session_ended`. The lookup answers `404 unknown_lease` for a key that never landed and 401 for a wrong or another session's secret; it still answers 200 at 179 days, and after 181 days and a GC run `404 unknown_session`.
 
 ### S-13 · Reset receipt when the slice is gone (FR-61, FR-62, FR-87)
-A reboot ends every session and charged lease `host_reboot` with reset receipts in one phase-A transaction. Phase A reads the boot id and manager identity before that transaction and makes no cgroupfs read or D-Bus call for the reset leases. A failed reset commit publishes no state, receipt or event; the daemon exits and a fresh start commits exactly one of each. **13b:** in the same boot, a slice that vanished during downtime stays charged through phase B and ends with a reset receipt in the first steady-state pass. **13c:** an unreadable `cpu.stat` gives a reset receipt.
+**S-13a:** phase A reads boot and manager identity, then applies FR-61. Only active sessions end, and charged leases get reset receipts without slice reads or D-Bus calls. A failed commit publishes nothing and fails that start. A fresh start commits the reset once. Readiness follows phase A independently of phase B.
+**13b:** a slice lost during same-boot downtime stays charged through phase B and ends with a reset receipt in the first steady-state pass. **13c:** unreadable `cpu.stat` gives a reset receipt.
 
 ### S-14 · Restart close to the timeout (FR-14, FR-39)
 A same-boot restart folds the downtime under `daemon_recovering` and times the lease out in the first pass after phase A, however many restarts happened; a reboot cancels with nothing folded; a wall step changes nothing.
@@ -314,7 +321,7 @@ A delivery step ends only when its row passes on that step's build.
 |---|---|
 | 1 | contract test: schemas, every example, enums = DDL, no `pattern` |
 | 2 | migration up/down; policy property tests (NFR-6); S-8 and S-14 at policy level |
-| 3 | slots daemon and Go client: S-2e, S-5, S-6, S-7, S-10, S-11 without `draining`, S-12, S-13 steps 1–3, S-14 |
+| 3 | slots daemon and Go client: S-2e, S-5, S-6, S-7, S-10, S-11 without `draining`, S-12, S-13a, S-14 |
 | 4 | cgroup mode on fakes and `hostres exec`: S-1 (nested check through `Inherited().Covers`), S-2a–d, S-3, S-4, S-8, S-9, S-11, S-13, S-15; unleased GPU scan (FR-52), throttle warning (FR-89), same-boot manager reset (FR-61) |
 | 5 | `make realproc` on the host with every `TestReal*` passing and none skipped (S-2a, S-2b and S-15's confirm on real systemd; S-1's exit 65 through `hostres run`); `hostres.service` installed with health `ok` |
 

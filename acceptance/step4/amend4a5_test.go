@@ -681,12 +681,11 @@ func TestTryOnceUnderCleanupHold(t *testing.T) {
 		if n := len(h.host.callsSince(start.seq, "StartTransientUnit", start.unit)); n != 0 {
 			t.Fatalf("%d starts of L's slice while its stop was in flight, want none (R6-5)", n)
 		}
+		before := h.maxEventSeq()
 		close(stopGate)
 		stopped := h.host.awaitStopped(t, start.seq, start.unit)
-		// The preparation then goes on. A late removal event of the old slice may still fail this first
-		// attempt (review 0011 R7-7 is a minor and is not pinned here), so one more 5 s retry is allowed.
-		h.status()
-		h.clk.Advance(5 * time.Second)
+		// The preparation then goes on and grants at once: a late removal event of the old slice does not fail it.
+		h.wantGrantNotFailure(before, L)
 		h.awaitState(v, L, "granted")
 		for _, c := range h.host.callsSince(start.seq, "StartTransientUnit", start.unit) {
 			if c.seq < stopped.seq {

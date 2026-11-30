@@ -1266,6 +1266,8 @@ func (d *Daemon) handleCommitPhaseB(req writerReq) writerResp {
 	return writerResp{status: http.StatusOK, body: phaseBCommitReply{incomplete: false}}
 }
 
+var errPrepReinspect = errors.New("preparation needs a fresh slice inspection")
+
 func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -1315,6 +1317,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		cgBefore, beforeErr := pc.cgBefore, pc.beforeErr
 		limitsOK := pc.popErr == nil && pc.pop == popEmpty && sliceCgroupLimitsMatch(d.opts.CgroupFS, pf.sliceName, pf.wantProps)
 		trackFresh := d.canVerifySliceInMem(pf.sliceName, pf.trackGen, pf.rescanGen, false)
+		sliceOK := limitsOK && beforeErr == nil && pc.afterErr == nil && cgBefore.valid && !pc.identityReplaced
 
 		failOp := pf.failOp
 		failErr := pf.failErr
@@ -1336,6 +1339,16 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		sessAlive := contractv1.SessionState(s.State) == contractv1.SessionStateActive && !pendingEnd && !s.PendingEndReason.Valid && (!hasDL || sessDeadline > nowBootMs)
 		leaseQueued := contractv1.LeaseState(l.State) == contractv1.LeaseStateQueued
 
+		// A removal hint can name an earlier slice. Keep the preparation and
+		// recheck systemd outside the writer if all live evidence still agrees.
+		if !trackFresh && pf.dbusPropsOK && pf.watchErr == nil && sliceOK && sessAlive && leaseQueued &&
+			nowBootMs < pf.startedBootMs+prepBoundMs {
+			gen, _ := d.sliceGen(pf.sliceName)
+			if gen != pf.trackGen && d.canVerifySliceInMem(pf.sliceName, gen, pf.rescanGen, false) {
+				return errPrepReinspect
+			}
+		}
+
 		canGrant := false
 		hasOtherQueued := true
 		var prepActiveLeases []store.Lease
@@ -1343,7 +1356,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		var grantedRow store.Lease
 		var initMemEv sliceMemEvents
 		var grantedCGID cgroupIdentity
-		if dbusAndWatchOK && popErr == nil && pop == popEmpty && beforeErr == nil && pc.afterErr == nil && cgBefore.valid && !pc.identityReplaced && sessAlive && leaseQueued {
+		if dbusAndWatchOK && sliceOK && sessAlive && leaseQueued {
 			pSnap, aLeases, wByLease, err := d.buildPolicySnapshotForWriterTx(req.ctx, tx, &next, mem, nowBootMs, next.cgroupInput())
 			if err != nil {
 				return err
@@ -1619,6 +1632,9 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 		committedSnap, err = d.captureSnapshotTx(req.ctx, tx, &next, nowBootMs)
 		return err
 	})
+	if errors.Is(err, errPrepReinspect) {
+		return writerResp{status: http.StatusOK, body: prepCommitReply{outcome: prepOutcomeReinspect}}
+	}
 	if err != nil {
 		d.recordWriteErr(req.ctx, err)
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to commit grant"}}

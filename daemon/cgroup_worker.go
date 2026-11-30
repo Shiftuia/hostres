@@ -71,6 +71,7 @@ const (
 	prepOutcomeGranted prepCommitOutcome = iota
 	prepOutcomeFailed
 	prepOutcomeAborted
+	prepOutcomeReinspect
 )
 
 type prepCommitReply struct {
@@ -1277,16 +1278,19 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	}
 	defer releasePrepLock()
 
-	var failOp contractv1.EnforcementPayloadOperation
-	var failErr string
-	var dbusPropsOK bool
-	var dbusActive bool
-	var dbusReachable bool
-	var watchErr error
+	hint := prepFinishHint{
+		opID:          task.opID,
+		leaseID:       task.leaseID,
+		sliceName:     task.sliceName,
+		startedBootMs: task.startedBootMs,
+		wantProps:     want,
+		trackGen:      genBefore,
+		rescanGen:     rgenBefore,
+	}
 
 	if !acquired {
-		failOp = contractv1.EnforcementPayloadOperationStartUnit
-		failErr = "preparation timed out waiting for slice cleanup"
+		hint.failOp = contractv1.EnforcementPayloadOperationStartUnit
+		hint.failErr = "preparation timed out waiting for slice cleanup"
 	} else {
 		// Step 2 (pinned rule 9): StartTransientUnit + job wait within the 8 s start budget.
 		startCtx, startTimedOut, releaseStart := withBootDeadlineCtx(prepCtx, d.opts.Clock, startDeadlineMs)
@@ -1297,12 +1301,12 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 			select {
 			case jobRes := <-jobCh:
 				if jobRes != "done" {
-					failOp = contractv1.EnforcementPayloadOperationJobWait
-					failErr = "job " + jobRes
+					hint.failOp = contractv1.EnforcementPayloadOperationJobWait
+					hint.failErr = "job " + jobRes
 				}
 			case <-startCtx.Done():
-				failOp = contractv1.EnforcementPayloadOperationJobWait
-				failErr = "job wait timed out"
+				hint.failOp = contractv1.EnforcementPayloadOperationJobWait
+				hint.failErr = "job wait timed out"
 			}
 		} else if errors.Is(startErr, ErrManagerDisconnected) {
 			releaseStart()
@@ -1312,64 +1316,56 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		} else if errors.Is(startErr, ErrUnitExists) {
 			// Adopt an existing slice left by an earlier attempt.
 		} else if startTimedOut.Load() || prepTimedOut.Load() {
-			failOp = contractv1.EnforcementPayloadOperationJobWait
-			failErr = startErr.Error()
+			hint.failOp = contractv1.EnforcementPayloadOperationJobWait
+			hint.failErr = startErr.Error()
 		} else {
-			failOp = contractv1.EnforcementPayloadOperationStartUnit
-			failErr = startErr.Error()
+			hint.failOp = contractv1.EnforcementPayloadOperationStartUnit
+			hint.failErr = startErr.Error()
 		}
 		releaseStart()
-
-		if d.lifeCtx.Err() != nil {
-			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}})
-			return
-		}
-
-		// Step 3: Arm watches and inspect/correct systemd properties in the 2 s reserve.
-		// All cgroupfs reads (population, identity, memory.events) happen synchronously in handleFinishPrep.
-		watchErr = d.armSliceWatches(task.sliceName)
-		var inspOp contractv1.EnforcementPayloadOperation
-		var inspErr string
-		dbusPropsOK, dbusActive, dbusReachable, _, inspOp, inspErr = d.inspectAndCorrectSliceDBus(prepCtx, task.sliceName, want, false, true)
-
-		if d.lifeCtx.Err() != nil {
-			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}})
-			return
-		}
-
-		if !dbusPropsOK {
-			if failOp == "" {
-				failOp = inspOp
-				failErr = inspErr
-			}
-			if failErr == "" {
-				failErr = inspErr
-			}
-		}
 	}
 
-	releasePrep()
+	var wRes writerResp
+	allowCorrection := true
+	for {
+		if d.lifeCtx.Err() != nil {
+			deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}})
+			return
+		}
 
-	wRes := d.sendWriter(d.lifeCtx, writerReq{
-		kind: cmdFinishPrep,
-		prepFinish: prepFinishHint{
-			opID:          task.opID,
-			leaseID:       task.leaseID,
-			sliceName:     task.sliceName,
-			startedBootMs: task.startedBootMs,
-			dbusPropsOK:   dbusPropsOK,
-			dbusActive:    dbusActive,
-			dbusReachable: dbusReachable,
-			watchErr:      watchErr,
-			failOp:        failOp,
-			failErr:       failErr,
-			wantProps:     want,
-			trackGen:      genBefore,
-			rescanGen:     rgenBefore,
-		},
-	})
+		// Arm watches and inspect in the original preparation budget. A fresh
+		// read after a removal hint does not get a second property correction.
+		if acquired {
+			hint.watchErr = d.armSliceWatches(task.sliceName)
+			var inspOp contractv1.EnforcementPayloadOperation
+			var inspErr string
+			hint.dbusPropsOK, hint.dbusActive, hint.dbusReachable, _, inspOp, inspErr =
+				d.inspectAndCorrectSliceDBus(prepCtx, task.sliceName, want, false, allowCorrection)
+			if d.lifeCtx.Err() != nil {
+				deliver(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "daemon stopping"}})
+				return
+			}
+			if !hint.dbusPropsOK {
+				if hint.failOp == "" {
+					hint.failOp = inspOp
+				}
+				if hint.failErr == "" {
+					hint.failErr = inspErr
+				}
+			}
+		}
+
+		wRes = d.sendWriter(d.lifeCtx, writerReq{kind: cmdFinishPrep, prepFinish: hint})
+		reply, ok := wRes.body.(prepCommitReply)
+		if !ok || reply.outcome != prepOutcomeReinspect {
+			break
+		}
+		hint.trackGen, _ = d.sliceGen(task.sliceName)
+		allowCorrection = false
+	}
 
 	// Release prep lock BEFORE enqueueing detached cleanup so stopSliceIfEmpty is not skipped.
+	releasePrep()
 	releasePrepLock()
 
 	if wRes.apiErr != nil {
@@ -1399,7 +1395,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		} else {
 			d.disarmSliceWatches(task.sliceName)
 		}
-	case prepOutcomeGranted:
+	case prepOutcomeGranted, prepOutcomeReinspect:
 	}
 	deliver(reply.resp)
 }
