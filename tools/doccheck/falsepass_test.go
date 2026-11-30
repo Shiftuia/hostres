@@ -89,7 +89,7 @@ func TestEveryRunnableTestCitesAnInvariant(t *testing.T) {
 
 // A fence ends only at a line of its own marker that is at least as long as the one that opened it.
 func TestFenceEndsAtItsOwnMarker(t *testing.T) {
-	// The example inside defines FR-9; the citation outside must stay undefined.
+	// The example inside defines the fixture id; the citation outside must stay undefined.
 	for _, c := range []struct{ name, fenced string }{
 		{"tilde line in a backtick fence", "```\n~~~\n- **FR-9** example\n```\n"},
 		{"backtick line in a tilde fence", "~~~\n```\n- **FR-9** example\n~~~\n"},
