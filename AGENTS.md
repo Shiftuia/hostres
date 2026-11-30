@@ -3,7 +3,7 @@
 hostres is a host resource broker: one Linux daemon that leases CPU tokens, memory and the exclusive GPU to independent clients it knows nothing about. The desired system is `docs/SPEC.md`; current work and gaps are `docs/status.md`; active decisions are `docs/decisions/`. Load a skill below when the task touches its domain.
 
 ## Commands
-- `make check` — the merge gate. Run it before every commit with `GOFLAGS=-count=1` and a short `TMPDIR` (UNIX socket paths). It regenerates contracts and queries and fails on drift, runs doccheck, then vet, golangci-lint, the strict step-4 latency gate, `go test -race ./...` with per-package time warnings, and the contract checker.
+- `make check` — the merge gate. Run it before every commit with `GOFLAGS=-count=1` and a short `TMPDIR` (UNIX socket paths). It regenerates contracts and queries and fails on drift, runs doccheck, then vet, golangci-lint, the strict step-4 latency gate, `go test -race ./...` with per-package time warnings, and the contract checker. The race test run includes `tools/archcheck`, so a bad import or a client name fails the gate.
 - `make contract-manifest BUMP=patch|minor|major` records a contract change under a new version (`contracts/manifest.json`); `make check` fails without it when a schema, example or fixture differs from `origin/main` (fetch it and the tags first).
 - `make contracts` regenerates `contractv1/` from `contracts/v1/` and the manifest version; `make queries` regenerates `store/` with sqlc. Never edit generated files by hand.
 - `make realproc` runs the real-systemd suite on the host (read the systemd-enforcement skill first).
@@ -52,9 +52,11 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 | `acceptance/step1`–`step5` | acceptance suites per delivery step; `realproc` under step 5 |
 | `scripts` | `check.sh` and the Python contract, migration and test-time checkers |
 | `tools/doccheck` | the documentation check |
+| `tools/archcheck` | architecture tests: layer matrix and client-name ban |
 | `tools/contractmanifest` | the schema manifest gate and version bump |
 
 ## Skills (`.agents/skills`)
+- `architecture` — the layer map, the no-client rule, the contract leaf, what `tools/archcheck` enforces.
 - `leases-and-permits` — CPU and memory admission, queue order, wait reasons and folds, try-once, the lease life cycle.
 - `gpu-arbitration` — the exclusive GPU charge, `gpu_held`, the slots lock delay, the unleased-holder scan, client GPU-lock handoff.
 - `crash-recovery` — startup, reset, phase A and B, the recovery gate, steady-state disposition, orphans, mode changes.

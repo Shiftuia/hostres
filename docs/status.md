@@ -6,19 +6,6 @@ Update this file in the commit that changes it; history lives in git.
 1. **Install and pilot (step 5b).** Delete any database an earlier build created (contract 2.0.0 amended `db/migrations/0001_init.sql` in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
 2. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
 3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
-4. **Dima, local (Mac): architecture tests and an architecture skill.** Goal: dependency direction and client-agnosticism are checked by `make check`, not by reviewers. This is the Go equivalent of an ArchUnit test.
-   - Add tools/archcheck (new), a Go test run by `make check` with the standard library only and no regex. It reads `go list -deps -json ./...` and enforces a layer matrix written as data in the test:
-     - `policy` (pure decisions) imports no `adapters/*`, `daemon`, `store`, `cli` or `client`;
-     - `adapters/*` import no `daemon`, `policy` or `store`;
-     - `contractv1` and `contractv1/types` import only the standard library and each other (the published leaf);
-     - `client` imports only `contractv1/...` and `clock`, never `daemon`, `store` or `adapters`;
-     - only `cmd/hostres` wires everything together;
-     - no package imports a module outside go.mod's allowlist.
-
-     Before freezing the matrix, read the real graph, and propose changes to it in the PR description rather than bending the code.
-   - Add a vocabulary test: no Go identifier, string literal, schema, DDL or example in the repo contains a client name. The list is written as data: `faro`, `studio`, `variants`, `hq`, `randy`, `dima`, `claude`, `codex`. Tests may allow-list the vocabulary test itself.
-   - Add .agents/skills/architecture/SKILL.md (new) (≤ 120 lines): the layer map, the rule "hostres is a generic broker; it knows no client", the rule that the contract leaf is the only thing clients import, and a note that tools/archcheck (new) enforces all of this. Add it to the skills list in `AGENTS.md`.
-   - Branch `arch-tests` from main **after `f2-decouple` merges** (it removes the client names that the vocabulary test would flag). The task is done when `make check` is green and a deliberate bad import makes it fail; show that in the PR description.
 
 ## Known defects
 - **K-13** (minor, docs): the crash-recovery skill needs to match S-13a. A reset ends only active sessions, a failed phase-A commit fails that start, and readiness follows phase A independently of phase B. Source: layout review round 2, finding 2. Also `acceptance/step3/scenarios_test.go:4` and `:723` still cite "S-13 (steps 1–3)"; rename to S-13a (test author).
