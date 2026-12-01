@@ -3,9 +3,16 @@
 Update this file in the commit that changes it; history lives in git.
 
 ## Next
-1. **Install and pilot (step 5b).** Delete any database an earlier build created (contract 2.0.0 amended `db/migrations/0001_init.sql` in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
-2. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
-3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
+
+1. **v0.8.0 candidate (FR-98).** Implement swap-free lease slices against these tests.
+
+   1. `TestLeaseGrantSwapLimit` and `TestReclaimedLeaseSliceSwapLimit` require `MemorySwapMax=0` for new and reclaimed cgroup slices, including zero-memory leases. Slots grants create no slice.
+   2. `TestRealLeaseMemoryOOM` checks zero swap under pressure and a measured lease OOM ending in `released/client_release` with outcome `failure`. Run it through the realproc gate on an eligible host.
+
+   Keep edits out of `acceptance/`, `tools/`, testdata/ and `contracts/`. Never run agent CLIs. Get three green `make check` runs with `GOFLAGS=-count=1` and a short `TMPDIR`.
+2. **Install and pilot (step 5b).** Delete any database an earlier build created (contract 2.0.0 amended `db/migrations/0001_init.sql` in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
+3. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
+4. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
 
 ## Known defects
 - **K-19** (minor, tooling): doccheck nits left after the K-14 fix: the path check catches an extensionless path only when its file name matches a tracked file (`retired/LICENSE` escapes); `isTest` accepts `*x.T` from any package alias. Source: kbatch verify (Opus).
