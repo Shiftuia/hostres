@@ -22,7 +22,7 @@
         "HOSTRES_LEASE": { "$ref": "common.schema.json#/$defs/lease_id" },
         "HOSTRES_SLICE": { "$ref": "common.schema.json#/$defs/unit_name" },
         "HOSTRES_CPU": { "type": "string", "minLength": 1, "maxLength": 3 },
-        "HOSTRES_MEM_MIB": { "description": "Decimal of the request's mem_mib, so a nested holder checks coverage without a daemon call (G-11).", "type": "string", "minLength": 1, "maxLength": 7 },
+        "HOSTRES_MEM_MIB": { "description": "Decimal of the request's mem_mib, so a nested holder checks coverage without a daemon call.", "type": "string", "minLength": 1, "maxLength": 7 },
         "HOSTRES_GPU": { "$ref": "common.schema.json#/$defs/gpu" },
         "HOSTRES_ENDPOINT": { "$ref": "common.schema.json#/$defs/endpoint" },
         "OMP_NUM_THREADS": { "type": "string", "minLength": 1, "maxLength": 3 },

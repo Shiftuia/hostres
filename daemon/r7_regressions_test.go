@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
 	"github.com/Shiftuia/hostres/store"
 )
@@ -379,11 +380,32 @@ func TestR7_2_CleanupHoldAndUnstoppableOrphanSemantics(t *testing.T) {
 
 				// Verify orphan_slice event and (for unreadable) enforcement_error read_cgroup.
 				var orphanCnt, readErrCnt int
-				_ = h.st.Read(context.Background(), func(tx store.Tx) error {
-					_ = tx.QueryRowContext(context.Background(), "SELECT count(*) FROM events WHERE kind = 'orphan_slice'").Scan(&orphanCnt)
-					_ = tx.QueryRowContext(context.Background(), "SELECT count(*) FROM events WHERE kind = 'enforcement_error' AND payload_json LIKE '%read_cgroup%'").Scan(&readErrCnt)
-					return nil
-				})
+				if err := h.st.Read(context.Background(), func(tx store.Tx) error {
+					if err := tx.QueryRowContext(context.Background(), "SELECT count(*) FROM events WHERE kind = 'orphan_slice'").Scan(&orphanCnt); err != nil {
+						return err
+					}
+					rows, err := tx.QueryContext(context.Background(), "SELECT payload_json FROM events WHERE kind = 'enforcement_error'")
+					if err != nil {
+						return err
+					}
+					defer func() { _ = rows.Close() }()
+					for rows.Next() {
+						var raw string
+						if err := rows.Scan(&raw); err != nil {
+							return err
+						}
+						var p contractv1.EnforcementPayload
+						if err := json.Unmarshal([]byte(raw), &p); err != nil {
+							return err
+						}
+						if p.Operation == contractv1.EnforcementPayloadOperationReadCgroup {
+							readErrCnt++
+						}
+					}
+					return rows.Err()
+				}); err != nil {
+					t.Fatalf("store read failed: %v", err)
+				}
 				if orphanCnt != 1 {
 					t.Fatalf("orphan_slice count = %d, want 1", orphanCnt)
 				}
@@ -467,11 +489,33 @@ func TestR7_4_DelegationLossPublishesEnforcementUnavailable(t *testing.T) {
 		t.Fatalf("after delegation loss, Q reasons = %v, want enforcement_unavailable primary", rs)
 	}
 	var waitChangedCnt int
-	_ = h.st.Read(context.Background(), func(tx store.Tx) error {
-		return tx.QueryRowContext(context.Background(),
-			"SELECT count(*) FROM events WHERE lease_id = ? AND kind = 'lease_wait_changed' AND payload_json LIKE '%enforcement_unavailable%'",
-			lidQ).Scan(&waitChangedCnt)
-	})
+	if err := h.st.Read(context.Background(), func(tx store.Tx) error {
+		rows, err := tx.QueryContext(context.Background(),
+			"SELECT payload_json FROM events WHERE lease_id = ? AND kind = 'lease_wait_changed'", lidQ)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				return err
+			}
+			var ws contractv1.WaitStatus
+			if err := json.Unmarshal([]byte(raw), &ws); err != nil {
+				return err
+			}
+			for _, r := range ws.Reasons {
+				if r.Reason == contractv1.WaitReasonEnforcementUnavailable {
+					waitChangedCnt++
+					break
+				}
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatalf("store read failed: %v", err)
+	}
 	if waitChangedCnt < 1 {
 		t.Fatalf("expected lease_wait_changed with enforcement_unavailable on delegation loss, got %d", waitChangedCnt)
 	}

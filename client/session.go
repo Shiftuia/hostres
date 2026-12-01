@@ -73,7 +73,7 @@ func (s *Session) Acquire(ctx context.Context, req contractv1.LeaseRequest) (*Le
 	return l, nil
 }
 
-// Cancel cancels a request by replaying the stored request bytes and releasing with outcome=abandoned (X-2).
+// Cancel cancels a request by replaying the stored request bytes and releasing with outcome=abandoned.
 func (s *Session) Cancel(ctx context.Context, req contractv1.LeaseRequest) (contractv1.ReleaseReceipt, error) {
 	l, err := s.Submit(ctx, req)
 	if err != nil {
@@ -360,7 +360,7 @@ func Inherited() (InheritedLease, bool) {
 	}, true
 }
 
-// Covers reports whether the inherited lease covers all resources requested by req (X-4, G-11).
+// Covers reports whether the inherited lease covers all resources requested by req.
 func (i InheritedLease) Covers(req contractv1.LeaseRequest) bool {
 	if req.CPUTokens > i.CPU {
 		return false

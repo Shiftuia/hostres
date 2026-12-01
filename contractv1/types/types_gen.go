@@ -249,7 +249,7 @@ type GrantEnv struct {
 	HOSTRESLEASE UUID `json:"HOSTRES_LEASE"`
 
 	// Decimal of the request's mem_mib, so a nested holder checks coverage without a
-	// daemon call (G-11).
+	// daemon call.
 	HOSTRESMEMMiB string `json:"HOSTRES_MEM_MIB"`
 
 	// HOSTRESSLICE corresponds to the JSON schema field "HOSTRES_SLICE".
@@ -546,7 +546,7 @@ type LeaseView struct {
 	// WaitMsByReason corresponds to the JSON schema field "wait_ms_by_reason".
 	WaitMsByReason *WaitMsByReason `json:"wait_ms_by_reason,omitzero"`
 
-	// Present in every state but queued, whatever ended the lease (G-10): the sum of
+	// Present in every state but queued, whatever ended the lease. It is the sum of
 	// wait_ms_by_reason.
 	WaitedMs *int `json:"waited_ms,omitzero"`
 }

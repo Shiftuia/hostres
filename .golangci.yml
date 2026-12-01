@@ -43,17 +43,4 @@ linters:
     exhaustive:
       default-signifies-exhaustive: true
   exclusions:
-    generated: disable
-    rules:
-      - path: '^store/queries\.sql\.go$'
-        linters:
-          - errcheck
-        text: 'rows\.Close'
-      # Temporary narrow exclusions for step-2a acceptance tests (acceptance/ is read-only in step 2b).
-      - path: '^acceptance/step2/(policy_check_test|source_test)\.go$'
-        linters:
-          - exhaustive
-      - path: '^acceptance/step2/policy_property_test\.go$'
-        linters:
-          - staticcheck
-        text: 'QF1001'
+    generated: strict

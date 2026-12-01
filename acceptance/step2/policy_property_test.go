@@ -145,7 +145,9 @@ func runScript(t testing.TB, mode contractv1.Mode, script []event, extra *rand.R
 			if r := policy.Admit(cloneSnapshot(w.s), e.n); r != nil {
 				wantInfeasible := e.n.CPU > w.s.CPUCapacity || e.n.MemMiB > w.s.MemBudgetMiB || (e.n.GPU && !w.s.HasGPU)
 				wantClass := e.n.Class == interactive && string(e.n.Tenant) == adhoc
-				if !(*r == contractv1.EndReasonInfeasible && wantInfeasible) && !(*r == contractv1.EndReasonClassNotAllowed && wantClass) {
+				validReason := (*r == contractv1.EndReasonInfeasible && wantInfeasible) ||
+					(*r == contractv1.EndReasonClassNotAllowed && wantClass)
+				if !validReason {
 					t.Errorf("t=%d: Admit(%+v) = %s with C=%d B=%d", w.now, e.n, *r, w.s.CPUCapacity, w.s.MemBudgetMiB)
 				}
 				continue

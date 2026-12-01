@@ -123,7 +123,7 @@ func TestSchemaRequiredAndEnumMutations(t *testing.T) {
 	}
 }
 
-// TestR4ActiveSessionSecretDrift exercises R-4: an active session without `secret` is valid
+// TestR4ActiveSessionSecretDrift verifies that an active session without `secret` is valid
 // under current session.schema.json and is rejected immediately when the active `then` branch
 // adds `required: ["secret"]` in memory.
 func TestR4ActiveSessionSecretDrift(t *testing.T) {
@@ -159,7 +159,7 @@ func TestR4ActiveSessionSecretDrift(t *testing.T) {
 
 // TestAllSchemaIntegersHaveMaximum walks every schema in contracts/v1 and fails on any
 // `type: integer` (or type array containing "integer") without a `maximum` <= math.MaxInt64
-// or with a `minimum` < math.MinInt64 (R-2 / R2-5).
+// or with a `minimum` < math.MinInt64.
 func TestAllSchemaIntegersHaveMaximum(t *testing.T) {
 	schemas := loadAllRawSchemas(t)
 	checked := 0

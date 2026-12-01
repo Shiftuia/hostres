@@ -451,6 +451,8 @@ func checkPass(t testing.TB, s policy.Snapshot, now int64, d policy.Decisions) {
 				if p.prepID == "" || !slices.Equal(r.BlockedBy, []string{p.prepID}) {
 					fail("%s: grant_preparing blocked_by %v, preparation in flight %q (FR-33)", q.ID, r.BlockedBy, p.prepID)
 				}
+			case contractv1.WaitReasonClassPaused, contractv1.WaitReasonDaemonRecovering, contractv1.WaitReasonEnforcementUnavailable:
+				// The presence checks above cover these reasons.
 			}
 		}
 	}

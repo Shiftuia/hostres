@@ -615,6 +615,8 @@ func TestPolicyInputHasNoWallClock(t *testing.T) {
 				f := rt.Field(i)
 				walk(path+"."+f.Name, f.Type)
 			}
+		default:
+			// The walk only follows fields, elements, and map keys.
 		}
 	}
 	walk("Snapshot", reflect.TypeFor[policy.Snapshot]())

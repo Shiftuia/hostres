@@ -292,7 +292,7 @@ for n in sorted(schemas):
     if n != "common.schema.json" and not (example_dir / n[: -len(".schema.json")]).is_dir():
         failures.append(f"{n}: no examples directory")
 
-# metrics.alerts must list exactly the event kinds whose fixed severity is warning or alert (G-12).
+# metrics.alerts must list exactly the event kinds whose fixed severity is warning or alert.
 loud = set()
 for rule in schemas["event.schema.json"]["allOf"]:
     severity = rule["then"].get("properties", {}).get("severity", {}).get("const")

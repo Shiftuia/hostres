@@ -80,7 +80,7 @@ good("slice verified in this start (V-13)", f"update leases set verified_epoch=1
 good("crash interval folded under daemon_recovering (V-12)", f"insert into lease_waits(lease_id,reason,wait_ms) values({LID(1)},'daemon_recovering',3000) on conflict(lease_id,reason) do update set wait_ms=wait_ms+excluded.wait_ms")
 good("wait mark moves at a fold (V-12)", f"update leases set wait_mark_boot_ms=62000 where id={LID(1)}")
 good("leaving the queue clears the wait mark (V-12)", f"update leases set state='granted', granted_at_ms=2, mode='slots', wait_mark_boot_ms=NULL where id={LID(4)}")
-# G-3: a backward wall-clock step must never make a write fail; wall columns are records only.
+# A backward wall-clock step must never make a write fail; wall columns are records only.
 good("confirm, wall clock stepped back past the grant", f"update leases set confirmed_at_ms=1 where id={LID(3)}")
 good("granted, wall clock stepped back past the enqueue", f"{L},state,enqueued_at_ms,granted_at_ms,mode) values({LID(7)},{S},'client-c','r7',{H},'work',1,0,'none','granted',5000,10,'slots')")
 good("wait_long marker after a backward step", f"update leases set wait_long_alerted_at_ms=9000 where id={LID(7)}")
@@ -170,7 +170,8 @@ bad("removed receipt column cpu_cores_p90_milli (G-16)", f"insert into usage_rec
 bad("removed table usage (G-16)", f"insert into usage(lease_id,sampled_at_ms) values({LID(1)},10)")
 
 db.executescript(down)
-left = db.execute("select count(*) from sqlite_master where name not like 'sqlite_%'").fetchone()[0]
+names = [row[0] for row in db.execute("select name from sqlite_master")]
+left = sum(1 for name in names if not name.startswith("sqlite_"))
 print("down ok:", left, "objects left")
 
 
@@ -194,7 +195,9 @@ def in_list(sql, column):
 db2 = sqlite3.connect(":memory:")
 db2.executescript(up)
 tables = {}
-for (table,) in db2.execute("select name from sqlite_master where type='table' and name not like 'sqlite_%'"):
+for (table,) in db2.execute("select name from sqlite_master where type='table'"):
+    if table.startswith("sqlite_"):
+        continue
     sql = flat(db2.execute("select sql from sqlite_master where name=?", (table,)).fetchone()[0])
     tables[table] = sql
     for col in db2.execute(f"pragma table_info({table})"):
