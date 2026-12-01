@@ -22,7 +22,7 @@
 </nav>
 </header>
 
-<p class="headline headline-{{.HeadlineTone}}">{{.HeadlineText}}</p>
+<p class="headline headline-{{.Headline.Tone}}">{{range .Headline.Parts}}{{.}}{{end}}</p>
 
 {{if .IncompleteNotice}}<p class="notice">{{.IncompleteNotice}}</p>{{end}}
 

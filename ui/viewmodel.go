@@ -3,8 +3,6 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
-	"html"
-	"html/template"
 	"strconv"
 	"strings"
 	"time"
@@ -28,8 +26,7 @@ type pageData struct {
 	StartedAtRaw        string
 	Period              string
 	PeriodLinks         []periodLink
-	HeadlineTone        string
-	HeadlineText        template.HTML
+	Headline            headline
 	HealthError         string
 	StatusError         string
 	MetricsError        string
@@ -218,8 +215,8 @@ func leaseLabelByID(leases []contractv1.LeaseView, id string) string {
 }
 
 // leaseSourceText renders a notable event's lease as "<label> (<tenant>)", preferring the
-// summary's notable_lease_sources (K-28: covers ended leases) and falling back to live
-// status for an older summary reply that omits the additive field.
+// summary's notable_lease_sources (covers an ended lease) and falling back to live status
+// for an older summary reply that omits the additive field.
 func leaseSourceText(id string, sources contractv1.SummaryNotableLeaseSources, leases []contractv1.LeaseView) string {
 	if src, ok := sources[id]; ok {
 		return fmt.Sprintf("%s (%s)", labelOrUnlabeled(src.Label), string(src.Tenant))
@@ -234,8 +231,8 @@ func shortByStr(v *int) string {
 	return strconv.Itoa(*v)
 }
 
-// reasonText renders one wait reason as display text; an unrecognized future-minor
-// reason (lenient decode) renders verbatim (pinned rule 6).
+// reasonText renders one wait reason as display text; the shared lenient decoder maps an
+// unrecognized wait reason to "unknown", which this default case displays (pinned rule 6).
 func reasonText(w contractv1.WaitStatusReasonsElem, leases []contractv1.LeaseView) string {
 	switch w.Reason {
 	case contractv1.WaitReasonCPUCapacity:
@@ -419,125 +416,139 @@ func joinNonEmpty(sep string, parts ...string) string {
 	return strings.Join(out, sep)
 }
 
-// note renders the rule-7 "(longest Xs, reason)" headline part; the one renderer for
-// this state, omitting the reason clause rather than the duration when a reason is absent.
-func (s longestWaitState) note() string {
-	if !s.found {
-		return ""
+// drainingCount counts leases that outlived their own end (rule 5).
+func drainingCount(leases []contractv1.LeaseView) int {
+	n := 0
+	for _, l := range leases {
+		if l.State == contractv1.LeaseStateDraining {
+			n++
+		}
 	}
-	reasonText := ""
-	if s.reason != "" {
-		reasonText = reasonShortLabel(s.reason)
-	}
-	return "(" + joinNonEmpty(", ", "longest "+formatDurationMs(s.ms), reasonText) + ")"
+	return n
 }
 
-// okBaseClause renders the rule-7 running/waiting counts, before any longest-wait note.
-func okBaseClause(running, waiting int) string {
+// pausedClasses lists the paused classes in display order (rule 6).
+func pausedClasses(status *contractv1.Status) []string {
+	var paused []string
+	for _, pe := range pauseOrder {
+		for _, sw := range status.Switches {
+			if sw.Key == pe.key && sw.Value == 1 {
+				paused = append(paused, pe.name)
+			}
+		}
+	}
+	return paused
+}
+
+// leaseCounts tallies running (granted or draining) and queued leases (rule 7).
+func leaseCounts(leases []contractv1.LeaseView) (running, waiting int) {
+	for _, l := range leases {
+		switch l.State {
+		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
+			running++
+		case contractv1.LeaseStateQueued:
+			waiting++
+		default:
+		}
+	}
+	return running, waiting
+}
+
+// headlineState names which of the 7 precedence rules produced the headline.
+type headlineState string
+
+const (
+	headlineStateFailing    headlineState = "failing"
+	headlineStateRecovering headlineState = "recovering"
+	headlineStateStarting   headlineState = "starting"
+	headlineStateGPUAlert   headlineState = "gpu_alert"
+	headlineStateDegraded   headlineState = "degraded"
+	headlineStateWarning    headlineState = "warning"
+	headlineStatePaused     headlineState = "paused"
+	headlineStateOK         headlineState = "ok"
+	headlineStateUnknown    headlineState = "unknown"
+)
+
+// headline is the page's single status line (pinned rule 5): State names which rule fired,
+// Tone is its CSS class suffix, and Parts render in template order, the non-zero summary
+// warning/alert period suffix being its own trailing part.
+type headline struct {
+	State headlineState
+	Tone  string
+	Parts []string
+}
+
+// buildHeadline evaluates the 7 headline rules in strict precedence order (pinned rule 5),
+// builds their copy and tone, and appends the non-zero summary warning/alert suffix summed
+// across host, groups and other. It is the single producer of the headline value; the page
+// template owns escaping, rendering Tone and iterating Parts in order.
+func buildHeadline(health *contractv1.Health, status *contractv1.Status, statusErrCode string, summary *contractv1.Summary, period string) headline {
+	var state headlineState
+	var tone, text string
 	switch {
-	case running == 0 && waiting == 0:
-		return "OK: idle, nothing running or waiting"
-	case waiting == 0:
-		return fmt.Sprintf("OK: %d %s running, nothing waiting", running, pluralize("lease", running))
-	case running == 0:
-		return fmt.Sprintf("OK: 0 running, %d waiting", waiting)
-	default:
-		return fmt.Sprintf("OK: %d running, %d waiting", running, waiting)
-	}
-}
-
-// headlineRule evaluates the 7 headline rules in strict precedence order (pinned rule 5),
-// returning plain (unescaped by the caller) display text; any untrusted substring is
-// escaped by hand with html.EscapeString before being woven in.
-func headlineRule(health *contractv1.Health, status *contractv1.Status, statusErrCode string, period string) (tone, text string) {
 	// Rule 1: database not writable.
-	if health != nil && health.Status == contractv1.HealthStatusFailing {
-		return "red", "FAILING: database not writable"
-	}
+	case health != nil && health.Status == contractv1.HealthStatusFailing:
+		state, tone, text = headlineStateFailing, "red", "FAILING: database not writable"
 	// Rule 2: recovering / starting.
-	if status != nil && status.Recovering {
-		return "amber", "RECOVERING: grants wait for slice checks"
-	}
-	if status == nil && statusErrCode == "daemon_recovering" {
-		return "amber", "STARTING: daemon is starting, try again shortly"
-	}
+	case status != nil && status.Recovering:
+		state, tone, text = headlineStateRecovering, "amber", "RECOVERING: grants wait for slice checks"
+	case status == nil && statusErrCode == "daemon_recovering":
+		state, tone, text = headlineStateStarting, "amber", "STARTING: daemon is starting, try again shortly"
 	// Rule 3: GPU used outside a lease.
-	if status != nil {
+	case status != nil && len(status.Capacity.GPU.Scan.Unleased) > 0:
 		unleased := status.Capacity.GPU.Scan.Unleased
-		if len(unleased) > 0 {
-			first := unleased[0]
-			t := fmt.Sprintf("ALERT: GPU used outside a lease by %s (pid %d)", html.EscapeString(first.Comm), first.Pid)
-			if len(unleased) > 1 {
-				t += fmt.Sprintf(" (+%d more)", len(unleased)-1)
-			}
-			return "red", t
+		first := unleased[0]
+		t := fmt.Sprintf("ALERT: GPU used outside a lease by %s (pid %d)", first.Comm, first.Pid)
+		if len(unleased) > 1 {
+			t += fmt.Sprintf(" (+%d more)", len(unleased)-1)
 		}
-	}
+		state, tone, text = headlineStateGPUAlert, "red", t
 	// Rule 4: degraded health check.
-	if health != nil && health.Status == contractv1.HealthStatusDegraded {
-		return "amber", "DEGRADED: " + degradedReasons(health.Checks)
-	}
+	case health != nil && health.Status == contractv1.HealthStatusDegraded:
+		state, tone, text = headlineStateDegraded, "amber", "DEGRADED: "+degradedReasons(health.Checks)
 	// Rule 5: a lease or slice outlived its lease.
-	if status != nil {
-		drainingN := 0
-		for _, l := range status.Leases {
-			if l.State == contractv1.LeaseStateDraining {
-				drainingN++
-			}
-		}
-		if drainingN > 0 {
-			return "amber", fmt.Sprintf("WARNING: %d %s ended but processes still run", drainingN, pluralize("lease", drainingN))
-		}
-		if populated := populatedUnleasedSlices(status); len(populated) > 0 {
-			return "amber", fmt.Sprintf("WARNING: %s unmanaged lease slice still running", html.EscapeString(string(populated[0].Unit)))
-		}
-	}
+	case status != nil && drainingCount(status.Leases) > 0:
+		n := drainingCount(status.Leases)
+		state, tone, text = headlineStateWarning, "amber", fmt.Sprintf("WARNING: %d %s ended but processes still run", n, pluralize("lease", n))
+	case status != nil && len(populatedUnleasedSlices(status)) > 0:
+		unit := populatedUnleasedSlices(status)[0].Unit
+		state, tone, text = headlineStateWarning, "amber", fmt.Sprintf("WARNING: %s unmanaged lease slice still running", string(unit))
 	// Rule 6: a class is paused.
-	if status != nil {
-		var paused []string
-		for _, pe := range pauseOrder {
-			for _, sw := range status.Switches {
-				if sw.Key == pe.key && sw.Value == 1 {
-					paused = append(paused, pe.name)
-				}
-			}
-		}
-		if len(paused) > 0 {
-			return "amber", "PAUSED: " + strings.Join(paused, ", ")
-		}
-	}
+	case status != nil && len(pausedClasses(status)) > 0:
+		state, tone, text = headlineStatePaused, "amber", "PAUSED: "+strings.Join(pausedClasses(status), ", ")
 	// Rule 7: OK, with an optional longest-wait note.
-	if status != nil {
-		running, waiting := 0, 0
-		for _, l := range status.Leases {
-			switch l.State {
-			case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-				running++
-			case contractv1.LeaseStateQueued:
-				waiting++
-			default:
-			}
+	case status != nil:
+		running, waiting := leaseCounts(status.Leases)
+		switch {
+		case running == 0 && waiting == 0:
+			text = "OK: idle, nothing running or waiting"
+		case waiting == 0:
+			text = fmt.Sprintf("OK: %d %s running, nothing waiting", running, pluralize("lease", running))
+		case running == 0:
+			text = fmt.Sprintf("OK: 0 running, %d waiting", waiting)
+		default:
+			text = fmt.Sprintf("OK: %d running, %d waiting", running, waiting)
 		}
-		parts := []string{okBaseClause(running, waiting)}
 		if waiting > 0 {
-			if note := longestWait(status.Leases).note(); note != "" {
-				parts = append(parts, note)
+			if w := longestWait(status.Leases); w.found {
+				reason := ""
+				if w.reason != "" {
+					reason = reasonShortLabel(w.reason)
+				}
+				text += " (" + joinNonEmpty(", ", "longest "+formatDurationMs(w.ms), reason) + ")"
 			}
 		}
-		return "green", strings.Join(parts, " ")
+		state, tone = headlineStateOK, "green"
+	default:
+		state, tone, text = headlineStateUnknown, "amber", "UNKNOWN: status unavailable"
 	}
-	return "amber", "UNKNOWN: status unavailable"
-}
 
-// buildHeadline evaluates the 7 headline rules (pinned rule 5) and always appends the
-// non-zero summary warning/alert suffix, summed across host, groups and other.
-func buildHeadline(health *contractv1.Health, status *contractv1.Status, statusErrCode string, summary *contractv1.Summary, period string) (tone string, text template.HTML) {
-	tone, t := headlineRule(health, status, statusErrCode, period)
+	parts := []string{text}
 	if warnings, alerts := summaryTotals(summary); warnings > 0 || alerts > 0 {
-		t += fmt.Sprintf(" — %d %s, %d %s in last %s",
-			warnings, pluralize("warning", warnings), alerts, pluralize("alert", alerts), period)
+		parts = append(parts, fmt.Sprintf(" — %d %s, %d %s in last %s",
+			warnings, pluralize("warning", warnings), alerts, pluralize("alert", alerts), period))
 	}
-	return tone, template.HTML(t)
+	return headline{State: state, Tone: tone, Parts: parts}
 }
 
 func gib(mib int) float64 { return float64(mib) / 1024 }
@@ -834,7 +845,7 @@ func buildIncompleteNotice(summary *contractv1.Summary) string {
 }
 
 // groupRow is one history-table row. Name is the row's identity and always sits in the
-// first, never-hidden cell (K-26); Tenant is secondary, optional context.
+// first, never-hidden cell; Tenant is secondary, optional context.
 type groupRow struct {
 	Name, Tenant                             string
 	LeasesText                               string

@@ -250,7 +250,6 @@ func (h *handler) serveIndex(w http.ResponseWriter, r *http.Request, period stri
 		return contractv1.Decode("summary.schema.json", b)
 	})
 
-	tone, text := buildHeadline(health, st.val, st.errCode, summary, period)
 	instanceFull, startedAgo, startedAtRaw := buildHeaderMeta(health, now)
 	running, waiting, waitingMoreN := buildRunningWaiting(st.val, now)
 	notable, notableMoreN := buildNotable(summary, st.val)
@@ -259,8 +258,7 @@ func (h *handler) serveIndex(w http.ResponseWriter, r *http.Request, period stri
 	data := pageData{
 		Period:           period,
 		PeriodLinks:      periodLinks(period),
-		HeadlineTone:     tone,
-		HeadlineText:     text,
+		Headline:         buildHeadline(health, st.val, st.errCode, summary, period),
 		HealthError:      healthErr,
 		StatusError:      st.errText,
 		MetricsError:     metricsErr,
