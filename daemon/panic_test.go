@@ -28,6 +28,7 @@ type testClock struct {
 	boot     time.Duration
 	timers   map[*testTimer]struct{}
 	timerSig chan struct{}
+	held     bool
 }
 
 type testTimer struct {
@@ -96,6 +97,13 @@ func (c *testClock) Advance(d time.Duration) {
 	defer c.mu.Unlock()
 	c.wall = c.wall.Add(d)
 	c.boot += d
+	c.fireDueLocked()
+}
+
+func (c *testClock) fireDueLocked() {
+	if c.held {
+		return
+	}
 	for ft := range c.timers {
 		if ft.deadline <= c.boot {
 			ft.done = true
@@ -103,6 +111,22 @@ func (c *testClock) Advance(d time.Duration) {
 			delete(c.timers, ft)
 		}
 	}
+}
+
+// HoldTimers suppresses timer firing (Advance and newly armed due TimerAt calls) until
+// ReleaseTimers, so a test can advance the boot clock without racing a writer wake-up.
+func (c *testClock) HoldTimers() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.held = true
+}
+
+// ReleaseTimers resumes firing and signals any timer already due.
+func (c *testClock) ReleaseTimers() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.held = false
+	c.fireDueLocked()
 }
 
 func (c *testClock) StepWall(d time.Duration) {
@@ -126,7 +150,7 @@ func (c *testClock) TimerAt(deadline time.Duration) clock.Timer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ft := &testTimer{c: c, deadline: deadline, ch: make(chan struct{})}
-	if deadline <= c.boot {
+	if !c.held && deadline <= c.boot {
 		ft.done = true
 		close(ft.ch)
 		return ft

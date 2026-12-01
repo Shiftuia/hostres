@@ -144,19 +144,35 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return code
 }
 
-func parseRunArgs(args []string, stderr io.Writer) (contractv1.LeaseRequest, int, bool, []string, error) {
-	req := contractv1.LeaseRequest{RequestID: "run"}
+// RunFlagValues are the bound destinations for NewRunFlagSet's flags.
+type RunFlagValues struct {
+	class, gpu, label         *string
+	cpu, mem                  *int
+	maxHold, waitTimeout, ttl *int
+	scope                     *bool
+}
+
+// NewRunFlagSet builds hostres run's flag set, shared by argument parsing and command help.
+func NewRunFlagSet(stderr io.Writer) (*flag.FlagSet, *RunFlagValues) {
 	flags := flag.NewFlagSet("hostres run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	class := flags.String("class", "work", "lease class")
-	flags.IntVar(&req.CPUTokens, "cpu", 1, "CPU tokens")
-	flags.IntVar(&req.MemMiB, "mem", 0, "memory in MiB")
-	gpu := flags.String("gpu", "none", "GPU need")
-	maxHold := flags.Int("max-hold", 0, "declared maximum hold in seconds")
-	waitTimeout := flags.Int("wait-timeout", 0, "wait timeout in seconds")
-	ttl := flags.Int("ttl", enum.DefaultTTLSeconds, "session TTL in seconds")
-	label := flags.String("label", "", "lease holder label")
-	scope := flags.Bool("scope", false, "launch in an interactive systemd scope")
+	v := &RunFlagValues{}
+	v.class = flags.String("class", "work", "lease class")
+	v.cpu = flags.Int("cpu", 1, "CPU tokens")
+	v.mem = flags.Int("mem", 0, "memory in MiB")
+	v.gpu = flags.String("gpu", "none", "GPU need")
+	v.maxHold = flags.Int("max-hold", 0, "declared maximum hold in seconds")
+	v.waitTimeout = flags.Int("wait-timeout", 0, "wait timeout in seconds")
+	v.ttl = flags.Int("ttl", enum.DefaultTTLSeconds, "session TTL in seconds")
+	v.label = flags.String("label", "", "lease holder label")
+	v.scope = flags.Bool("scope", false, "keeps the caller's environment in scope mode, "+
+		"or starts service mode with a clean environment plus the grant's HOSTRES_* and thread variables")
+	return flags, v
+}
+
+func parseRunArgs(args []string, stderr io.Writer) (contractv1.LeaseRequest, int, bool, []string, error) {
+	req := contractv1.LeaseRequest{RequestID: "run"}
+	flags, v := NewRunFlagSet(stderr)
 	separator := slices.Index(args, "--")
 	if separator < 0 || separator+1 == len(args) || args[separator+1] == "" {
 		return req, 0, false, nil, errors.New("usage: hostres run [lease flags] -- <cmd> [args...]")
@@ -164,19 +180,20 @@ func parseRunArgs(args []string, stderr io.Writer) (contractv1.LeaseRequest, int
 	if err := flags.Parse(args[:separator]); err != nil {
 		return req, 0, false, nil, err
 	}
-	if flags.NArg() != 0 || *ttl < enum.MinTTLSeconds || *ttl > enum.MaxTTLSeconds {
+	if flags.NArg() != 0 || *v.ttl < enum.MinTTLSeconds || *v.ttl > enum.MaxTTLSeconds {
 		return req, 0, false, nil, fmt.Errorf("unexpected argument before -- or TTL outside %d–%d", enum.MinTTLSeconds, enum.MaxTTLSeconds)
 	}
-	req.Class = contractv1.Class(*class)
-	req.GPU = contractv1.GPU(*gpu)
+	req.CPUTokens, req.MemMiB = *v.cpu, *v.mem
+	req.Class = contractv1.Class(*v.class)
+	req.GPU = contractv1.GPU(*v.gpu)
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "max-hold":
-			req.MaxHoldS = maxHold
+			req.MaxHoldS = v.maxHold
 		case "wait-timeout":
-			req.WaitTimeoutS = waitTimeout
+			req.WaitTimeoutS = v.waitTimeout
 		case "label":
-			value := contractv1.Label(*label)
+			value := contractv1.Label(*v.label)
 			req.HolderLabel = &value
 		}
 	})
@@ -184,7 +201,7 @@ func parseRunArgs(args []string, stderr io.Writer) (contractv1.LeaseRequest, int
 	if err == nil {
 		_, err = contractv1.Decode("lease-request.schema.json", body)
 	}
-	return req, *ttl, *scope, args[separator+1:], err
+	return req, *v.ttl, *v.scope, args[separator+1:], err
 }
 
 func prepareCommand(lease *client.Lease, grantSlice any, argv, env []string, scope bool) (*exec.Cmd, string, error) {

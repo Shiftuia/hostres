@@ -2,15 +2,10 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/Shiftuia/hostres/cli"
-	"github.com/Shiftuia/hostres/daemon"
 )
 
 func main() {
@@ -18,40 +13,49 @@ func main() {
 }
 
 func run() int {
-	if len(os.Args) < 2 {
-		_, _ = fmt.Fprintln(os.Stderr, "usage: hostres <daemon|run|exec|status|metrics|pause|resume|switch|revoke> ...")
-		return cli.ExitUsage
+	commands := commandTable()
+	if err := validateCommands(commands); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "hostres:", err)
+		return 1
 	}
-	if os.Args[1] == "run" {
-		return cli.Run(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
-	switch os.Args[1] {
-	case "daemon":
-		if len(os.Args) != 2 {
-			_, _ = fmt.Fprintln(os.Stderr, "usage: hostres daemon")
-			return cli.ExitUsage
-		}
-		if err := runDaemon(ctx); err != nil {
-			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-				return 0
-			}
-			daemon.NewLogger(os.Stderr).Error("hostres daemon failed", "err", err.Error())
-			return 1
-		}
+	args := os.Args[1:]
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		writeHelp(os.Stdout, commands)
 		return 0
-	case "status", "metrics", "pause", "resume", "switch", "revoke":
-		return cli.Operator(ctx, os.Args[1], os.Args[2:], os.Stdout, os.Stderr)
-	case "exec":
-		return cli.Exec(ctx, cli.ExecOptions{
-			Args:   os.Args[2:],
-			Env:    os.Environ(),
-			Stderr: os.Stderr,
-		})
-	default:
-		_, _ = fmt.Fprintf(os.Stderr, "hostres: unknown subcommand %q\n", os.Args[1])
-		return cli.ExitUsage
 	}
+	if args[0] == "help" {
+		if len(args) == 1 {
+			writeHelp(os.Stdout, commands)
+			return 0
+		}
+		return runCommandHelp(commands, args[1])
+	}
+	name, rest := args[0], args[1:]
+	cmd, ok := findCommand(commands, name)
+	if !ok {
+		return unknownCommand(commands, name)
+	}
+	if commandWantsHelp(cmd, rest) {
+		writeCommandHelp(os.Stdout, cmd)
+		return 0
+	}
+	return cmd.run(rest)
+}
+
+// runCommandHelp backs `hostres help <cmd>`, printing the same help as `hostres <cmd> --help`
+// and taking the same unknown-command path on stderr as a bare unknown command.
+func runCommandHelp(commands []command, name string) int {
+	cmd, ok := findCommand(commands, name)
+	if !ok {
+		return unknownCommand(commands, name)
+	}
+	writeCommandHelp(os.Stdout, cmd)
+	return 0
+}
+
+func unknownCommand(commands []command, name string) int {
+	_, _ = fmt.Fprintf(os.Stderr, "hostres: unknown command %q\n\n", name)
+	writeHelp(os.Stderr, commands)
+	return cli.ExitUsage
 }

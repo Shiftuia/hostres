@@ -8,8 +8,6 @@
 ## Known defects
 - **K-19** (minor, tooling). The doccheck path check catches an extensionless path only when its file name matches a tracked file (`retired/LICENSE` escapes). `isTest` accepts `*x.T` from any package alias. Source: kbatch verify (Opus).
 - **K-23** (medium, upgrade): phase B and live reconcile skip correction on a surviving slice whose v0.8.0 lease already has a persisted `enforcement_failed` flag. Even if the original fault is repaired, finite `MemoryHigh` can keep the lease charged and the workload throttled, with confirm still returning `503` after `reclaim_done`. Mitigation: install v0.9.0 with no active leases (enforcement_failed v0.8.0 leases cannot exist then). Source: no-memory-high review, round 1.
-- **K-24** (minor, flaky, pre-existing at fa72070): `TestR6_12_WorkerCallbackRunsDueWorkFirst` (`daemon/r6_regressions_test.go`) fails intermittently under host load; passes with `GOMAXPROCS=1`. Source: cleanup round 2 brief.
-- **K-25** (flaky, tests): `TestOrphanKeepsCapacityCharge` (acceptance/step4) passes alone in 0.2 s but failed 2 of 3 full `make check` runs under host load 30+ on 12 cores (step4 stretched to 270–334 s); timing-sensitive. Fix with K-24: wait on the observed condition, not on wall-clock budgets.
 - Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
 
 ## Not verified

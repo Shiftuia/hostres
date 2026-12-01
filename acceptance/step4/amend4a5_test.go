@@ -540,42 +540,34 @@ func TestOrphanKeepsCapacityCharge(t *testing.T) {
 
 		// Stray exits, but StopUnit fails: the slice still exists on the host, so its charge must not be dropped.
 		h.host.setFailStop(true)
-		h.host.unitExits(slice, "stray.scope")
-		mark := h.host.mark()
-		for range 2 {
-			ok2xx(t, h.heartbeat(g), "heartbeat g")
-			ok2xx(t, h.heartbeat(v), "heartbeat v")
-			h.clk.Advance(5 * time.Minute)
+		h.host.unitExitsUnseen(slice, "stray.scope")
+		reconcile := func(mark uint64) uint64 {
+			h.host.overflow()
+			return h.host.awaitCall(t, mark, "ListUnits", "", true).seq
 		}
-		stopCall := h.host.awaitCall(t, mark, "StopUnit", slice, true)
-		// Trigger a second live reconcile and wait for its ListUnits so the first reconcile's
-		// cmdApplyLiveReconcile has definitely completed on the single cgroupWorkerLoop goroutine.
-		for range 2 {
-			ok2xx(t, h.heartbeat(g), "heartbeat g")
-			ok2xx(t, h.heartbeat(v), "heartbeat v")
-			h.clk.Advance(5 * time.Minute)
+		awaitFailedStop := func(mark uint64) uint64 {
+			return h.host.awaitCallWhere(t, mark, "failed StopUnit("+slice+")", func(c sdCall) bool {
+				return c.op == "StopUnit" && c.unit == slice && c.done && c.err != nil
+			}).seq
 		}
-		h.host.awaitCall(t, stopCall.seq, "ListUnits", "", true)
+		failed := awaitFailedStop(reconcile(h.host.mark()))
+		// The worker lists units for the second reconcile only after applying the first stop result.
+		retry := reconcile(failed)
 		if _, ok := h.host.unitProps(slice); !ok {
 			t.Fatalf("orphan slice %s disappeared although StopUnit failed", slice)
 		}
 		if c := h.chargedTokens(); c != 4 {
 			t.Fatalf("charged tokens %d after failed orphan StopUnit, want 4 (blocker 1)", c)
 		}
-		if n := h.dbInt("SELECT count(*) FROM orphan_slices WHERE unit = ? AND charged = 1", slice); n != 1 {
+		if !h.orphanCharged(slice) {
 			t.Fatal("the failed StopUnit lost the durable orphan charge")
 		}
 		wantState(t, h.getLease(g, G2), "queued", "")
 
-		// Once StopUnit succeeds on the next live reconcile, the charge releases and G2 is granted.
+		// Keep the boot clock fixed through the successful retry and the following grant preparation.
+		failed = awaitFailedStop(retry)
 		h.host.setFailStop(false)
-		mark2 := h.host.mark()
-		for range 2 {
-			ok2xx(t, h.heartbeat(g), "heartbeat g")
-			ok2xx(t, h.heartbeat(v), "heartbeat v")
-			h.clk.Advance(5 * time.Minute)
-		}
-		h.host.awaitStopped(t, mark2, slice)
+		h.host.awaitStopped(t, reconcile(failed), slice)
 		h.awaitState(g, G2, "granted")
 		if n := h.dbInt("SELECT count(*) FROM orphan_slices WHERE unit = ?", slice); n != 0 {
 			t.Fatal("the durable orphan row survived successful cleanup")

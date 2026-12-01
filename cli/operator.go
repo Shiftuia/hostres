@@ -14,16 +14,32 @@ import (
 	"github.com/Shiftuia/hostres/contractv1/enum"
 )
 
-// Operator handles observability reads and audited admin operations.
-func Operator(ctx context.Context, name string, args []string, stdout, stderr io.Writer) int {
+// NewReadFlagSet builds the status/metrics flag set, shared by argument parsing and command help.
+func NewReadFlagSet(name string, stderr io.Writer) (*flag.FlagSet, *bool) {
 	flags := flag.NewFlagSet("hostres "+name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	asJSON := flags.Bool("json", false, "print the wire reply as JSON")
+	return flags, asJSON
+}
+
+// NewAdminFlagSet builds the pause/resume/switch/revoke flag set, shared by argument parsing and command help.
+func NewAdminFlagSet(name string, stderr io.Writer) (flags *flag.FlagSet, actor, reason, note *string) {
+	flags = flag.NewFlagSet("hostres "+name, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	actor = flags.String("actor", enum.ActorCLI, "audit actor")
+	reason = flags.String("reason", "operator_request", "audit reason code")
+	note = flags.String("note", "", "audit note")
+	return flags, actor, reason, note
+}
+
+// Operator handles observability reads and audited admin operations.
+func Operator(ctx context.Context, name string, args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch name {
 	case "status", "metrics":
-		err = readCommand(ctx, name, flags, args, stdout)
+		err = readCommand(ctx, name, args, stdout, stderr)
 	default:
-		err = adminCommand(ctx, name, flags, args)
+		err = adminCommand(ctx, name, args, stderr)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "hostres %s: %v\n", name, err)
@@ -32,8 +48,8 @@ func Operator(ctx context.Context, name string, args []string, stdout, stderr io
 	return enum.ExitSuccess
 }
 
-func readCommand(ctx context.Context, name string, flags *flag.FlagSet, args []string, stdout io.Writer) error {
-	asJSON := flags.Bool("json", false, "print the wire reply as JSON")
+func readCommand(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+	flags, asJSON := NewReadFlagSet(name, stderr)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -99,16 +115,14 @@ func printMetrics(stdout io.Writer, m contractv1.Metrics) error {
 	return nil
 }
 
-func adminCommand(ctx context.Context, name string, flags *flag.FlagSet, args []string) error {
+func adminCommand(ctx context.Context, name string, args []string, stderr io.Writer) error {
 	if name == "switch" {
 		if len(args) == 0 || args[0] != "set" {
 			return errors.New("usage: hostres switch set [audit flags] <key> <value>")
 		}
 		args = args[1:]
 	}
-	actor := flags.String("actor", enum.ActorCLI, "audit actor")
-	reason := flags.String("reason", "operator_request", "audit reason code")
-	note := flags.String("note", "", "audit note")
+	flags, actor, reason, note := NewAdminFlagSet(name, stderr)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}

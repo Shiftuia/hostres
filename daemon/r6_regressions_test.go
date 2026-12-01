@@ -1221,14 +1221,15 @@ func TestR6_11_SingleTenSecondPrepDeadlineAndDetachedCleanup(t *testing.T) {
 
 // R6-12: Worker callback (cmdFinishPrep) runs due work first, so an already-due session expiry beats grant commit.
 func TestR6_12_WorkerCallbackRunsDueWorkFirst(t *testing.T) {
-	h := newR6CgroupHarness(t)
+	h := newR6CgroupHarness(t, func(h *r6Harness) { h.hasGPU = false }) // no periodic GPU-scan due work to race with
 	h.mustStartCgroup()
 	_, sec := h.openClient(30) // 30 s TTL
+	ctx := context.Background()
 
 	inPrep := make(chan struct{}, 1)
 	releasePrep := make(chan struct{})
 	h.host.mu.Lock()
-	h.host.getPropsHook = func(_ context.Context, name string) (map[string]any, error, bool) {
+	h.host.getPropsHook = func(ctx context.Context, name string) (map[string]any, error, bool) {
 		if _, _, isLease := parseLeaseSliceName(name); !isLease {
 			return nil, nil, false
 		}
@@ -1236,10 +1237,23 @@ func TestR6_12_WorkerCallbackRunsDueWorkFirst(t *testing.T) {
 		case inPrep <- struct{}{}:
 		default:
 		}
-		<-releasePrep
+		select {
+		case <-releasePrep:
+		case <-ctx.Done():
+			return nil, ctx.Err(), true
+		}
 		return nil, nil, false
 	}
 	h.host.mu.Unlock()
+
+	// Age the session to 29 s one second at a time, waiting for the writer between advances so no
+	// measured writer turn ever spans an advance and mistakes it for a writer_stall (R6-12, writer_stall.go).
+	for range 29 {
+		h.clk.Advance(time.Second)
+		if err := h.d.WaitForWriter(ctx); err != nil {
+			t.Fatalf("WaitForWriter: %v", err)
+		}
+	}
 
 	subCh := make(chan map[string]any, 1)
 	go func() {
@@ -1250,8 +1264,18 @@ func TestR6_12_WorkerCallbackRunsDueWorkFirst(t *testing.T) {
 	}()
 
 	<-inPrep
-	// Advance past the 30 s session TTL while prep is paused, then immediately release prep.
-	h.clk.Advance(31 * time.Second)
+	// The submit's own writer turn may still be mid-flight when the goroutine it launched reaches
+	// the prep gate; wait for the writer again so that turn's stall measurement is already recorded
+	// against the pre-advance clock before this test moves it.
+	if err := h.d.WaitForWriter(ctx); err != nil {
+		t.Fatalf("WaitForWriter: %v", err)
+	}
+
+	// Hold timer delivery so the writer's own TTL wake-up cannot expire the session first: cmdFinishPrep,
+	// posted once prep is released below, must be the command whose due-work check finds it expired.
+	h.clk.HoldTimers()
+	defer h.clk.ReleaseTimers()
+	h.clk.Advance(time.Second) // 30 s total: exactly due, well inside the 10 s preparation budget
 	close(releasePrep)
 
 	lv := <-subCh
@@ -1260,6 +1284,16 @@ func TestR6_12_WorkerCallbackRunsDueWorkFirst(t *testing.T) {
 	}
 	if lv["state"] != "cancelled" || lv["end_reason"] != "session_expired" {
 		t.Fatalf("lease state = %v/%v, want cancelled/session_expired", lv["state"], lv["end_reason"])
+	}
+
+	var stalls int
+	if err := h.st.Read(ctx, func(tx store.Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE kind = ?", string(contractv1.KindWriterStall)).Scan(&stalls)
+	}); err != nil {
+		t.Fatalf("count writer_stall events: %v", err)
+	}
+	if stalls != 0 {
+		t.Fatalf("writer_stall events = %d, want 0", stalls)
 	}
 }
 
