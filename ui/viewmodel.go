@@ -217,6 +217,16 @@ func leaseLabelByID(leases []contractv1.LeaseView, id string) string {
 	return "another lease"
 }
 
+// leaseSourceText renders a notable event's lease as "<label> (<tenant>)", preferring the
+// summary's notable_lease_sources (K-28: covers ended leases) and falling back to live
+// status for an older summary reply that omits the additive field.
+func leaseSourceText(id string, sources contractv1.SummaryNotableLeaseSources, leases []contractv1.LeaseView) string {
+	if src, ok := sources[id]; ok {
+		return fmt.Sprintf("%s (%s)", labelOrUnlabeled(src.Label), string(src.Tenant))
+	}
+	return leaseLabelByID(leases, id)
+}
+
 func shortByStr(v *int) string {
 	if v == nil {
 		return "some"
@@ -372,19 +382,68 @@ func summaryTotals(summary *contractv1.Summary) (warnings, alerts int) {
 	return warnings, alerts
 }
 
-func longestWait(leases []contractv1.LeaseView) (ms int, reason contractv1.WaitReason) {
+// longestWaitState is the typed rule-7 longest-wait candidate: found distinguishes a
+// real zero-duration wait from no queued lease carrying a wait at all.
+type longestWaitState struct {
+	found  bool
+	ms     int
+	reason contractv1.WaitReason
+}
+
+func longestWait(leases []contractv1.LeaseView) longestWaitState {
+	var best longestWaitState
 	for _, l := range leases {
 		if l.State != contractv1.LeaseStateQueued || l.Wait == nil {
 			continue
 		}
-		if l.Wait.EligibleWaitMs > ms {
-			ms = l.Wait.EligibleWaitMs
+		if !best.found || l.Wait.EligibleWaitMs > best.ms {
+			var reason contractv1.WaitReason
 			if len(l.Wait.Reasons) > 0 {
 				reason = l.Wait.Reasons[0].Reason
 			}
+			best = longestWaitState{found: true, ms: l.Wait.EligibleWaitMs, reason: reason}
 		}
 	}
-	return ms, reason
+	return best
+}
+
+// joinNonEmpty joins the non-empty parts with sep, dropping absent ones structurally
+// instead of leaving a trailing separator.
+func joinNonEmpty(sep string, parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, sep)
+}
+
+// note renders the rule-7 "(longest Xs, reason)" headline part; the one renderer for
+// this state, omitting the reason clause rather than the duration when a reason is absent.
+func (s longestWaitState) note() string {
+	if !s.found {
+		return ""
+	}
+	reasonText := ""
+	if s.reason != "" {
+		reasonText = reasonShortLabel(s.reason)
+	}
+	return "(" + joinNonEmpty(", ", "longest "+formatDurationMs(s.ms), reasonText) + ")"
+}
+
+// okBaseClause renders the rule-7 running/waiting counts, before any longest-wait note.
+func okBaseClause(running, waiting int) string {
+	switch {
+	case running == 0 && waiting == 0:
+		return "OK: idle, nothing running or waiting"
+	case waiting == 0:
+		return fmt.Sprintf("OK: %d %s running, nothing waiting", running, pluralize("lease", running))
+	case running == 0:
+		return fmt.Sprintf("OK: 0 running, %d waiting", waiting)
+	default:
+		return fmt.Sprintf("OK: %d running, %d waiting", running, waiting)
+	}
 }
 
 // headlineRule evaluates the 7 headline rules in strict precedence order (pinned rule 5),
@@ -459,22 +518,13 @@ func headlineRule(health *contractv1.Health, status *contractv1.Status, statusEr
 			default:
 			}
 		}
-		var t string
-		switch {
-		case running == 0 && waiting == 0:
-			t = "OK: idle, nothing running or waiting"
-		case waiting == 0:
-			t = fmt.Sprintf("OK: %d %s running, nothing waiting", running, pluralize("lease", running))
-		case running == 0:
-			t = fmt.Sprintf("OK: 0 running, %d waiting", waiting)
-		default:
-			t = fmt.Sprintf("OK: %d running, %d waiting", running, waiting)
-		}
+		parts := []string{okBaseClause(running, waiting)}
 		if waiting > 0 {
-			longestMs, longestReason := longestWait(status.Leases)
-			t += fmt.Sprintf(" (longest %s, %s)", formatDurationMs(longestMs), reasonShortLabel(longestReason))
+			if note := longestWait(status.Leases).note(); note != "" {
+				parts = append(parts, note)
+			}
 		}
-		return "green", t
+		return "green", strings.Join(parts, " ")
 	}
 	return "amber", "UNKNOWN: status unavailable"
 }
@@ -759,7 +809,7 @@ func buildNotable(summary *contractv1.Summary, status *contractv1.Status) ([]not
 	for _, ev := range summary.Notable {
 		source := "host"
 		if ev.LeaseID != nil {
-			source = leaseLabelByID(leases, string(*ev.LeaseID))
+			source = leaseSourceText(string(*ev.LeaseID), summary.NotableLeaseSources, leases)
 		}
 		out = append(out, notableRow{
 			At:       string(ev.At),
@@ -783,8 +833,10 @@ func buildIncompleteNotice(summary *contractv1.Summary) string {
 	return fmt.Sprintf("This summary covers the newest %d leases, since %s.", summary.Leases, string(*summary.CoveredFrom))
 }
 
+// groupRow is one history-table row. Name is the row's identity and always sits in the
+// first, never-hidden cell (K-26); Tenant is secondary, optional context.
 type groupRow struct {
-	Tenant, Label                            string
+	Name, Tenant                             string
 	LeasesText                               string
 	WaitMedianText, WaitP95Text, WaitMaxText string
 	HoldText                                 string
@@ -829,11 +881,11 @@ func endedByReasonWords(e contractv1.EndedByReason) string {
 	return strings.Join(parts, ", ")
 }
 
-func newGroupRow(tenant, label string, leases int, waitMs *contractv1.WaitStats, holdMs *contractv1.HoldStats, ended contractv1.EndedByReason, warnings, alerts int) groupRow {
+func newGroupRow(name, tenant string, leases int, waitMs *contractv1.WaitStats, holdMs *contractv1.HoldStats, ended contractv1.EndedByReason, warnings, alerts int) groupRow {
 	median, p95, max := waitStatsParts(waitMs)
 	return groupRow{
+		Name:           name,
 		Tenant:         tenant,
-		Label:          label,
 		LeasesText:     strconv.Itoa(leases),
 		WaitMedianText: median,
 		WaitP95Text:    p95,
@@ -853,12 +905,14 @@ func buildGroups(summary *contractv1.Summary) ([]groupRow, *groupRow) {
 	}
 	out := make([]groupRow, 0, len(summary.Groups))
 	for _, g := range summary.Groups {
-		out = append(out, newGroupRow(string(g.Tenant), labelOrUnlabeled(g.Label), g.Leases, g.WaitMs, g.HoldMs, g.EndedByReason, g.Warnings, g.Alerts))
+		tenant := string(g.Tenant)
+		name := fmt.Sprintf("%s (%s)", labelOrUnlabeled(g.Label), tenant)
+		out = append(out, newGroupRow(name, tenant, g.Leases, g.WaitMs, g.HoldMs, g.EndedByReason, g.Warnings, g.Alerts))
 	}
 	var other *groupRow
 	if summary.Other != nil {
 		o := summary.Other
-		row := newGroupRow("other", fmt.Sprintf("%d other groups", o.GroupCount), o.Leases, o.WaitMs, o.HoldMs, o.EndedByReason, o.Warnings, o.Alerts)
+		row := newGroupRow(fmt.Sprintf("%d other labels", o.GroupCount), "-", o.Leases, o.WaitMs, o.HoldMs, o.EndedByReason, o.Warnings, o.Alerts)
 		other = &row
 	}
 	return out, other

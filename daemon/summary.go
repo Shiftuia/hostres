@@ -333,6 +333,7 @@ func (d *Daemon) buildSummary(ctx context.Context, period string) (contractv1.Su
 
 	hostWarnings, hostAlerts := 0, 0
 	notable := make([]contractv1.EventRecord, 0, min(len(eventRows), 50))
+	notableLeaseSources := contractv1.SummaryNotableLeaseSources{}
 	for _, er := range eventRows {
 		if er.leaseID.Valid && er.tenant.Valid {
 			g := groupOf(groups, er.tenant.String, labelPtrOf(er.label))
@@ -376,6 +377,12 @@ func (d *Daemon) buildSummary(ctx context.Context, period string) (contractv1.Su
 				rec.SessionID = &u
 			}
 			notable = append(notable, rec)
+			if er.leaseID.Valid && er.tenant.Valid {
+				notableLeaseSources[er.leaseID.String] = contractv1.NotableLeaseSource{
+					Tenant: contractv1.Tenant(er.tenant.String),
+					Label:  labelFrom(labelPtrOf(er.label)),
+				}
+			}
 		}
 	}
 
@@ -408,6 +415,9 @@ func (d *Daemon) buildSummary(ctx context.Context, period string) (contractv1.Su
 		Host:         contractv1.SummaryHost{Warnings: hostWarnings, Alerts: hostAlerts},
 		Notable:      notable,
 		NotableTotal: len(eventRows),
+	}
+	if len(notableLeaseSources) > 0 {
+		out.NotableLeaseSources = notableLeaseSources
 	}
 	if !out.Complete {
 		coveredMs := leaseCoveredFromMs
