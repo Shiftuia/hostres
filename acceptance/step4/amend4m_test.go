@@ -310,7 +310,7 @@ func TestConfirmRefusesLimitsThatDriftDuringRecovery(t *testing.T) {
 
 // INV-11
 func TestConfirmRereadsEffectiveLimitsForFirstAndReplayedSuccess(t *testing.T) {
-	for _, file := range []string{"cpu.weight", "memory.high", "memory.max"} {
+	for _, file := range []string{"cpu.weight", "memory.high", "memory.max", "memory.swap.max"} {
 		for _, mode := range []string{"first", "replay"} {
 			t.Run(file+"/"+mode, func(t *testing.T) {
 				h := newHarness(t)
