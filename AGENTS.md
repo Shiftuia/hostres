@@ -18,6 +18,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 - **The implementing run never edits `acceptance/`.** The acceptance author owns it; report a wrong test with evidence in the step result's `questions`.
 - **Host access is read-only.** Automation Ansible owns installation and persistent host configuration. Other repositories, clients included, are read-only references.
 - Deterministic tests only: inject clocks and host ports; real time is a liveness bound, never an outcome.
+- Ports and adapters: every host mechanism (systemd, cgroups, GPU inventory, clock, process table) is reached through a hostres-owned port with a fake in `make check`; clients are data and are never named in code. A client depends only on the contract (`contractv1`), never on hostres internals or its binary path.
 - The daemon never kills, freezes or signals client processes and never sets `CPUQuota` (ADR 0003).
 - Freeze `db/migrations/0001_init.sql` at the first deploy; after that only numbered forward migrations with a startup upgrade test.
 
