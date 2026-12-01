@@ -53,6 +53,7 @@ type (
 	MetricsAlerts                   = types.MetricsAlerts
 	MetricsCapacity                 = types.MetricsCapacity
 	MetricsClasses                  = types.MetricsClasses
+	NotableLeaseSource              = types.NotableLeaseSource
 	Note                            = types.Note
 	OtherSummary                    = types.OtherSummary
 	Outcome                         = types.Outcome
@@ -85,6 +86,7 @@ type (
 	StatusCapacityMem               = types.StatusCapacityMem
 	Summary                         = types.Summary
 	SummaryHost                     = types.SummaryHost
+	SummaryNotableLeaseSources      = types.SummaryNotableLeaseSources
 	SummaryPeriod                   = types.SummaryPeriod
 	SwitchKey                       = types.SwitchKey
 	SwitchRecord                    = types.SwitchRecord

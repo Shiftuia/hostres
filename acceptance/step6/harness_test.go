@@ -1045,7 +1045,7 @@ func baseHealthObj() map[string]any {
 		"mode":             "cgroup",
 		"instance_id":      fixInstanceID,
 		"recovering":       false,
-		"contract_version": map[string]any{"major": 2, "minor": 1, "patch": 0},
+		"contract_version": map[string]any{"major": 2, "minor": 2, "patch": 0},
 		"started_at":       t0Wall.Add(-3 * 24 * time.Hour).Format("2006-01-02T15:04:05.000Z"),
 		"checks": []any{
 			map[string]any{"check": "db_writable", "result": "ok"},
@@ -1064,7 +1064,7 @@ func baseStatusObj() map[string]any {
 		"mode":             "cgroup",
 		"instance_id":      fixInstanceID,
 		"boot_id":          fixBootID,
-		"contract_version": map[string]any{"major": 2, "minor": 1, "patch": 0},
+		"contract_version": map[string]any{"major": 2, "minor": 2, "patch": 0},
 		"now":              fixNow(),
 		"recovering":       false,
 		"capacity": map[string]any{

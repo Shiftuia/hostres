@@ -151,6 +151,7 @@ func TestUIHeadlineRulesAndPrecedence(t *testing.T) {
 		override  func(*fakeReadAPI)
 		wantClass string
 		wantParts []string
+		wantExact string
 		forbid    []string
 	}{
 		{
@@ -320,16 +321,17 @@ func TestUIHeadlineRulesAndPrecedence(t *testing.T) {
 			wantParts: []string{"OK: 2 leases running, nothing waiting", "4 warnings", "2 alerts", "24h"},
 		},
 		{
-			name: "rule7_running_and_waiting",
+			name: "rule7_running_and_waiting_with_summary_suffix",
 			setup: func(h, s, m, sum map[string]any) {
 				s["leases"] = []any{
 					makeSyntheticGrantedLease(1, lease1, "client-a", "work", "a", 12, 256, "none", true, nil),
 					makeSyntheticQueuedLease(2, lease2, "client-b", "work", "q1", 2, 256, "none", "mem_capacity", "mem", 256, []any{lease1}, 5*60*1000),
 					makeSyntheticQueuedLease(3, lease3, "client-b", "work", "q2", 2, 256, "none", "cpu_capacity", "cpu", 2, []any{lease1}, 14*60*1000),
 				}
+				sum["host"] = map[string]any{"warnings": 2, "alerts": 1}
 			},
 			wantClass: "headline-green",
-			wantParts: []string{"OK: 1 running, 2 waiting", "longest 14m", "CPU"},
+			wantExact: "OK: 1 running, 2 waiting (longest 14m, CPU) — 2 warnings, 1 alert in last 24h",
 		},
 		// Pairwise precedence checks:
 		{
@@ -441,6 +443,9 @@ func TestUIHeadlineRulesAndPrecedence(t *testing.T) {
 			if toneClass != tc.wantClass {
 				t.Errorf("headline tone class = %q, want %q (headline: %q)", toneClass, tc.wantClass, headlineText)
 			}
+			if tc.wantExact != "" && headlineText != tc.wantExact {
+				t.Errorf("headline = %q, want %q", headlineText, tc.wantExact)
+			}
 			for _, part := range tc.wantParts {
 				if !strings.Contains(headlineText, part) {
 					t.Errorf("headline %q missing %q", headlineText, part)
@@ -519,7 +524,7 @@ func TestUICapacityRunningAndWaitingViews(t *testing.T) {
 		for _, want := range []string{
 			testHostID,
 			"cgroup",
-			"2.1.0",
+			"2.2.0",
 			"12 / 12 tokens",
 			"<meter",
 			"available",

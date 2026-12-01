@@ -27,17 +27,16 @@ import (
 )
 
 // TestSummaryEndpointValidationAndContract covers AC-7: strict ?period= query validation on
-// client and admin sockets, 200 responses validating against summary.schema.json, and manifest 2.1.0.
+// client and admin sockets, 200 responses validating against summary.schema.json, and the manifest version.
 func TestSummaryEndpointValidationAndContract(t *testing.T) {
-	// Verify manifest version was bumped to minor 2.1.0.
 	rawManifest, err := os.ReadFile(filepath.Join(repoRoot, "contracts", "manifest.json"))
 	must(t, err)
 	var manifest struct {
 		Version struct{ Major, Minor, Patch int } `json:"version"`
 	}
 	must(t, json.Unmarshal(rawManifest, &manifest))
-	if manifest.Version.Major != 2 || manifest.Version.Minor != 1 || manifest.Version.Patch != 0 {
-		t.Errorf("contracts/manifest.json version = %d.%d.%d, want 2.1.0",
+	if manifest.Version.Major != 2 || manifest.Version.Minor != 2 || manifest.Version.Patch != 0 {
+		t.Errorf("contracts/manifest.json version = %d.%d.%d, want 2.2.0",
 			manifest.Version.Major, manifest.Version.Minor, manifest.Version.Patch)
 	}
 

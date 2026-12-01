@@ -1,7 +1,7 @@
 {
   "version": {
     "major": 2,
-    "minor": 1,
+    "minor": 2,
     "patch": 0
   },
   "schemas": {
@@ -22,7 +22,7 @@
     "v1/session-open.schema.json": "770ede39a9d4f79ba4b023689154e41a1e2d3a226c4e94c3c04b50f9b55f80d5",
     "v1/session.schema.json": "c3bbf058fae7d8caf42c4b393f20560b4b49d85eaf606964ebe5e7d00f5528fa",
     "v1/status.schema.json": "7428f879b1ad1ed296d3f40733ee453370ef46e96df4e2b8066cdd0880612ced",
-    "v1/summary.schema.json": "8a3a7cdab1ddb64bb48afe769233ab8856c07ecff68f66d248d4aeee3e2a492a",
+    "v1/summary.schema.json": "1405b79c33e22c821708a78c5cfec9ccb656a2823fdb36acc9f71ce6dc93b584",
     "v1/switch-record.schema.json": "9f03016c5026d2943ab81f2d97d80b96cd15310fd93b8549025fdd49c8cffdee",
     "v1/switch-set.schema.json": "a4d84881c28a03f32d2a51fe1f6a7a63c35e7088e4231764bd785540e8bdfb30",
     "v1/usage-summary.schema.json": "915ef3a6498538bcfe76df54268dd1ac3f678ac0c7779cffa26b1bb0854a47b8",

@@ -95,5 +95,11 @@
       }
     }
   ],
+  "notable_lease_sources": {
+    "0193a6e9-2222-7aaa-8bbb-ccccdddd0002": {
+      "tenant": "client-a",
+      "label": "render-batch"
+    }
+  },
   "notable_total": 2
 }

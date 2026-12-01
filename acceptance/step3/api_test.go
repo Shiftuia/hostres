@@ -219,8 +219,8 @@ func TestHealthAcceptsWireVersionOneWithContentVersionTwo(t *testing.T) {
 	}
 	version := obj(t, r.obj, "contract_version")
 	major, minor, patch := num(t, version, "major"), num(t, version, "minor"), num(t, version, "patch")
-	if major != 2 || minor != 1 || patch != 0 {
-		t.Errorf("health content version = %d.%d.%d, want 2.1.0", major, minor, patch)
+	if major != 2 || minor != 2 || patch != 0 {
+		t.Errorf("health content version = %d.%d.%d, want 2.2.0", major, minor, patch)
 	}
 }
 

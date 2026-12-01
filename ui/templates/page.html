@@ -22,7 +22,7 @@
 </nav>
 </header>
 
-<p class="headline headline-{{.HeadlineTone}}">{{.HeadlineText}}</p>
+<p class="headline headline-{{.Headline.Tone}}">{{range .Headline.Parts}}{{.}}{{end}}</p>
 
 {{if .IncompleteNotice}}<p class="notice">{{.IncompleteNotice}}</p>{{end}}
 
@@ -112,14 +112,14 @@
 <h3>History by tenant and label</h3>
 <div class="scroll">
 <table>
-<thead><tr><th class="opt">Tenant</th><th>Label</th><th class="num">Leases</th><th class="num">Wait median</th><th class="num opt">Wait p95</th><th class="num">Wait max</th><th>Hold</th><th>Ended as</th><th class="num">Warnings</th><th class="num">Alerts</th></tr></thead>
+<thead><tr><th>Name</th><th class="opt">Tenant</th><th class="num">Leases</th><th class="num">Wait median</th><th class="num opt">Wait p95</th><th class="num">Wait max</th><th>Hold</th><th>Ended as</th><th class="num">Warnings</th><th class="num">Alerts</th></tr></thead>
 <tbody>
-{{range .Groups}}<tr><td class="opt">{{.Tenant}}</td><td>{{.Label}}</td><td class="num">{{.LeasesText}}</td><td class="num">{{.WaitMedianText}}</td><td class="num opt">{{.WaitP95Text}}</td><td class="num">{{.WaitMaxText}}</td><td>{{.HoldText}}</td><td>{{.EndedAsText}}</td><td class="num">{{.WarningsText}}</td><td class="num">{{.AlertsText}}</td></tr>
+{{range .Groups}}<tr><td>{{.Name}}</td><td class="opt">{{.Tenant}}</td><td class="num">{{.LeasesText}}</td><td class="num">{{.WaitMedianText}}</td><td class="num opt">{{.WaitP95Text}}</td><td class="num">{{.WaitMaxText}}</td><td>{{.HoldText}}</td><td>{{.EndedAsText}}</td><td class="num">{{.WarningsText}}</td><td class="num">{{.AlertsText}}</td></tr>
 {{end}}
-{{with .OtherGroup}}<tr><td class="opt">{{.Tenant}}</td><td>{{.Label}}</td><td class="num">{{.LeasesText}}</td><td class="num">{{.WaitMedianText}}</td><td class="num opt">{{.WaitP95Text}}</td><td class="num">{{.WaitMaxText}}</td><td>{{.HoldText}}</td><td>{{.EndedAsText}}</td><td class="num">{{.WarningsText}}</td><td class="num">{{.AlertsText}}</td></tr>
+{{with .OtherGroup}}<tr><td>{{.Name}}</td><td class="opt">{{.Tenant}}</td><td class="num">{{.LeasesText}}</td><td class="num">{{.WaitMedianText}}</td><td class="num opt">{{.WaitP95Text}}</td><td class="num">{{.WaitMaxText}}</td><td>{{.HoldText}}</td><td>{{.EndedAsText}}</td><td class="num">{{.WarningsText}}</td><td class="num">{{.AlertsText}}</td></tr>
 {{end}}
-<tr><td class="opt">host</td><td>-</td><td class="num">-</td><td class="num">-</td><td class="num opt">-</td><td class="num">-</td><td>-</td><td>-</td><td class="num">{{.HistoryHostWarnings}}</td><td class="num">{{.HistoryHostAlerts}}</td></tr>
-<tr><td class="opt">total</td><td>-</td><td class="num">{{.HistoryTotalLeases}}</td><td class="num">-</td><td class="num opt">-</td><td class="num">-</td><td>-</td><td>-</td><td class="num">-</td><td class="num">-</td></tr>
+<tr><td>host</td><td class="opt">-</td><td class="num">-</td><td class="num">-</td><td class="num opt">-</td><td class="num">-</td><td>-</td><td>-</td><td class="num">{{.HistoryHostWarnings}}</td><td class="num">{{.HistoryHostAlerts}}</td></tr>
+<tr><td>total</td><td class="opt">-</td><td class="num">{{.HistoryTotalLeases}}</td><td class="num">-</td><td class="num opt">-</td><td class="num">-</td><td>-</td><td>-</td><td class="num">-</td><td class="num">-</td></tr>
 </tbody>
 </table>
 </div>
