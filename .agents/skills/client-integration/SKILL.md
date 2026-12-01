@@ -37,7 +37,7 @@ Normative: the wire contract and FR-1 to FR-27 in `docs/SPEC.md`, INV-18 and INV
 - Errors: typed HTTP status, code and lease state and reason, with `errors.Is` sentinels `ErrUnavailable`, `ErrOutcomeUnknown`, `ErrWaitTimeout`, `ErrSessionEnded`, `ErrCursorUnknown`, `ErrUnknownLease`. An event-stream read error other than the line-size limit is `io.ErrUnexpectedEOF`.
 - Outbound messages are validated against the pinned schemas; replies decode leniently. Only an unknown wait `reason` is rewritten to `unknown`; other open enums keep the daemon's string.
 - The client imports only `contractv1` and `clock` from this module.
-- `Lease.Watch` has no test yet (see `docs/status.md`).
+- `Lease.Watch` tests cover revision-by-revision delivery through the terminal view and channel closure on context cancellation.
 
 ## Retry safety
 - Proven pre-delivery dial failures retry: backoff 1 s, 2 s, 2 s (5 s total), then `ErrUnavailable`.

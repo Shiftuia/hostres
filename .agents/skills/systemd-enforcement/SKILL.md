@@ -9,6 +9,7 @@ Normative: FR-40 to FR-49, FR-66, FR-87, FR-89, INV-7, INV-9 to INV-11. Rational
 ## Slices and units
 - `res.slice` weight 400; `res-interactive.slice` 1000, `res-prod.slice` 300, `res-work.slice` 100, `res-bg.slice` `idle` (0 on D-Bus). Lease slice `res-<class>-L<32 hex>.slice` nests by dash under them.
 - A slice is right when loaded and active with `CPUWeight = clamp(tokens × 100, 1, 10000)` (100 for 0), `MemoryHigh = mem_mib` MiB and `MemoryMax = ⌈mem_mib × pct / 100⌉` MiB in bytes, both unset (`MaxUint64`) for zero memory, and the kernel files `cpu.weight`, `memory.high`, `memory.max` agree. `leases.verified_epoch` records the start whose inspection verified it.
+- Verify that D-Bus `MemorySwapMax` and cgroupfs `memory.swap.max` both read zero for every lease slice on grant, confirm, reconcile, recovery and adoption.
 - A client unit started with `Slice=` re-creates a missing slice with defaults (`CPUWeight 100`, no limits); that slice is never verified until the daemon corrects it.
 - Adapter: `go-systemd/v22` over `godbus/v5` for user-bus auth, job signals, merged Unit and Slice properties and `ErrUnitExists`. Every call honours its context.
 

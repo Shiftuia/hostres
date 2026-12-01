@@ -7,11 +7,11 @@ description: Use when diagnosing a hostres failure, alert, stuck lease, unexpect
 ## First look
 - `hostres status --json` (charges, free capacity, switches, non-terminal leases in queue order with their wait reasons, unleased slices, GPU holders, PSI), `hostres metrics --json` (per-start counters of grants, timeouts and every warning and alert kind) and `GET /v1/health` (checks `db_writable`, `dbus_reachable`, mode prerequisites, class slices, GPU scan, `recovery_done`).
 - Against the installed service, `H` = `curl -s -H 'Hostres-Contract: 1.0' --unix-socket "$XDG_RUNTIME_DIR/hostres/hostres.sock"`; e.g. `H http://hostres/v1/health`, `H --max-time 5 "http://hostres/v1/events?since=0"`.
-- Logs are JSON lines in journald (`journalctl --user -u hostres.service`), one per committed event with `epoch`, `seq`, `lease_id`, `lease_seq`, `session_id`. Host access is read-only: use the host-logs skill of the environment, never change host state.
+- Journald receives JSON logs with identifiers where applicable (`journalctl --user -u hostres.service`). The event stream is the committed event history. Use the host-logs skill for read-only diagnostics.
 - `GET /v1/leases/{id}` is the one place to read how a lease ended: `end_reason`, `waited_ms`, `wait_ms_by_reason`, `usage`, `confirmed_at`.
 
 ## Symptom → cause
-- **Everything waits `daemon_recovering`.** Phase B has not committed: D-Bus unreachable at start (5 s retries, health degraded), or the daemon restarted. Releases, closes, revokes and expiries are deferred, not lost.
+- **Recovery.** Routes return `daemon_recovering` before phase A completes. During phase B, reads, session opens, heartbeats and submits work, while grants and confirms wait and slice-dependent endings defer. Failure to dial the initial user bus exits the daemon. Phase B retries manager call failures on an established bus every 5 s.
 - **`enforcement_unavailable` on one lease.** Its preparation failed; it retries after 5 s. A try-once request ends `timed_out` with that reason instead. Look for the matching `enforcement_error {operation}`.
 - **Capacity held with nothing running.** A cleanup hold (failed preparation whose `StopUnit` is unconfirmed), a charged orphan (`orphan_slice`), a drain waiting for an empty slice (`lease_zombie` after `drain_alert_s`), or a lease-local `enforcement_failed` correction. Recovery never frees a charge; the first steady-state pass (≤ 10 s target) does.
 - **Confirm 503.** Slice unverified: re-created with defaults by a client unit, removed, replaced, or recovery pending. **Confirm 403 `not_placed`.** The caller is in the slice directory itself or outside it. **Confirm 410 or 409.** The lease ended or is not `granted`; `hostres exec` exits 77 and the payload never ran.

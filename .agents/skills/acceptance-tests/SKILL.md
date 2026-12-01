@@ -12,7 +12,8 @@ description: Use when writing, amending, running or debugging the acceptance tes
 | 2 | store, migrations, sqlc, pure policy, property oracle | `references/step2.md` |
 | 3 | slots daemon, wire API, Go client | `references/step3.md` |
 | 4 | cgroup mode on fakes, `hostres exec` | `references/step4.md` |
-| 5 | `hostres run`, admin CLI, `hostres daemon`, peer binding, `writer_stall`, realproc | `references/step5.md` |
+| 5a (landed) | `hostres run`, admin CLI, `hostres daemon`, peer binding, `writer_stall`, realproc suite | `references/step5.md` |
+| 5b (open) | Saved all-pass host realproc output, installed service with health `ok`, no-client pilot | `docs/status.md` |
 
 ## Running
 - `make check` runs everything except realproc; `make -C acceptance/step4 check` is the strict non-race latency gate (p99 < 100 ms); the root run uses `-race` with a 1 s sanity bound.
