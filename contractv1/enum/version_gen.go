@@ -6,5 +6,5 @@ package enum
 const (
 	ContractMajor = 2
 	ContractMinor = 1
-	ContractPatch = 0
+	ContractPatch = 1
 )

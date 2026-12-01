@@ -717,6 +717,14 @@ type MetricsClasses struct {
 	Work ClassMetrics `json:"work"`
 }
 
+type NotableLeaseSource struct {
+	// The lease's request.holder_label, or null for an unlabeled lease.
+	Label *Label `json:"label"`
+
+	// Tenant corresponds to the JSON schema field "tenant".
+	Tenant Tenant `json:"tenant"`
+}
+
 // Display-only operator note. Never parsed, never used in a decision.
 type Note string
 
@@ -1152,6 +1160,11 @@ type Summary struct {
 	// desc).
 	Notable []EventRecord `json:"notable"`
 
+	// Lease sources keyed by lease_id for the returned notable events whose lease
+	// rows are available, including live and ended leases. Repeated events for one
+	// lease share an entry. Omitted when there are no sources.
+	NotableLeaseSources SummaryNotableLeaseSources `json:"notable_lease_sources,omitzero"`
+
 	// Total warning and alert events counted in the window (may exceed len(notable)
 	// when more than 50).
 	NotableTotal int `json:"notable_total"`
@@ -1174,6 +1187,11 @@ type SummaryHost struct {
 	// Warnings corresponds to the JSON schema field "warnings".
 	Warnings int `json:"warnings"`
 }
+
+// Lease sources keyed by lease_id for the returned notable events whose lease rows
+// are available, including live and ended leases. Repeated events for one lease
+// share an entry. Omitted when there are no sources.
+type SummaryNotableLeaseSources map[string]NotableLeaseSource
 
 type SummaryPeriod string
 

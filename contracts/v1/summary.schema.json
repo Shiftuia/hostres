@@ -78,6 +78,14 @@
       "maxItems": 50,
       "items": { "$ref": "event.schema.json" }
     },
+    "notable_lease_sources": {
+      "description": "Lease sources keyed by lease_id for the returned notable events whose lease rows are available, including live and ended leases. Repeated events for one lease share an entry. Omitted when there are no sources.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 50,
+      "propertyNames": { "$ref": "common.schema.json#/$defs/lease_id" },
+      "additionalProperties": { "$ref": "#/$defs/notable_lease_source" }
+    },
     "notable_total": {
       "description": "Total warning and alert events counted in the window (may exceed len(notable) when more than 50).",
       "type": "integer",
@@ -93,6 +101,22 @@
     }
   ],
   "$defs": {
+    "notable_lease_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenant", "label"],
+      "properties": {
+        "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
+        "label": {
+          "description": "The lease's request.holder_label, or null for an unlabeled lease.",
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/label" },
+            { "type": "null" }
+          ],
+          "goJSONSchema": { "type": "*Label", "nillable": true }
+        }
+      }
+    },
     "ended_by_reason": {
       "description": "Count of counted terminal leases by end_reason; absent key = 0. Keys match common.schema.json $defs/end_reason.",
       "type": "object",

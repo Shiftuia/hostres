@@ -519,7 +519,7 @@ func TestUICapacityRunningAndWaitingViews(t *testing.T) {
 		for _, want := range []string{
 			testHostID,
 			"cgroup",
-			"2.1.0",
+			"2.1.1",
 			"12 / 12 tokens",
 			"<meter",
 			"available",
