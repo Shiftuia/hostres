@@ -21,7 +21,10 @@ import (
 )
 
 const (
-	systemdUnsetUint64          = uint64(math.MaxUint64)
+	systemdUnsetUint64 = uint64(math.MaxUint64)
+	// leaseSliceSwapMax disables swap on every lease slice: unreclaimable overflow at MemoryMax
+	// triggers a local OOM instead of paging out.
+	leaseSliceSwapMax           = uint64(0)
 	prepBoundMs                 = int64(10_000)
 	prepInspectReserveMs        = int64(2_000)
 	prepRetryDelayMs            = int64(5_000)
@@ -213,6 +216,7 @@ func computeExpectedSliceProps(cpuTokens int, memMiB int64, memMaxPct int) expec
 		{Name: "CPUWeight", Value: cw},
 		{Name: "MemoryHigh", Value: mhBytes},
 		{Name: "MemoryMax", Value: mmBytes},
+		{Name: "MemorySwapMax", Value: leaseSliceSwapMax},
 	}
 	return expectedSliceProps{
 		cpuWeight:   cw,
@@ -252,6 +256,7 @@ func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSl
 			{Name: "CPUWeight", Value: cw},
 			{Name: "MemoryHigh", Value: mhBytes},
 			{Name: "MemoryMax", Value: mmBytes},
+			{Name: "MemorySwapMax", Value: leaseSliceSwapMax},
 		},
 	}
 }

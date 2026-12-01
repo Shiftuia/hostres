@@ -4,12 +4,7 @@ Update this file in the commit that changes it; history lives in git.
 
 ## Next
 
-1. **v0.8.0 candidate (FR-98).** Implement swap-free lease slices against these tests.
-
-   1. `TestLeaseGrantSwapLimit` and `TestReclaimedLeaseSliceSwapLimit` require `MemorySwapMax=0` for new and reclaimed cgroup slices, including zero-memory leases. Slots grants create no slice.
-   2. `TestRealLeaseMemoryOOM` checks zero swap under pressure and a measured lease OOM ending in `released/client_release` with outcome `failure`. Run it through the realproc gate on an eligible host.
-
-   Keep edits out of `acceptance/`, `tools/`, testdata/ and `contracts/`. Never run agent CLIs. Get three green `make check` runs with `GOFLAGS=-count=1` and a short `TMPDIR`.
+1. **v0.8.0 candidate (FR-98).** Swap-free lease slices are implemented: `expectedSlicePropsForLease` and `computeExpectedSliceProps` (`daemon/cgroup.go`) add `MemorySwapMax=0` to every lease slice's `StartTransientUnit`/`SetUnitProperties` call, new or reclaimed, including zero-memory leases (slots grants still create no slice). Proved by `TestLeaseGrantSwapLimit` and `TestReclaimedLeaseSliceSwapLimit`; three green `make check` runs with `GOFLAGS=-count=1`. `TestRealLeaseMemoryOOM` still needs the realproc gate on an eligible host: see Not verified.
 2. **Install and pilot (step 5b).** Delete any database an earlier build created (contract 2.0.0 amended `db/migrations/0001_init.sql` in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Close the Not verified rows owned by 5b.
 3. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
 4. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
@@ -31,6 +26,7 @@ Update this file in the commit that changes it; history lives in git.
 | Kill matrix on the installed service: SIGKILL with live work. | During `hostres run -- sleep 120`, `systemctl --user kill --signal=SIGKILL hostres.service`; the service returns, the lease stays charged, `reclaim_done` appears and the release has measured usage. | 5b (proposed) |
 | Reboot and user-manager restart reset (FR-61); fakes only. | Reboot, or restart the user manager, with a live lease: `daemon_started.reset_cause` is set and the lease expires `host_reboot` with a reset receipt. | Ф2 exit (proposed) |
 | Memory throttle warning under real pressure; fakes only. | `hostres run --mem 64 -- <command holding about 80 MiB>` produces `lease_mem_throttled`. | 5b (proposed) |
+| Real swap-off lease OOM (FR-98); fakes only. `go test -tags realproc ./acceptance/step5/realproc/` refused on this host: a pilot `hostres daemon` already serves `$XDG_RUNTIME_DIR/hostres`. | `make realproc` shows `TestRealLeaseMemoryOOM` PASS with no hostres daemon already serving. | 5b (proposed) |
 | Daemon footprint target: RSS under 50 MB and under 1 % of one core with 50 non-terminal leases (not a requirement). A private slots-mode daemon with 50 queued `hostres run` clients used 0.67 % (22.7 % before the long-poll fix); cgroup mode and RSS are unmeasured. | `systemctl --user status hostres.service` with 50 queued leases. | 5b (proposed) |
 | Unit failure alert through `OnFailure=automation-alert@%n`. | Make the installed unit fail on purpose and see the notification arrive. | 5b |
 | Warning and alert delivery through a client that reads events. | Cause one warning on the host and see it arrive through that client's notify path. | first client |
