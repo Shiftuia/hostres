@@ -13,6 +13,8 @@ Update this file in the commit that changes it; history lives in git.
 
 ## Known defects
 - **K-19** (minor, tooling): doccheck nits left after the K-14 fix: the path check catches an extensionless path only when its file name matches a tracked file (`retired/LICENSE` escapes); `isTest` accepts `*x.T` from any package alias. Source: kbatch verify (Opus).
+- **K-21** (low, docs): the systemd-enforcement skill omits the FR-98 swap checks (D-Bus `MemorySwapMax`, cgroupfs `memory.swap.max`); status should say confirm relies on prior slice verification and rereads cgroupfs on each call. Source: swap-off verify r2.
+- **K-22** (low, tests): two pre-existing queries in `daemon/r7_regressions_test.go` (384, 472) use SQL `LIKE`, which the no-pattern-matching rule forbids. Source: swap-off verify r2.
 - Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
 
 ## Not verified
