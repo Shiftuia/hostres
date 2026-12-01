@@ -1,8 +1,8 @@
 {
   "version": {
     "major": 2,
-    "minor": 1,
-    "patch": 1
+    "minor": 2,
+    "patch": 0
   },
   "schemas": {
     "v1/common.schema.json": "8a0a0b900b80860be942e4caa9eb3a372b3771ffc3746098851896abff006368",

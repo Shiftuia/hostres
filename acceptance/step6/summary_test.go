@@ -35,8 +35,8 @@ func TestSummaryEndpointValidationAndContract(t *testing.T) {
 		Version struct{ Major, Minor, Patch int } `json:"version"`
 	}
 	must(t, json.Unmarshal(rawManifest, &manifest))
-	if manifest.Version.Major != 2 || manifest.Version.Minor != 1 || manifest.Version.Patch != 1 {
-		t.Errorf("contracts/manifest.json version = %d.%d.%d, want 2.1.1",
+	if manifest.Version.Major != 2 || manifest.Version.Minor != 2 || manifest.Version.Patch != 0 {
+		t.Errorf("contracts/manifest.json version = %d.%d.%d, want 2.2.0",
 			manifest.Version.Major, manifest.Version.Minor, manifest.Version.Patch)
 	}
 

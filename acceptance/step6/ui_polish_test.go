@@ -104,6 +104,11 @@ func TestUIHeadlineWithZeroEligibleWait(t *testing.T) {
 				t.Fatalf("submit waiter: %d %s", r.status, r.raw)
 			}
 			if tc.pause {
+				page := doUI(t, h.uiCli, http.MethodGet, "/ui/", nil, nil)
+				tone, headline, ok := extractHeadline(page.body)
+				if page.status != http.StatusOK || !ok || tone != "headline-amber" || headline != "PAUSED: work" {
+					t.Fatalf("paused page = %d, headline %q (%s), want 200 and PAUSED: work (headline-amber)", page.status, headline, tone)
+				}
 				h.clk.Advance(30 * time.Second)
 				setPause(0)
 			}
