@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +26,75 @@ import (
 	"github.com/Shiftuia/hostres/contractv1/enum"
 	"github.com/Shiftuia/hostres/store"
 )
+
+func TestLeaseGrantSwapLimit(t *testing.T) {
+	for _, mode := range []contractv1.Mode{contractv1.ModeCgroup, contractv1.ModeSlots} {
+		for _, mem := range []int{0, 128} {
+			t.Run(fmt.Sprintf("%s/%dMiB", mode, mem), func(t *testing.T) {
+				h := newR6CgroupHarness(t)
+				h.cfg.Mode = mode
+				var mu sync.Mutex
+				starts := make(map[string][]UnitProperty)
+				h.host.startHook = func(_ context.Context, name string, props []UnitProperty, _ chan<- string) (bool, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					starts[name] = slices.Clone(props)
+					return false, nil
+				}
+				h.mustStartCgroup()
+				_, secret := h.openClient(300)
+				code, view := h.submitLeaseJSON(secret, map[string]any{
+					"request_id": "lease-memory", "class": "work", "cpu_tokens": 1, "mem_mib": mem, "gpu": "none",
+				})
+				grant, ok := view["grant"].(map[string]any)
+				if code != http.StatusCreated || view["state"] != "granted" || !ok {
+					t.Fatalf("submit: HTTP %d state %v, want 201 and a grant", code, view["state"])
+				}
+
+				mu.Lock()
+				defer mu.Unlock()
+				if mode == contractv1.ModeSlots {
+					if grant["slice"] != nil || len(starts) != 0 {
+						t.Errorf("slots grant slice = %v with %d transient unit starts, want nil and zero starts", grant["slice"], len(starts))
+					}
+					return
+				}
+				slice, _ := grant["slice"].(string)
+				props, ok := starts[slice]
+				if !ok {
+					t.Fatalf("no StartTransientUnit call for grant slice %q", slice)
+				}
+				assertLeaseSwapLimit(t, props)
+			})
+		}
+	}
+}
+
+func TestReclaimedLeaseSliceSwapLimit(t *testing.T) {
+	for _, mem := range []int64{0, 128} {
+		t.Run(fmt.Sprintf("%dMiB", mem), func(t *testing.T) {
+			lease := store.Lease{
+				MemMib:     mem,
+				MemHighMib: sql.NullInt64{Int64: mem, Valid: mem > 0},
+				MemMaxMib:  sql.NullInt64{Int64: mem * 3 / 2, Valid: mem > 0},
+			}
+			assertLeaseSwapLimit(t, expectedSlicePropsForLease(lease, 200).props)
+		})
+	}
+}
+
+func assertLeaseSwapLimit(t *testing.T, props []UnitProperty) {
+	t.Helper()
+	for _, prop := range props {
+		if prop.Name == "MemorySwapMax" {
+			if got, ok := prop.Value.(uint64); !ok || got != 0 {
+				t.Errorf("MemorySwapMax = %v (%T), want uint64(0)", prop.Value, prop.Value)
+			}
+			return
+		}
+	}
+	t.Error("MemorySwapMax missing from lease slice properties, want uint64(0)")
+}
 
 func TestSliceNameParseAndPath(t *testing.T) {
 	id := "0193a5c0-0000-7000-8000-00000000cafe"
@@ -140,12 +211,13 @@ func (m *miniCgroupHost) StartTransientUnit(_ context.Context, name, _ string, p
 		return 0, ErrUnitExists
 	}
 	pm := map[string]any{
-		"ActiveState":  "active",
-		"LoadState":    "loaded",
-		"FragmentPath": "",
-		"CPUWeight":    uint64(100),
-		"MemoryHigh":   uint64(math.MaxUint64),
-		"MemoryMax":    uint64(math.MaxUint64),
+		"ActiveState":   "active",
+		"LoadState":     "loaded",
+		"FragmentPath":  "",
+		"CPUWeight":     uint64(100),
+		"MemoryHigh":    uint64(math.MaxUint64),
+		"MemoryMax":     uint64(math.MaxUint64),
+		"MemorySwapMax": uint64(math.MaxUint64),
 	}
 	for _, p := range props {
 		pm[p.Name] = p.Value
@@ -170,7 +242,7 @@ func (m *miniCgroupHost) writeLimitsLocked(dir string, pm map[string]any) {
 	if cw, ok := uint64Prop(pm, "CPUWeight"); ok {
 		m.cgFiles[dir+"/cpu.weight"] = fmt.Sprintf("%d\n", cw)
 	}
-	for prop, file := range map[string]string{"MemoryHigh": "memory.high", "MemoryMax": "memory.max"} {
+	for prop, file := range map[string]string{"MemoryHigh": "memory.high", "MemoryMax": "memory.max", "MemorySwapMax": "memory.swap.max"} {
 		if v, ok := uint64Prop(pm, prop); ok {
 			if v == systemdUnsetUint64 {
 				m.cgFiles[dir+"/"+file] = "max\n"

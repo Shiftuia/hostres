@@ -1,14 +1,16 @@
 # hostres status
 
 ## Next
-1. **Install and pilot (step 5b).** Recreate an expendable pre-v0.7.0 pilot database if present (`db/migrations/0001_init.sql` changed in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Save the all-pass host realproc output and close the Not verified rows owned by 5b.
-2. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
-3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
-4. Clean up retired review and G, L, R, X and K ids where present in code comments, preserving the rationale. Update schema descriptions at the source and regenerate. Touch the frozen migration only with a schema change.
-5. Remove regex exclusions from `.golangci.yml`. Give generated SQL its own lint config and fix acceptance diagnostics at the source.
+1. **v0.8.0 (FR-98) install.** Tagged; install through automation Ansible (`host-apply hostres`), then probe on the host that an over-limit lease ends in OOM with `memory.swap.current` at 0 (`TestRealLeaseMemoryOOM` stays under Not verified until realproc can run).
+2. **Install and pilot (step 5b).** Recreate an expendable pre-v0.7.0 pilot database if present (`db/migrations/0001_init.sql` changed in place), install `hostres.service` through automation Ansible with the owner's approval, freeze the migration at that deploy, and run the no-client pilot (status, metrics and the unleased GPU scan with no client connected). Save the all-pass host realproc output and close the Not verified rows owned by 5b.
+3. **First client.** Connect one client to the installed broker through the contract only, with warning and alert forwarding by a client that reads events, and the installed unit's failure alert. Client integration designs live in the client repositories.
+4. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core, once the owner schedules it (saved corpus findings then run as ordinary regressions in `make check`). Windowed analytics, `profile_key`, measured admission, IO delegation and interactive borrow or yield when their phases or measured needs justify them.
+5. Clean up retired review and G, L, R, X and K ids where present in code comments, preserving the rationale. Update schema descriptions at the source and regenerate. Touch the frozen migration only with a schema change.
+6. Remove regex exclusions from `.golangci.yml`. Give generated SQL its own lint config and fix acceptance diagnostics at the source.
 
 ## Known defects
 - **K-19** (minor, tooling): doccheck nits left after the K-14 fix: the path check catches an extensionless path only when its file name matches a tracked file (`retired/LICENSE` escapes); `isTest` accepts `*x.T` from any package alias. Source: kbatch verify (Opus).
+- **K-22** (low, tests): two pre-existing queries in `daemon/r7_regressions_test.go` (384, 472) use SQL `LIKE`, which the no-pattern-matching rule forbids. Source: swap-off verify r2.
 - Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
 
 ## Not verified
@@ -24,6 +26,7 @@
 | Kill matrix on the installed service: SIGKILL with live work. | During `hostres run -- sleep 120`, `systemctl --user kill --signal=SIGKILL hostres.service`; the service returns, the lease stays charged, `reclaim_done` appears and the release has measured usage. | 5b (proposed) |
 | Reboot and user-manager restart reset (FR-61); fakes only. | Reboot, or restart the user manager, with a live lease: `daemon_started.reset_cause` is set and the lease expires `host_reboot` with a reset receipt. | Ф2 exit (proposed) |
 | Memory throttle warning under real pressure; fakes only. | `hostres run --mem 64 -- <command holding about 80 MiB>` produces `lease_mem_throttled`. | 5b (proposed) |
+| Real swap-off lease OOM (FR-98); fakes only. `go test -tags realproc ./acceptance/step5/realproc/` refused on this host: a pilot `hostres daemon` already serves `$XDG_RUNTIME_DIR/hostres`. | `make realproc` shows `TestRealLeaseMemoryOOM` PASS with no hostres daemon already serving. | 5b (proposed) |
 | Daemon footprint target: RSS under 50 MB and under 1 % of one core with 50 non-terminal leases (not a requirement). A private slots-mode daemon with 50 queued `hostres run` clients used 0.67 % (22.7 % before the long-poll fix); cgroup mode and RSS are unmeasured. | `systemctl --user status hostres.service` with 50 queued leases. | 5b (proposed) |
 | Unit failure alert through `OnFailure=automation-alert@%n`. | Make the installed unit fail on purpose and see the notification arrive. | 5b |
 | Warning and alert delivery through a client that reads events. | Cause one warning on the host and see it arrive through that client's notify path. | first client |

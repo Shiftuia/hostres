@@ -52,6 +52,13 @@ var classUnits = []string{"res-interactive.slice", "res-prod.slice", "res-work.s
 func TestMain(m *testing.M) { os.Exit(runMain(m)) }
 
 func runMain(m *testing.M) int {
+	if len(os.Args) == 3 && os.Args[1] == leaseMemoryPayloadArg {
+		if err := runLeaseMemoryPayload(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	skip, err := preflight()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "realproc: refusing to run:", err)

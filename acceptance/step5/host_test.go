@@ -37,7 +37,7 @@ var selfPID = os.Getpid()
 
 var errDBusDown = errors.New("org.freedesktop.DBus.Error.NoReply: fake D-Bus is down")
 
-type fakeUnit struct{ cpuWeight, memHigh, memMax uint64 }
+type fakeUnit struct{ cpuWeight, memHigh, memMax, memSwapMax uint64 }
 
 type fakeHost struct {
 	t     *testing.T
@@ -175,6 +175,7 @@ func sliceFiles(u fakeUnit) map[string]string {
 		"cpu.weight":         strconv.FormatUint(u.cpuWeight, 10) + "\n",
 		"memory.high":        limit(u.memHigh),
 		"memory.max":         limit(u.memMax),
+		"memory.swap.max":    limit(u.memSwapMax),
 		"cpu.stat":           "usage_usec 0\nuser_usec 0\nsystem_usec 0\n",
 		"memory.peak":        "0\n",
 		"memory.current":     "0\n",
@@ -192,7 +193,7 @@ func (f *fakeHost) mkSliceLocked(name string, u fakeUnit) string {
 		if _, err := os.Stat(filepath.Join(f.root, dir)); err == nil {
 			continue
 		}
-		limits := fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset}
+		limits := fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset, memSwapMax: unset}
 		if i == len(segs)-1 {
 			limits = u
 		}
@@ -255,7 +256,7 @@ func (f *fakeHost) setPopulatedLocked(dir string) {
 func (f *fakeHost) placeUnit(slice, unit string, pid int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	def := fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset}
+	def := fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset, memSwapMax: unset}
 	if _, ok := f.units[slice]; !ok {
 		u := def
 		f.units[slice] = &u
@@ -434,6 +435,8 @@ func apply(u *fakeUnit, props []daemon.UnitProperty) {
 			u.memHigh = n
 		case "MemoryMax":
 			u.memMax = n
+		case "MemorySwapMax":
+			u.memSwapMax = n
 		}
 	}
 }
@@ -448,7 +451,7 @@ func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, _ string, pro
 	if _, ok := f.units[name]; ok {
 		return 0, fmt.Errorf("%w: %s", daemon.ErrUnitExists, name)
 	}
-	u := &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset}
+	u := &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset, memSwapMax: unset}
 	apply(u, props)
 	f.units[name] = u
 	if strings.HasSuffix(name, ".slice") {
@@ -496,7 +499,7 @@ func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, _ bool,
 	apply(u, props)
 	if dir := slicePath(name); dir != "" {
 		files := sliceFiles(*u)
-		for _, file := range []string{"cpu.weight", "memory.high", "memory.max"} {
+		for _, file := range []string{"cpu.weight", "memory.high", "memory.max", "memory.swap.max"} {
 			f.write(dir+"/"+file, files[file])
 		}
 	}
@@ -515,7 +518,7 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 		return map[string]any{"Id": name, "LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}, nil
 	}
 	out := map[string]any{"Id": name, "LoadState": "loaded", "ActiveState": "active", "SubState": "active",
-		"CPUWeight": u.cpuWeight, "MemoryHigh": u.memHigh, "MemoryMax": u.memMax}
+		"CPUWeight": u.cpuWeight, "MemoryHigh": u.memHigh, "MemoryMax": u.memMax, "MemorySwapMax": u.memSwapMax}
 	if p := slicePath(name); p != "" {
 		out["ControlGroup"] = cgRoot + "/" + p
 	}

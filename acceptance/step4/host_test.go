@@ -90,7 +90,7 @@ func (s fakeSystemd) holdInspection(ctx context.Context, name string) error {
 }
 
 type fakeUnit struct {
-	cpuWeight, memHigh, memMax uint64
+	cpuWeight, memHigh, memMax, memSwapMax uint64
 }
 
 // sdCall records the ledger positions when a fake Systemd call starts and returns.
@@ -405,14 +405,16 @@ func (f *fakeHost) mkSliceLocked(name string) string {
 		f.writeUsageLocked(dir, usage{})
 		f.cg[dir+"/cgroup.events"] = []byte("populated 0\nfrozen 0\n")
 		f.cg[dir+"/cgroup.controllers"] = []byte("cpu memory pids\n")
-		f.writeLimitsLocked(dir, fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset})
+		f.writeLimitsLocked(dir, fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset, memSwapMax: unset})
 	}
 	return p
 }
 
 func (f *fakeHost) writeLimitsLocked(dir string, u fakeUnit) {
 	f.cg[dir+"/cpu.weight"] = fmt.Appendf(nil, "%d\n", u.cpuWeight)
-	for file, limit := range map[string]uint64{"memory.high": u.memHigh, "memory.max": u.memMax} {
+	for file, limit := range map[string]uint64{
+		"memory.high": u.memHigh, "memory.max": u.memMax, "memory.swap.max": u.memSwapMax,
+	} {
 		if limit == unset {
 			f.cg[dir+"/"+file] = []byte("max\n")
 		} else {
@@ -498,7 +500,7 @@ func (f *fakeHost) placeUnitWithNotification(slice, unit string, notify bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.units[slice]; !ok {
-		f.units[slice] = &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset}
+		f.units[slice] = &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset, memSwapMax: unset}
 	}
 	dir := f.mkSliceLocked(slice)
 	f.dirs[dir+"/"+unit] = true
@@ -558,11 +560,11 @@ func (f *fakeHost) removeSliceWithNotification(slice string, notify bool) {
 	f.notifyLocked()
 }
 
-// createSlice is a slice left by an earlier attempt or another daemon start (S-3e, S-4 variant).
+// createSlice seeds a previously configured lease slice with swap disabled (S-3e, S-4 variant).
 func (f *fakeHost) createSlice(slice string, cpuWeight, memHigh, memMax uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	u := fakeUnit{cpuWeight: cpuWeight, memHigh: memHigh, memMax: memMax}
+	u := fakeUnit{cpuWeight: cpuWeight, memHigh: memHigh, memMax: memMax, memSwapMax: 0}
 	f.units[slice] = &u
 	f.writeLimitsLocked(f.mkSliceLocked(slice), u)
 	f.notifyLocked()
@@ -899,6 +901,8 @@ func (s fakeSystemd) applyLocked(u *fakeUnit, props map[string]any) {
 			dst = &u.memHigh
 		case "MemoryMax":
 			dst = &u.memMax
+		case "MemorySwapMax":
+			dst = &u.memSwapMax
 		default:
 			continue
 		}
@@ -985,7 +989,7 @@ func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, mode string, 
 		return 0, err
 	}
 	if !plan.noUnit {
-		u := &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset}
+		u := &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset, memSwapMax: unset}
 		if !plan.wrongProps {
 			s.applyLocked(u, c.props)
 		}
@@ -1140,7 +1144,7 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 	out := map[string]any{"Id": name, "LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}
 	if ok {
 		out = map[string]any{"Id": name, "LoadState": "loaded", "ActiveState": "active", "SubState": "active",
-			"CPUWeight": u.cpuWeight, "MemoryHigh": u.memHigh, "MemoryMax": u.memMax}
+			"CPUWeight": u.cpuWeight, "MemoryHigh": u.memHigh, "MemoryMax": u.memMax, "MemorySwapMax": u.memSwapMax}
 		if p := slicePath(name); p != "" {
 			out["ControlGroup"] = cgRoot + "/" + p
 		}

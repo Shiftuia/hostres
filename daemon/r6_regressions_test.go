@@ -66,10 +66,12 @@ type r6FakeHost struct {
 }
 
 type r6Unit struct {
-	cpuWeight  uint64
-	memHigh    uint64
-	memMax     uint64
-	consistsOf []string
+	cpuWeight        uint64
+	memHigh          uint64
+	memMax           uint64
+	memSwapMax       uint64
+	swapWriteBlocked bool
+	consistsOf       []string
 }
 
 func newR6FakeHost() *r6FakeHost {
@@ -162,6 +164,7 @@ func (h *r6FakeHost) createSliceLocked(name string, cw, mh, mm uint64, populated
 	h.cgFiles[dir+"/cpu.pressure"] = []byte("some avg10=0.00 avg60=0.00 avg300=0.00 total=10\n")
 	h.cgFiles[dir+"/memory.pressure"] = []byte("some avg10=0.00 avg60=0.00 avg300=0.00 total=20\n")
 	h.writeLimitsLocked(dir, cw, mh, mm)
+	h.cgFiles[dir+"/memory.swap.max"] = []byte("0\n")
 }
 
 func (h *r6FakeHost) writeLimitsLocked(dir string, cw, mh, mm uint64) {
@@ -170,11 +173,22 @@ func (h *r6FakeHost) writeLimitsLocked(dir string, cw, mh, mm uint64) {
 	}
 	h.cgFiles[dir+"/cpu.weight"] = fmt.Appendf(nil, "%d\n", cw)
 	for file, v := range map[string]uint64{"memory.high": mh, "memory.max": mm} {
-		if v == systemdUnsetUint64 {
-			h.cgFiles[dir+"/"+file] = []byte("max\n")
-		} else {
-			h.cgFiles[dir+"/"+file] = fmt.Appendf(nil, "%d\n", v)
-		}
+		h.cgFiles[dir+"/"+file] = r6MemoryLimit(v)
+	}
+}
+
+func r6MemoryLimit(v uint64) []byte {
+	if v == systemdUnsetUint64 {
+		return []byte("max\n")
+	}
+	return fmt.Appendf(nil, "%d\n", v)
+}
+
+func (h *r6FakeHost) writeSwapLimitLocked(name string, value uint64) {
+	u := h.units[name]
+	u.memSwapMax = value
+	if !u.swapWriteBlocked {
+		h.cgFiles[sliceRelPath(name)+"/memory.swap.max"] = r6MemoryLimit(value)
 	}
 }
 
@@ -240,7 +254,7 @@ func (h *r6FakeHost) StartTransientUnit(ctx context.Context, name, _ string, pro
 		return 0, ErrUnitExists
 	}
 	var cw uint64 = 100
-	mh, mm := systemdUnsetUint64, systemdUnsetUint64
+	mh, mm, swap := systemdUnsetUint64, systemdUnsetUint64, systemdUnsetUint64
 	for _, p := range props {
 		if v, ok := p.Value.(uint64); ok {
 			switch p.Name {
@@ -250,6 +264,8 @@ func (h *r6FakeHost) StartTransientUnit(ctx context.Context, name, _ string, pro
 				mh = v
 			case "MemoryMax":
 				mm = v
+			case "MemorySwapMax":
+				swap = v
 			}
 		}
 	}
@@ -262,6 +278,7 @@ func (h *r6FakeHost) StartTransientUnit(ctx context.Context, name, _ string, pro
 		pop = rule.populated
 	}
 	h.createSliceLocked(name, cw, mh, mm, pop)
+	h.writeSwapLimitLocked(name, swap)
 	if ch != nil {
 		ch <- "done"
 	}
@@ -323,6 +340,8 @@ func (h *r6FakeHost) SetUnitProperties(_ context.Context, name string, _ bool, p
 				u.memHigh = v
 			case "MemoryMax":
 				u.memMax = v
+			case "MemorySwapMax":
+				h.writeSwapLimitLocked(name, v)
 			}
 		}
 	}
@@ -349,12 +368,13 @@ func (h *r6FakeHost) GetUnitProperties(ctx context.Context, name string) (map[st
 		return map[string]any{"Id": name, "LoadState": "not-found", "ActiveState": "inactive"}, nil
 	}
 	out := map[string]any{
-		"Id":          name,
-		"LoadState":   "loaded",
-		"ActiveState": "active",
-		"CPUWeight":   u.cpuWeight,
-		"MemoryHigh":  u.memHigh,
-		"MemoryMax":   u.memMax,
+		"Id":            name,
+		"LoadState":     "loaded",
+		"ActiveState":   "active",
+		"CPUWeight":     u.cpuWeight,
+		"MemoryHigh":    u.memHigh,
+		"MemoryMax":     u.memMax,
+		"MemorySwapMax": u.memSwapMax,
 	}
 	if len(u.consistsOf) > 0 {
 		out["ConsistsOf"] = slices.Clone(u.consistsOf)

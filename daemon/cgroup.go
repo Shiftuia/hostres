@@ -21,7 +21,10 @@ import (
 )
 
 const (
-	systemdUnsetUint64          = uint64(math.MaxUint64)
+	systemdUnsetUint64 = uint64(math.MaxUint64)
+	// leaseSliceSwapMax disables swap on every lease slice: unreclaimable overflow at MemoryMax
+	// triggers a local OOM instead of paging out.
+	leaseSliceSwapMax           = uint64(0)
 	prepBoundMs                 = int64(10_000)
 	prepInspectReserveMs        = int64(2_000)
 	prepRetryDelayMs            = int64(5_000)
@@ -213,6 +216,7 @@ func computeExpectedSliceProps(cpuTokens int, memMiB int64, memMaxPct int) expec
 		{Name: "CPUWeight", Value: cw},
 		{Name: "MemoryHigh", Value: mhBytes},
 		{Name: "MemoryMax", Value: mmBytes},
+		{Name: "MemorySwapMax", Value: leaseSliceSwapMax},
 	}
 	return expectedSliceProps{
 		cpuWeight:   cw,
@@ -252,6 +256,7 @@ func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSl
 			{Name: "CPUWeight", Value: cw},
 			{Name: "MemoryHigh", Value: mhBytes},
 			{Name: "MemoryMax", Value: mmBytes},
+			{Name: "MemorySwapMax", Value: leaseSliceSwapMax},
 		},
 	}
 }
@@ -500,7 +505,8 @@ func sliceMatchesProps(props map[string]any, want expectedSliceProps) bool {
 	cw, ok1 := uint64Prop(props, "CPUWeight")
 	mh, ok2 := uint64Prop(props, "MemoryHigh")
 	mm, ok3 := uint64Prop(props, "MemoryMax")
-	return ok1 && ok2 && ok3 && cw == want.cpuWeight && mh == want.memHighByte && mm == want.memMaxByte
+	sw, ok4 := uint64Prop(props, "MemorySwapMax")
+	return ok1 && ok2 && ok3 && ok4 && cw == want.cpuWeight && mh == want.memHighByte && mm == want.memMaxByte && sw == leaseSliceSwapMax
 }
 
 // readManagerIdentity reads the systemd user manager's (pid, startTicks) from CgroupFS and ProcFS
@@ -605,7 +611,7 @@ func readSlicePopulation(cgFS fs.FS, sliceName string) (slicePopulation, error) 
 }
 
 // sliceCgroupLimitsMatch verifies that the live cgroup v2 directory enforces the expected
-// CPUWeight, MemoryHigh, and MemoryMax limits directly from cgroupfs (0018 #5).
+// CPUWeight, MemoryHigh, MemoryMax, and MemorySwapMax limits directly from cgroupfs (0018 #5).
 func sliceCgroupLimitsMatch(cgFS fs.FS, sliceName string, want expectedSliceProps) bool {
 	dir := sliceRelPath(sliceName)
 	if dir == "" || cgFS == nil {
@@ -631,7 +637,8 @@ func sliceCgroupLimitsMatch(cgFS fs.FS, sliceName string, want expectedSliceProp
 		v, perr := strconv.ParseUint(s, 10, 64)
 		return perr == nil && v == wantBytes
 	}
-	return checkMemFile("memory.high", want.memHighByte) && checkMemFile("memory.max", want.memMaxByte)
+	return checkMemFile("memory.high", want.memHighByte) && checkMemFile("memory.max", want.memMaxByte) &&
+		checkMemFile("memory.swap.max", leaseSliceSwapMax)
 }
 
 type slicePopCheck struct {
