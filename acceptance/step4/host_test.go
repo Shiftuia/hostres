@@ -570,6 +570,15 @@ func (f *fakeHost) createSlice(slice string, cpuWeight, memHigh, memMax uint64) 
 	f.notifyLocked()
 }
 
+// setMemoryHigh models an existing slice configured by an older daemon.
+func (f *fakeHost) setMemoryHigh(slice string, limit uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u := f.units[slice]
+	u.memHigh = limit
+	f.writeLimitsLocked(slicePath(slice), *u)
+}
+
 func (f *fakeHost) setUsage(slice string, u usage) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

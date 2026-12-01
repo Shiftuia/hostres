@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hostres.invalid/contracts/v1/usage-summary.schema.json",
   "title": "Usage summary of one granted lease (receipt)",
-  "description": "Read once from the lease slice when the lease ends (cgroup mode): cpu.stat, memory.peak, memory.events and the slice's cpu/memory.pressure totals. The slice is new per lease, so the totals are the lease's. There is no periodic sampling. measured=false, with every counter null and only wall_ms known, in slots mode and for a reset receipt: the slice was gone when the lease ended (host reboot or user-manager restart, or a draining slice missing at reclaim), so nothing could be read; the receipt still commits with the terminal state and its event, and the lease keeps its waits. mem_high_events > 0 means the lease was throttled above its declared memory (MemoryHigh).",
+  "description": "Read once from the lease slice when the lease ends (cgroup mode): cpu.stat, memory.peak, memory.events and the slice's cpu/memory.pressure totals. The slice is new per lease, so the totals are the lease's. There is no periodic sampling. measured=false, with every counter null and only wall_ms known, in slots mode and for a reset receipt: the slice was gone when the lease ended (host reboot or user-manager restart, or a draining slice missing at reclaim), so nothing could be read; the receipt still commits with the terminal state and its event, and the lease keeps its waits.",
   "type": "object",
   "additionalProperties": false,
   "required": ["measured", "wall_ms", "cpu_usec", "mem_peak_bytes", "cpu_pressure_some_usec", "mem_pressure_some_usec", "mem_high_events", "mem_max_events", "mem_oom_kills"],
@@ -13,7 +13,7 @@
     "mem_peak_bytes": { "description": "memory.peak.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
     "cpu_pressure_some_usec": { "description": "cpu.pressure some total (PSI stall time).", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
     "mem_pressure_some_usec": { "description": "memory.pressure some total.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
-    "mem_high_events": { "description": "memory.events high (throttling above MemoryHigh).", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
+    "mem_high_events": { "description": "The kernel memory.events high counter. It can include events recorded before an upgrade to unlimited MemoryHigh.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
     "mem_max_events": { "description": "memory.events max (allocation hit MemoryMax).", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 },
     "mem_oom_kills": { "description": "memory.events oom_kill.", "type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807 }
   },

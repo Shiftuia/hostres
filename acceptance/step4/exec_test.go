@@ -113,17 +113,18 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 
 	f := h.open("client-b", 600)
 	for _, c := range []struct {
-		class           string
-		cpu, mem        int
-		gpu             string
-		weight          int64
-		memHigh, memMax uint64
-		threads         string
+		class    string
+		cpu, mem int
+		gpu      string
+		weight   int64
+		memMax   uint64
+		threads  string
 	}{
-		{"prod", 4, 12288, "exclusive", 400, 12288 * mib, 18432 * mib, "4"},
-		{"work", 0, 1000, "none", 100, 1000 * mib, 1500 * mib, "1"},
-		{"bg", 1, 0, "none", 100, unset, unset, "1"},
+		{"prod", 4, 12288, "exclusive", 400, 18432 * mib, "4"},
+		{"work", 0, 1001, "none", 100, 1502 * mib, "1"},
+		{"bg", 1, 0, "none", 100, unset, "1"},
 	} {
+		mark := h.host.mark()
 		r := h.submit(f, leaseReq("shape-"+c.class, c.class, c.cpu, c.mem, c.gpu))
 		if r.status != http.StatusCreated || r.obj["state"] != "granted" {
 			t.Fatalf("submit that fits: %v, want 201 granted after its preparation (README pinned rule 3)", r)
@@ -140,15 +141,31 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 			env["HOSTRES_ENDPOINT"] != h.endpoint() {
 			t.Fatalf("grant env %s does not match the request and slice", dump(env))
 		}
-		if c.mem > 0 && (uint64(num(t, g, "mem_high_mib"))*mib != c.memHigh || uint64(num(t, g, "mem_max_mib"))*mib != c.memMax) {
-			t.Fatalf("grant memory limits %v/%v, want %d/%d MiB", g["mem_high_mib"], g["mem_max_mib"], c.memHigh/mib, c.memMax/mib)
+		if c.mem > 0 && (num(t, g, "mem_high_mib") != int64(c.mem) || uint64(num(t, g, "mem_max_mib"))*mib != c.memMax) {
+			t.Fatalf("grant memory fields %v/%v, want %d/%d MiB", g["mem_high_mib"], g["mem_max_mib"], c.mem, c.memMax/mib)
 		}
 		if c.mem == 0 && (g["mem_high_mib"] != nil || g["mem_max_mib"] != nil) {
 			t.Fatalf("mem_mib 0: memory limits must be null: %s", dump(g))
 		}
+		starts := h.host.callsSince(mark, "StartTransientUnit", slice)
+		if len(starts) != 1 {
+			t.Fatalf("StartTransientUnit calls for %s = %d, want one", slice, len(starts))
+		}
+		if got, sent := starts[0].props["MemoryHigh"]; sent && got != unset {
+			t.Errorf("%s StartTransientUnit MemoryHigh = %v (%T), want omitted or D-Bus uint64 infinity", slice, got, got)
+		}
 		u, ok := h.host.unitProps(slice)
-		if !ok || u.cpuWeight != uint64(c.weight) || u.memHigh != c.memHigh || u.memMax != c.memMax {
-			t.Fatalf("slice %s on the user manager: %+v, want CPUWeight %d, MemoryHigh %d, MemoryMax %d", slice, u, c.weight, c.memHigh, c.memMax)
+		if !ok || u.cpuWeight != uint64(c.weight) || u.memHigh != unset || u.memMax != c.memMax || u.memSwapMax != 0 {
+			t.Errorf("slice %s on the user manager: %+v, want CPUWeight %d, MemoryHigh=infinity, MemoryMax=%d, MemorySwapMax=0", slice, u, c.weight, c.memMax)
+		}
+		maxFile := "max"
+		if c.memMax != unset {
+			maxFile = strconv.FormatUint(c.memMax, 10)
+		}
+		for file, want := range map[string]string{"memory.high": "max", "memory.max": maxFile, "memory.swap.max": "0"} {
+			if got := h.host.cgroupFile(slice, file); got != want {
+				t.Errorf("%s %s = %q, want %q", slice, file, got, want)
+			}
 		}
 		if !h.verifiedInThisStart(L) {
 			t.Fatal("the grant commit did not record the slice verified (verified_epoch)")

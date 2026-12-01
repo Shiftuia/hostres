@@ -432,8 +432,9 @@ type LeaseRequest struct {
 	// Never enforced by killing.
 	MaxHoldS *int `json:"max_hold_s,omitzero"`
 
-	// Declared memory in MiB; MemoryHigh = mem_mib, MemoryMax = mem_mib x
-	// mem_max_pct/100.
+	// Declared memory in MiB for admission. In cgroup mode, MemoryHigh is unlimited.
+	// MemoryMax is mem_mib x mem_max_pct / 100 rounded up to a whole MiB, or
+	// unlimited when mem_mib is zero.
 	MemMiB int `json:"mem_mib"`
 
 	// RequestID corresponds to the JSON schema field "request_id".
@@ -1208,8 +1209,7 @@ type UnleasedSlice struct {
 // and for a reset receipt: the slice was gone when the lease ended (host reboot or
 // user-manager restart, or a draining slice missing at reclaim), so nothing could
 // be read; the receipt still commits with the terminal state and its event, and
-// the lease keeps its waits. mem_high_events > 0 means the lease was throttled
-// above its declared memory (MemoryHigh).
+// the lease keeps its waits.
 type UsageSummary struct {
 	// cpu.pressure some total (PSI stall time).
 	CPUPressureSomeUsec UsageSummaryCPUPressureSomeUsec `json:"cpu_pressure_some_usec"`
@@ -1221,7 +1221,8 @@ type UsageSummary struct {
 	// slice present at the end).
 	Measured bool `json:"measured"`
 
-	// memory.events high (throttling above MemoryHigh).
+	// The kernel memory.events high counter. It can include events recorded before an
+	// upgrade to unlimited MemoryHigh.
 	MemHighEvents UsageSummaryMemHighEvents `json:"mem_high_events"`
 
 	// memory.events max (allocation hit MemoryMax).
@@ -1248,7 +1249,8 @@ type UsageSummaryCPUPressureSomeUsec *int
 // cpu.stat usage_usec.
 type UsageSummaryCPUUsec *int
 
-// memory.events high (throttling above MemoryHigh).
+// The kernel memory.events high counter. It can include events recorded before an
+// upgrade to unlimited MemoryHigh.
 type UsageSummaryMemHighEvents *int
 
 // memory.events max (allocation hit MemoryMax).

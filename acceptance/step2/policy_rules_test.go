@@ -107,7 +107,7 @@ func deref(r *contractv1.EndReason) string {
 }
 
 // TestRankAndWeights: class rank interactive 0 < prod 1 < work 2 < bg 3; CPUWeight = clamp(tokens × 100, 1, 10000)
-// with 100 for a lease without tokens; MemoryHigh = mem, MemoryMax = ⌈mem × pct / 100⌉, both 0 (unset) for mem 0.
+// with 100 for a lease without tokens. The memory metadata holds the declaration and the rounded-up ceiling.
 func TestRankAndWeights(t *testing.T) {
 	for class, want := range classRank {
 		if got := policy.Rank(class); got != want {

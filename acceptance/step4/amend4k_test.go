@@ -241,8 +241,8 @@ func TestPhaseBRejectsPropertiesOfReplacedSlice(t *testing.T) {
 func wantReplacementLimits(t *testing.T, h *harness, slice string) {
 	t.Helper()
 	props, ok := h.host.unitProps(slice)
-	if !ok || props.cpuWeight != 200 || props.memHigh != 1024*mib || props.memMax != 1536*mib {
-		t.Fatalf("accepted %s with replacement limits %+v (exists=%t), want CPUWeight=200, MemoryHigh=1024 MiB and MemoryMax=1536 MiB",
+	if !ok || props.cpuWeight != 200 || props.memMax != 1536*mib {
+		t.Fatalf("accepted %s with replacement limits %+v (exists=%t), want CPUWeight=200 and MemoryMax=1536 MiB",
 			slice, props, ok)
 	}
 }

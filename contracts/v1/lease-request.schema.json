@@ -10,7 +10,7 @@
     "request_id": { "$ref": "common.schema.json#/$defs/request_id" },
     "class": { "$ref": "common.schema.json#/$defs/class" },
     "cpu_tokens": { "description": "Admission unit and CPU weight (x100). 1 token ~ 1 busy thread.", "type": "integer", "minimum": 0, "maximum": 256 },
-    "mem_mib": { "description": "Declared memory in MiB; MemoryHigh = mem_mib, MemoryMax = mem_mib x mem_max_pct/100.", "type": "integer", "minimum": 0, "maximum": 1048576 },
+    "mem_mib": { "description": "Declared memory in MiB for admission. In cgroup mode, MemoryHigh is unlimited. MemoryMax is mem_mib x mem_max_pct / 100 rounded up to a whole MiB, or unlimited when mem_mib is zero.", "type": "integer", "minimum": 0, "maximum": 1048576 },
     "gpu": { "$ref": "common.schema.json#/$defs/gpu" },
     "max_hold_s": { "description": "Declared upper bound on hold time; used for ETAs and the hold_overdue alert. Never enforced by killing.", "type": "integer", "minimum": 1, "maximum": 604800 },
     "wait_timeout_s": { "description": "null or absent = wait without bound; 0 = try once: it waits behind another request's grant preparation for at most 10 s of waited time, and once picked its own preparation (at most 10 s more) decides. Compared with the lease's waited_ms, which survives a daemon restart; a replay does not restart it. A lease in its own preparation is never timed out.", "type": ["integer", "null"], "minimum": 0, "maximum": 604800 },

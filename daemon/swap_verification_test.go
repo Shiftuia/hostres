@@ -83,10 +83,16 @@ func TestLeaseGrantCorrectsSwapOnUnitExists(t *testing.T) {
 			h.mustStartCgroup()
 			_, secret := h.openClient(300)
 			h.host.mu.Lock()
-			h.host.startHook = func(_ context.Context, name string, _ []UnitProperty, _ chan<- string) (bool, error) {
+			h.host.startHook = func(_ context.Context, name string, props []UnitProperty, _ chan<- string) (bool, error) {
 				if _, _, isLease := parseLeaseSliceName(name); isLease {
+					memHigh := systemdUnsetUint64
+					for _, prop := range props {
+						if prop.Name == "MemoryHigh" {
+							memHigh = prop.Value.(uint64)
+						}
+					}
 					h.host.mu.Lock()
-					h.host.createSliceLocked(name, 200, 128<<20, 192<<20, false)
+					h.host.createSliceLocked(name, 200, memHigh, 192<<20, false)
 					u := h.host.units[name]
 					u.memSwapMax = systemdUnsetUint64
 					u.swapWriteBlocked = scenario.blocked

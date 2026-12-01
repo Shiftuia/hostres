@@ -108,8 +108,8 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatalf("calls on L's slice %v: want start, inspect, SetUnitProperties, inspect again, then the grant", ops)
 		}
 		set := calls[2].props
-		if set["CPUWeight"] != uint64(400) || set["MemoryHigh"] != 4096*mib || set["MemoryMax"] != 6144*mib {
-			t.Fatalf("SetUnitProperties %v, want CPUWeight 400, MemoryHigh 4096 MiB, MemoryMax 6144 MiB (FR-40, FR-42)", set)
+		if set["CPUWeight"] != uint64(400) || set["MemoryHigh"] != unset || set["MemoryMax"] != 6144*mib {
+			t.Fatalf("SetUnitProperties %v, want CPUWeight 400, MemoryHigh=infinity, MemoryMax 6144 MiB", set)
 		}
 	})
 

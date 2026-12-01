@@ -79,6 +79,14 @@ func TestRunCgroup(t *testing.T) {
 	id := c.cliLease(p)
 	c.h.wantLease(id, "granted")
 	slice := leaseSlice("work", id)
+	for file, want := range map[string]string{
+		"memory.high": "max", "memory.max": strconv.Itoa(384 << 20), "memory.swap.max": "0",
+	} {
+		data, err := os.ReadFile(filepath.Join(c.h.host.root, slicePath(slice), file))
+		if got := strings.TrimSpace(string(data)); err != nil || got != want {
+			t.Errorf("running lease's %s = %q (%v), want %q", file, got, err, want)
+		}
+	}
 
 	invs := c.ctl.invocations()
 	if len(invs) != 1 {

@@ -206,10 +206,9 @@ type expectedSliceProps struct {
 func computeExpectedSliceProps(cpuTokens int, memMiB int64, memMaxPct int) expectedSliceProps {
 	cw := uint64(policy.CPUWeight(cpuTokens))
 	mhMiB, mmMiB := policy.MemLimits(memMiB, memMaxPct)
-	mhBytes := systemdUnsetUint64
+	mhBytes := systemdUnsetUint64 // ADR 0019: MemoryHigh is always unlimited; MemoryMax is the hard ceiling.
 	mmBytes := systemdUnsetUint64
 	if mhMiB > 0 {
-		mhBytes = uint64(mhMiB) * mibBytes
 		mmBytes = uint64(mmMiB) * mibBytes
 	}
 	props := []UnitProperty{
@@ -236,12 +235,11 @@ func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSl
 		cw = uint64(l.CpuWeight.Int64)
 	}
 	var mhMiB, mmMiB int64
-	mhBytes := systemdUnsetUint64
+	mhBytes := systemdUnsetUint64 // ADR 0019: MemoryHigh is always unlimited; MemoryMax is the hard ceiling.
 	mmBytes := systemdUnsetUint64
 	if l.MemHighMib.Valid && l.MemMaxMib.Valid && l.MemHighMib.Int64 > 0 {
 		mhMiB = l.MemHighMib.Int64
 		mmMiB = l.MemMaxMib.Int64
-		mhBytes = uint64(mhMiB) * mibBytes
 		mmBytes = uint64(mmMiB) * mibBytes
 	} else if l.MemMib > 0 {
 		return computeExpectedSliceProps(int(l.CpuTokens), l.MemMib, fallbackMemMaxPct)

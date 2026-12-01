@@ -9,7 +9,7 @@ Step 3's rules hold. What the fakes model (`acceptance/step4/host_test.go`): Sys
 5. **Retries.** The next preparation attempt runs 5 s later on the boot clock; a failed writer commit is never retried or rolled back in process (rule 20).
 6. **Order at a lease end.** Receipt files are read before the terminal commit; the slice is stopped after it.
 7. **Placement.** The caller is under the lease slice iff its `<pid>/cgroup` path starts with `CgroupRoot + "/" + <slice dir> + "/"`; the slice's own path is `not_placed`.
-8. **Slice right** = loaded, active, the weight and memory limits of the lease; `leases.verified_epoch` records the verifying start.
+8. **Slice right** = loaded, active, verified CPU weight and memory ceiling, unlimited `MemoryHigh` in D-Bus and `memory.high=max` in cgroupfs, and swap disabled. `leases.verified_epoch` records the verifying start.
 9. **One 10 s preparation deadline** on the injected clock covering start, job wait and inspection; the start and job wait end at 8 s, inspection and correction by 10 s; if inspection cannot finish the preparation fails closed (no grant, nothing verified, `enforcement_unavailable`, one `enforcement_error`, cleanup `StopUnit` of the empty slice); the reply does not wait for cleanup, but the capacity stays charged and no other preparation starts until it succeeds.
 10. **Manager identity** = the pid in `init.scope/cgroup.procs` and its start ticks.
 11. **Receipt** = `cpu.stat usage_usec`, `memory.peak`, `memory.events` high, max and oom_kill, `cpu.pressure` and `memory.pressure` some total; an unreadable file gives a reset receipt.

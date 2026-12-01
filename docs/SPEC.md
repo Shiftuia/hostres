@@ -133,7 +133,7 @@ A major change that a deployed client pins gets a new namespace (`v2/`) served b
 | `host_id` | hostname | hostname, ≤ 63 | on every wire record |
 | `mem_reserve_mib` | 8192 | 0–1048576 | B = MemTotal − reserve |
 | `mem_live_floor_mib` | 2048 | 0–1048576 | FR-43 live floor |
-| `mem_max_pct` | 150 | 100–400 | `MemoryMax` percentage |
+| `mem_max_pct` | 150 | 100–400 | Hard memory ceiling (% of `mem_mib`) |
 | `interactive_max_per_tenant` | 1 | 1–256 | FR-37 |
 | `gpu_lock_delay_s` | 15 | 0–86400 | slots only, FR-51 |
 | `drain_alert_s` | 300 | 0–86400 | FR-18 |
@@ -189,8 +189,8 @@ Fixed in code: class ranks and the adhoc rule, class and `res.slice` weights, th
 ### Enforcement and placement
 - **FR-40** In cgroup mode a grant is reported only after the active slice `res-<class>-L<32 hex>.slice` and its identity, properties and effective limits are verified. It has `CPUWeight = clamp(cpu_tokens × 100, 1, 10000)`, or 100 for zero tokens. A successful start normally has job result `done`; FR-48 covers an ambiguous or failed reply.
 - **FR-41** `res.slice` has `CPUWeight` 400; class slices interactive 1000, prod 300, work 100, bg `idle`; no unit created by hostres sets `CPUQuota`.
-- **FR-42** A lease with `mem_mib > 0` has `MemoryHigh = mem_mib` and `MemoryMax = ⌈mem_mib × mem_max_pct / 100⌉`; zero memory leaves both unset.
-- **FR-98** Every lease slice has `MemorySwapMax=0`. Unreclaimable overflow at `MemoryMax` triggers a local OOM.
+- **FR-42** Set `MemoryMax = ⌈mem_mib × mem_max_pct / 100⌉` MiB, or infinity for zero memory. Verify `MemoryHigh=infinity` over D-Bus and `memory.high=max` in cgroupfs. Clear finite values on adoption and recovery.
+- **FR-98** Every lease slice has `MemorySwapMax=0`. Unreclaimable overflow at `MemoryMax` must promptly trigger a local OOM.
 - **FR-43** A grant keeps total charged CPU ≤ C and charged memory ≤ B. Capacity cuts affect new grants while current holds continue. For a memory grant, live MemAvailable minus in-pass grants, the declared memory of still-charged leases granted within the previous 10 s, and the new need must stay at or above `mem_live_floor_mib`. Persist the grant's boot mark across same-boot restarts. Failed live memory reads authorize no new memory grant. The last valid total may still be reported.
 - **FR-44** The grant has `threads = max(cpu_tokens, 1)` and env with `HOSTRES_LEASE`, `HOSTRES_CPU`, `HOSTRES_MEM_MIB`, `HOSTRES_GPU`, `HOSTRES_ENDPOINT`, and in cgroup mode `HOSTRES_SLICE`. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` and `NUMEXPR_MAX_THREADS` to `threads`.
 - **FR-45** `hostres run [lease flags] -- cmd` opens a peer-bound session, acquires, runs cmd as transient service `hostres-L<32 hex>.service` in the lease slice with the env (`--scope` for interactive use), heartbeats, releases with outcome `success` (exit 0) or `failure`, and returns cmd's exit code or 128 plus its terminating signal. SIGTERM is forwarded. In service mode Ctrl-C stops the named unit and exits 130 with outcome `failure`. In scope and slots mode, the command handles terminal Ctrl-C and the wrapper waits for its exit. A service unit that exits 0 without a recorded `confirmed_at` releases `failure` and exits 77: the command never ran.

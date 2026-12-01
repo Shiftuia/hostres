@@ -184,6 +184,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 			bad := h.acquire(f, leaseReq("bad", "work", 2, 1024, "exclusive"))
 			id := str(t, bad, "lease_id")
 			slice := h.placeIn(bad, "payload.scope")
+			configured, _ := h.host.unitProps(slice)
 			caller := sliceCgroup(slice) + "/payload.scope"
 			var confirmedAt any
 			if tc.replay {
@@ -263,7 +264,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 
 			h.host.setFailSet(false)
 			h.host.setKernelLimitsStuck(slice, false)
-			h.host.skewKernelLimits(slice, fakeUnit{cpuWeight: 200, memHigh: 1024 * mib, memMax: 1536 * mib})
+			h.host.skewKernelLimits(slice, configured)
 			recheck := h.host.mark()
 			h.host.overflow() // request a fresh inspection after repairing the kernel limits
 			h.host.awaitCall(t, recheck, "GetUnitProperties", slice, true)
@@ -299,7 +300,9 @@ func TestConfirmRefusesLimitsThatDriftDuringRecovery(t *testing.T) {
 	startPhaseBRetry(t, h)
 	h.host.awaitCall(t, mark, "GetUnitProperties", bSlice, false)
 	h.awaitVerified(aID)
-	h.host.skewKernelLimits(aSlice, fakeUnit{cpuWeight: 200, memHigh: 1024 * mib, memMax: unset})
+	limits, _ := h.host.unitProps(aSlice)
+	limits.memMax = unset
+	h.host.skewKernelLimits(aSlice, limits)
 	h.host.setKernelLimitsStuck(aSlice, true)
 	resume()
 	h.awaitPhaseB()

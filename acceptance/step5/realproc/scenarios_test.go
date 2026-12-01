@@ -7,6 +7,7 @@ package realproc_test
 
 import (
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,6 +108,15 @@ func TestRealS15Step3(t *testing.T) {
 	if got, err := cgroupFile(l.slice, "memory.high"); err == nil && got != "max" {
 		t.Fatalf("re-created slice memory.high = %s, want the default", got)
 	}
+	// A finite runtime limit stands in for the previous daemon's settings during recovery.
+	if out, err := systemctl("set-property", "--runtime", l.slice, "MemoryHigh=512M"); err != nil {
+		t.Fatalf("seed the finite MemoryHigh: %v %s", err, out)
+	}
+	wantDBusMemoryHigh(t, l.slice, 512<<20)
+	h.eventually(5*time.Second, "the legacy memory.high limit in cgroupfs", func() bool {
+		got, err := cgroupFile(l.slice, "memory.high")
+		return err == nil && got == strconv.Itoa(512<<20)
+	})
 	h.ok("POST", "/v1/sessions/"+f.id+"/heartbeat", f.secret, map[string]any{})
 	h.ok("GET", "/v1/leases/"+l.id, f.secret, nil)
 
@@ -115,8 +125,9 @@ func TestRealS15Step3(t *testing.T) {
 	if !h.confirmed(l.id) {
 		t.Fatal("payload ran without confirmed_at")
 	}
+	wantDBusMemoryHigh(t, l.slice, math.MaxUint64)
 	for file, want := range map[string]string{"cpu.weight": "200",
-		"memory.high": strconv.Itoa(512 << 20), "memory.max": strconv.Itoa(768 << 20)} {
+		"memory.high": "max", "memory.max": strconv.Itoa(768 << 20)} {
 		if got, err := cgroupFile(l.slice, file); err != nil || got != want {
 			t.Errorf("%s = %q (%v), want %s", file, got, err, want)
 		}

@@ -4,11 +4,11 @@ description: Use when changing or debugging cgroup-mode enforcement, transient s
 ---
 # systemd, D-Bus and cgroup enforcement
 
-Normative: FR-40 to FR-49, FR-66, FR-87, FR-89, INV-7, INV-9 to INV-11. Rationale: ADR 0002, ADR 0006, ADR 0009.
+Normative: FR-40 to FR-49, FR-66, FR-87, FR-89, FR-98, INV-7, INV-9 to INV-11. Rationale: ADR 0002, ADR 0006, ADR 0009, ADR 0019.
 
 ## Slices and units
 - `res.slice` weight 400; `res-interactive.slice` 1000, `res-prod.slice` 300, `res-work.slice` 100, `res-bg.slice` `idle` (0 on D-Bus). Lease slice `res-<class>-L<32 hex>.slice` nests by dash under them.
-- A slice is right when loaded and active with `CPUWeight = clamp(tokens × 100, 1, 10000)` (100 for 0), `MemoryHigh = mem_mib` MiB and `MemoryMax = ⌈mem_mib × pct / 100⌉` MiB in bytes, both unset (`MaxUint64`) for zero memory, and the kernel files `cpu.weight`, `memory.high`, `memory.max` agree. `leases.verified_epoch` records the start whose inspection verified it.
+- A slice is right when loaded and active with `CPUWeight = clamp(tokens × 100, 1, 10000)` (100 for 0) and `MemoryMax = ⌈mem_mib × pct / 100⌉` MiB in bytes (`MaxUint64` for zero memory). Verify `MemoryHigh` is `MaxUint64` over D-Bus and `memory.high` is `max` in cgroupfs. Send the explicit D-Bus value on correction to clear a surviving finite limit. Verify `cpu.weight` and `memory.max` too. `leases.verified_epoch` records the start whose inspection verified it.
 - Verify that D-Bus `MemorySwapMax` and cgroupfs `memory.swap.max` both read zero for every lease slice on grant, confirm, reconcile, recovery and adoption.
 - A client unit started with `Slice=` re-creates a missing slice with defaults (`CPUWeight 100`, no limits); that slice is never verified until the daemon corrects it.
 - Adapter: `go-systemd/v22` over `godbus/v5` for user-bus auth, job signals, merged Unit and Slice properties and `ErrUnitExists`. Every call honours its context.
@@ -30,7 +30,7 @@ Normative: FR-40 to FR-49, FR-66, FR-87, FR-89, INV-7, INV-9 to INV-11. Rational
 
 ## Terminal accounting
 - Read `cpu.stat usage_usec`, `memory.peak`, `memory.events` (high, max, oom_kill), `cpu.pressure` and `memory.pressure` (some total) before the terminal commit; stop the slice only after it. Check identity and population around the read; discard counters of a replacement.
-- `memory.events` is read separately against the durable baseline set at grant; growth of `high` or `max` emits one `lease_mem_throttled` (counters, `mem_high_mib`, `memory.current`), also in a terminal transaction whose usage read failed. Reconcile, phase B and post-overflow rescans set a baseline only when none exists.
+- `memory.events` is read separately against the durable baseline set at grant. Growth of `high` or `max` emits one `lease_mem_throttled` (counters, declared `mem_high_mib`, `memory.current`), also in a terminal transaction whose usage read failed. An upgraded slice can retain earlier `high` counts. Reconcile, phase B and post-overflow rescans set a baseline only when none exists.
 
 ## CLI placement
 - `hostres exec -- cmd` confirms `HOSTRES_LEASE` at `HOSTRES_ENDPOINT`, then runs cmd as its child (it stays the unit's first process), forwards SIGTERM, and returns cmd's status or 128 + signal so systemd reports signal deaths as failures. Exits: 2 bad argv or lease env, 77 a 4xx confirm, 69 unavailable for 30 s.

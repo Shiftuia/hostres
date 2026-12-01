@@ -26,7 +26,7 @@ import (
 
 const (
 	cgRoot    = "/user.slice/user-1000.slice/user@1000.service" // daemon.Options.CgroupRoot
-	unset     = uint64(math.MaxUint64)                          // systemd's "not set"
+	unset     = uint64(math.MaxUint64)                          // D-Bus infinity, rendered as max by cgroupfs
 	bootID    = "6a1c2f60-2b1e-4c5f-9a3d-1f2e3d4c5b6a"
 	mgrPID    = 1201
 	mgrTicks  = 4400
@@ -422,23 +422,30 @@ func (s fakeSystemd) deliver(ch chan<- string) {
 	}()
 }
 
-func apply(u *fakeUnit, props []daemon.UnitProperty) {
+func apply(u *fakeUnit, props []daemon.UnitProperty) error {
+	next := *u
 	for _, p := range props {
-		n, ok := p.Value.(uint64)
-		if !ok {
-			continue
-		}
+		var limit *uint64
 		switch p.Name {
 		case "CPUWeight":
-			u.cpuWeight = n
+			limit = &next.cpuWeight
 		case "MemoryHigh":
-			u.memHigh = n
+			limit = &next.memHigh
 		case "MemoryMax":
-			u.memMax = n
+			limit = &next.memMax
 		case "MemorySwapMax":
-			u.memSwapMax = n
+			limit = &next.memSwapMax
+		default:
+			continue
 		}
+		n, ok := p.Value.(uint64)
+		if !ok {
+			return fmt.Errorf("systemd property %s has type %T, want D-Bus uint64", p.Name, p.Value)
+		}
+		*limit = n
 	}
+	*u = next
+	return nil
 }
 
 func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, _ string, props []daemon.UnitProperty, ch chan<- string) (int, error) {
@@ -452,7 +459,9 @@ func (s fakeSystemd) StartTransientUnit(ctx context.Context, name, _ string, pro
 		return 0, fmt.Errorf("%w: %s", daemon.ErrUnitExists, name)
 	}
 	u := &fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset, memSwapMax: unset}
-	apply(u, props)
+	if err := apply(u, props); err != nil {
+		return 0, err
+	}
 	f.units[name] = u
 	if strings.HasSuffix(name, ".slice") {
 		f.mkSliceLocked(name, *u)
@@ -496,7 +505,9 @@ func (s fakeSystemd) SetUnitProperties(ctx context.Context, name string, _ bool,
 	if !ok {
 		return errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
 	}
-	apply(u, props)
+	if err := apply(u, props); err != nil {
+		return err
+	}
 	if dir := slicePath(name); dir != "" {
 		files := sliceFiles(*u)
 		for _, file := range []string{"cpu.weight", "memory.high", "memory.max", "memory.swap.max"} {

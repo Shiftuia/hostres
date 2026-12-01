@@ -3,14 +3,19 @@
 package realproc_test
 
 import (
+	"context"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/Shiftuia/hostres/adapters/systemd"
 )
 
 const leaseMemoryPayloadArg = "--lease-memory-payload"
@@ -66,18 +71,24 @@ func TestRealLeaseMemoryOOM(t *testing.T) {
 			t.Fatalf("%s = %q (%v), want %q", file, got, err, want)
 		}
 	}
+	wantDBusMemoryHigh(t, l.slice, math.MaxUint64)
+	checkFile("memory.high", "max")
 	checkFile("memory.max", strconv.Itoa(192<<20))
 	checkFile("memory.swap.max", "0")
 	checkFile("memory.swap.current", "0")
 
-	// Sample the live slice with anonymous pages resident above MemoryHigh, before the OOM ends it.
+	// Confirm that resident tmpfs data is not using swap before allowing the write to exceed the ceiling.
 	_, err = gate.Write([]byte{1})
 	must(t, err)
-	await("memory pressure checkpoint", func() bool { return exists(checkpoint) })
+	await("tmpfs write checkpoint", func() bool { return exists(checkpoint) })
 	checkFile("memory.swap.max", "0")
 	checkFile("memory.swap.current", "0")
+	deadline := time.Now().Add(30 * time.Second)
 	_, err = gate.Write([]byte{1})
 	must(t, err)
+	h.eventually(time.Until(deadline), "a recorded oom_kill during the over-limit tmpfs write", func() bool {
+		return h.dbInt("SELECT coalesce((SELECT mem_oom_kills FROM usage_receipts WHERE lease_id = ?), 0)", l.id) > 0
+	})
 	select {
 	case <-done:
 	case <-time.After(wait):
@@ -93,37 +104,52 @@ func TestRealLeaseMemoryOOM(t *testing.T) {
 	if got := h.dbInt("SELECT coalesce(mem_max_events, 0) FROM usage_receipts WHERE lease_id = ?", l.id); got < 1 {
 		t.Errorf("receipt recorded %d memory.max events, want at least one", got)
 	}
-	if got := h.dbInt("SELECT coalesce(mem_oom_kills, 0) FROM usage_receipts WHERE lease_id = ?", l.id); got < 1 {
-		t.Errorf("receipt recorded %d lease OOM kills, want at least one", got)
+}
+
+func wantDBusMemoryHigh(t *testing.T, slice string, want uint64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	conn, err := systemd.DialUser(ctx)
+	must(t, err)
+	defer conn.Close()
+	props, err := conn.GetUnitProperties(ctx, slice)
+	must(t, err)
+	if got := props["MemoryHigh"]; got != want {
+		t.Fatalf("D-Bus MemoryHigh = %v (%T), want uint64(%d)", got, got, want)
 	}
 }
 
 func runLeaseMemoryPayload(checkpoint string) error {
 	const (
-		checkpointBytes = 160 << 20
-		totalBytes      = 256 << 20
+		checkpointMiB = 96
+		totalMiB      = 480
 	)
-	memory, err := syscall.Mmap(-1, 0, totalBytes, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	// memfd uses the kernel's tmpfs without relying on the host's /dev/shm mount size.
+	fd, err := unix.MemfdCreate("lease-tmpfs", unix.MFD_CLOEXEC)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = syscall.Munmap(memory) }()
-	pageSize := os.Getpagesize()
-	touchPages := func(pages []byte) error {
+	file := os.NewFile(uintptr(fd), "lease-tmpfs")
+	defer func() { _ = file.Close() }()
+	block := make([]byte, 1<<20)
+	writeMiB := func(count int) error {
 		var gate [1]byte
 		if _, err := io.ReadFull(os.Stdin, gate[:]); err != nil {
 			return err
 		}
-		for offset := 0; offset < len(pages); offset += pageSize {
-			pages[offset] = 1
+		for range count {
+			if _, err := file.Write(block); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-	if err := touchPages(memory[:checkpointBytes]); err != nil {
+	if err := writeMiB(checkpointMiB); err != nil {
 		return err
 	}
 	if err := os.WriteFile(checkpoint, nil, 0o600); err != nil {
 		return err
 	}
-	return touchPages(memory[checkpointBytes:])
+	return writeMiB(totalMiB - checkpointMiB)
 }

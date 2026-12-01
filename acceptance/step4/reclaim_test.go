@@ -333,8 +333,8 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		if !has(h.getLease(f, L), "confirmed_at") {
 			t.Fatal("no confirmed_at after the 200")
 		}
-		if u, _ := h.host.unitProps(slice); u.cpuWeight != 200 || u.memHigh != 4096*mib || u.memMax != 6144*mib {
-			t.Fatalf("slice after phase B %+v, want CPUWeight 200, MemoryHigh 4096 MiB, MemoryMax 6144 MiB", u)
+		if u, _ := h.host.unitProps(slice); u.cpuWeight != 200 || u.memHigh != unset || u.memMax != 6144*mib {
+			t.Fatalf("slice after phase B %+v, want CPUWeight 200, MemoryHigh=infinity, MemoryMax 6144 MiB", u)
 		}
 	})
 
@@ -382,7 +382,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		if n := len(eventsOf(h.eventsSince(before), "lease_confirm_denied", L)); n != 0 {
 			t.Fatal("lease_confirm_denied for an unverified slice")
 		}
-		if u, _ := h.host.unitProps(slice); u.cpuWeight != 200 || u.memHigh != 4096*mib {
+		if u, _ := h.host.unitProps(slice); u.cpuWeight != 200 || u.memHigh != unset || u.memMax != 6144*mib {
 			t.Fatalf("slice after the live rule %+v, want its properties corrected", u)
 		}
 	})

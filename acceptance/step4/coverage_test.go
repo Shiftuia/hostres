@@ -121,7 +121,7 @@ func TestMemThrottledOnce(t *testing.T) {
 	p := obj(t, ev, "payload")
 	if ev["severity"] != "warning" || ev["session_id"] != f.id || num(t, p, "mem_high_events") != 3 || num(t, p, "mem_max_events") != 0 ||
 		num(t, p, "mem_oom_kills") != 0 || num(t, p, "mem_high_mib") != 1024 || num(t, p, "mem_current_bytes") != int64(1100*mib) {
-		t.Fatalf("lease_mem_throttled %s, want a warning with the slice's counters, MemoryHigh 1024 MiB, memory.current", dump(ev))
+		t.Fatalf("lease_mem_throttled %s, want a warning with the slice's counters, declared 1024 MiB, and memory.current", dump(ev))
 	}
 	h.host.bumpMemEvents(slice, 9, 2, 0, int64(1200*mib))
 	h.status() // the second growth is handled before this call (pinned rule 4)
