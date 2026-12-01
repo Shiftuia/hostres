@@ -211,12 +211,13 @@ func (m *miniCgroupHost) StartTransientUnit(_ context.Context, name, _ string, p
 		return 0, ErrUnitExists
 	}
 	pm := map[string]any{
-		"ActiveState":  "active",
-		"LoadState":    "loaded",
-		"FragmentPath": "",
-		"CPUWeight":    uint64(100),
-		"MemoryHigh":   uint64(math.MaxUint64),
-		"MemoryMax":    uint64(math.MaxUint64),
+		"ActiveState":   "active",
+		"LoadState":     "loaded",
+		"FragmentPath":  "",
+		"CPUWeight":     uint64(100),
+		"MemoryHigh":    uint64(math.MaxUint64),
+		"MemoryMax":     uint64(math.MaxUint64),
+		"MemorySwapMax": uint64(math.MaxUint64),
 	}
 	for _, p := range props {
 		pm[p.Name] = p.Value
@@ -241,7 +242,7 @@ func (m *miniCgroupHost) writeLimitsLocked(dir string, pm map[string]any) {
 	if cw, ok := uint64Prop(pm, "CPUWeight"); ok {
 		m.cgFiles[dir+"/cpu.weight"] = fmt.Sprintf("%d\n", cw)
 	}
-	for prop, file := range map[string]string{"MemoryHigh": "memory.high", "MemoryMax": "memory.max"} {
+	for prop, file := range map[string]string{"MemoryHigh": "memory.high", "MemoryMax": "memory.max", "MemorySwapMax": "memory.swap.max"} {
 		if v, ok := uint64Prop(pm, prop); ok {
 			if v == systemdUnsetUint64 {
 				m.cgFiles[dir+"/"+file] = "max\n"
