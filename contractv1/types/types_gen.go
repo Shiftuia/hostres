@@ -85,6 +85,37 @@ const DaemonPayloadResetCauseManagerRestarted DaemonPayloadResetCause = "manager
 const DaemonPayloadResetCauseNewBoot DaemonPayloadResetCause = "new_boot"
 const DaemonPayloadResetCauseNone DaemonPayloadResetCause = "none"
 
+// Count of counted terminal leases by end_reason; absent key = 0. Keys match
+// common.schema.json $defs/end_reason.
+type EndedByReason struct {
+	// ClassNotAllowed corresponds to the JSON schema field "class_not_allowed".
+	ClassNotAllowed *int `json:"class_not_allowed,omitzero"`
+
+	// ClientCancel corresponds to the JSON schema field "client_cancel".
+	ClientCancel *int `json:"client_cancel,omitzero"`
+
+	// ClientRelease corresponds to the JSON schema field "client_release".
+	ClientRelease *int `json:"client_release,omitzero"`
+
+	// HostReboot corresponds to the JSON schema field "host_reboot".
+	HostReboot *int `json:"host_reboot,omitzero"`
+
+	// Infeasible corresponds to the JSON schema field "infeasible".
+	Infeasible *int `json:"infeasible,omitzero"`
+
+	// OperatorRevoke corresponds to the JSON schema field "operator_revoke".
+	OperatorRevoke *int `json:"operator_revoke,omitzero"`
+
+	// SessionClosed corresponds to the JSON schema field "session_closed".
+	SessionClosed *int `json:"session_closed,omitzero"`
+
+	// SessionExpired corresponds to the JSON schema field "session_expired".
+	SessionExpired *int `json:"session_expired,omitzero"`
+
+	// WaitTimeout corresponds to the JSON schema field "wait_timeout".
+	WaitTimeout *int `json:"wait_timeout,omitzero"`
+}
+
 // unix:///abs/path/to/socket or http://host:port (Ф6).
 type Endpoint string
 
@@ -272,6 +303,32 @@ type GrantMemHighMiB *int
 
 type GrantMemMaxMiB *int
 
+type GroupSummary struct {
+	// Alerts corresponds to the JSON schema field "alerts".
+	Alerts int `json:"alerts"`
+
+	// EndedByReason corresponds to the JSON schema field "ended_by_reason".
+	EndedByReason EndedByReason `json:"ended_by_reason"`
+
+	// HoldMs corresponds to the JSON schema field "hold_ms".
+	HoldMs *HoldStats `json:"hold_ms"`
+
+	// request.holder_label, or null for unlabeled leases.
+	Label *Label `json:"label"`
+
+	// Leases corresponds to the JSON schema field "leases".
+	Leases int `json:"leases"`
+
+	// Tenant corresponds to the JSON schema field "tenant".
+	Tenant Tenant `json:"tenant"`
+
+	// WaitMs corresponds to the JSON schema field "wait_ms".
+	WaitMs *WaitStats `json:"wait_ms"`
+
+	// Warnings corresponds to the JSON schema field "warnings".
+	Warnings int `json:"warnings"`
+}
+
 // status = ok when every applicable check passes; degraded when the daemon serves
 // requests but a check fails (for example D-Bus down in cgroup mode: requests wait
 // with enforcement_unavailable; the daemon never switches to slots mode); failing
@@ -356,6 +413,16 @@ type HeartbeatResponse struct {
 
 	// Session TTL in seconds, as negotiated at open; heartbeat every ttl_s/3.
 	TTLS int `json:"ttl_s"`
+}
+
+// Nearest-rank hold duration statistics in milliseconds over counted leases with a
+// usage receipt.
+type HoldStats struct {
+	// Max corresponds to the JSON schema field "max".
+	Max int `json:"max"`
+
+	// Median corresponds to the JSON schema field "median".
+	Median int `json:"median"`
 }
 
 type HostID string
@@ -652,6 +719,29 @@ type MetricsClasses struct {
 
 // Display-only operator note. Never parsed, never used in a decision.
 type Note string
+
+type OtherSummary struct {
+	// Alerts corresponds to the JSON schema field "alerts".
+	Alerts int `json:"alerts"`
+
+	// EndedByReason corresponds to the JSON schema field "ended_by_reason".
+	EndedByReason EndedByReason `json:"ended_by_reason"`
+
+	// Number of distinct (tenant, label) groups folded into this remainder row.
+	GroupCount int `json:"group_count"`
+
+	// HoldMs corresponds to the JSON schema field "hold_ms".
+	HoldMs *HoldStats `json:"hold_ms"`
+
+	// Leases corresponds to the JSON schema field "leases".
+	Leases int `json:"leases"`
+
+	// WaitMs corresponds to the JSON schema field "wait_ms".
+	WaitMs *WaitStats `json:"wait_ms"`
+
+	// Warnings corresponds to the JSON schema field "warnings".
+	Warnings int `json:"warnings"`
+}
 
 type Outcome string
 
@@ -1016,6 +1106,82 @@ type StatusCapacityMem struct {
 	TotalMiB int `json:"total_mib"`
 }
 
+// Read-time period summary over [now - period, now] inclusive on the wall clock
+// (display only; a wall-clock step moves only the window). A lease counts when
+// ended_at lies in the window (terminal leases only; live leases appear in GET
+// /v1/status). Groups are keyed by (tenant, label) where label is
+// request.holder_label (null means unlabeled), ordered by leases descending, then
+// label ascending (null last), then tenant ascending, capped at 50 groups with the
+// rest aggregated into other. wait_ms covers waited_ms over counted leases except
+// rejected; hold_ms covers receipt held_ms over counted leases with a usage
+// receipt. Percentiles use nearest-rank on sorted values: v[ceil(p*n) - 1] with
+// median = p50 (lower median for even n). Warning and alert events in the window
+// are attributed to the lease's (tenant, label) group via lease_id (live or
+// ended), else to host. notable holds up to 50 warning and alert events newest
+// first (at desc, seq desc). Scans are capped at 100000 leases and 10000 notable
+// events; exceeding either sets complete=false and covered_from to the earliest
+// timestamp covered.
+type Summary struct {
+	// True when neither the lease scan cap (100000) nor the notable-event scan cap
+	// (10000) was exceeded.
+	Complete bool `json:"complete"`
+
+	// Earliest timestamp covered when complete is false; null when complete is true.
+	CoveredFrom *Timestamp `json:"covered_from"`
+
+	// From corresponds to the JSON schema field "from".
+	From Timestamp `json:"from"`
+
+	// Up to 50 (tenant, label) groups ordered by leases desc, label asc (null last),
+	// tenant asc.
+	Groups []GroupSummary `json:"groups"`
+
+	// Warning and alert events in the window with no lease_id.
+	Host SummaryHost `json:"host"`
+
+	// HostID corresponds to the JSON schema field "host_id".
+	HostID HostID `json:"host_id"`
+
+	// InstanceID corresponds to the JSON schema field "instance_id".
+	InstanceID UUID `json:"instance_id"`
+
+	// Total terminal leases counted in the window across all groups.
+	Leases int `json:"leases"`
+
+	// Up to 50 warning and alert events in the window, newest first (at desc, seq
+	// desc).
+	Notable []EventRecord `json:"notable"`
+
+	// Total warning and alert events counted in the window (may exceed len(notable)
+	// when more than 50).
+	NotableTotal int `json:"notable_total"`
+
+	// Now corresponds to the JSON schema field "now".
+	Now Timestamp `json:"now"`
+
+	// Aggregated remainder when more than 50 groups exist; null otherwise.
+	Other *OtherSummary `json:"other"`
+
+	// Summary window length.
+	Period SummaryPeriod `json:"period"`
+}
+
+// Warning and alert events in the window with no lease_id.
+type SummaryHost struct {
+	// Alerts corresponds to the JSON schema field "alerts".
+	Alerts int `json:"alerts"`
+
+	// Warnings corresponds to the JSON schema field "warnings".
+	Warnings int `json:"warnings"`
+}
+
+type SummaryPeriod string
+
+const SummaryPeriodA1H SummaryPeriod = "1h"
+const SummaryPeriodA24H SummaryPeriod = "24h"
+const SummaryPeriodA30D SummaryPeriod = "30d"
+const SummaryPeriodA7D SummaryPeriod = "7d"
+
 type SwitchKey string
 
 const SwitchKeyCPUCapacityTokens SwitchKey = "cpu_capacity_tokens"
@@ -1303,6 +1469,19 @@ type WaitMsByReason struct {
 
 	// ReservedForEarlier corresponds to the JSON schema field "reserved_for_earlier".
 	ReservedForEarlier *int `json:"reserved_for_earlier,omitzero"`
+}
+
+// Nearest-rank wait duration statistics in milliseconds over non-rejected counted
+// leases.
+type WaitStats struct {
+	// Max corresponds to the JSON schema field "max".
+	Max int `json:"max"`
+
+	// Median corresponds to the JSON schema field "median".
+	Median int `json:"median"`
+
+	// P95 corresponds to the JSON schema field "p95".
+	P95 int `json:"p95"`
 }
 
 // Computed from live state after each scheduler pass. Every field is always

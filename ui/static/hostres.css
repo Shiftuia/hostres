@@ -1,0 +1,80 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 1rem;
+  background: #fff;
+  color: #111;
+}
+
+.headline {
+  font-weight: bold;
+  padding: 0.5rem;
+  border-radius: 4px;
+}
+
+.headline-red {
+  background: #fde2e1;
+  color: #7a0000;
+}
+
+.headline-amber {
+  background: #fff3cd;
+  color: #7a5600;
+}
+
+.headline-green {
+  background: #e3f6e5;
+  color: #0a5a1a;
+}
+
+.periods .period {
+  margin-right: 0.5rem;
+}
+
+.periods .active {
+  font-weight: bold;
+}
+
+.scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th, td {
+  border-bottom: 1px solid #ccc;
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+}
+
+td.num, th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+p.block-error {
+  color: #7a0000;
+}
+
+p.notice {
+  color: #555;
+  font-style: italic;
+}
+
+@media (max-width: 600px) {
+  body {
+    margin: 0.25rem;
+    font-size: 0.9rem;
+  }
+
+  .opt {
+    display: none;
+  }
+
+  th, td {
+    padding: 0.15rem 0.3rem;
+  }
+}

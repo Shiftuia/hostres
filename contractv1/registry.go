@@ -53,6 +53,7 @@ func buildDecoderMap(lenient bool) map[string]boundedDecoder {
 		"session-open.schema.json":       makeBoundedDecoder[SessionOpen]("session-open.schema.json", lenient),
 		"session.schema.json":            makeBoundedDecoder[SessionView]("session.schema.json", lenient),
 		"status.schema.json":             makeBoundedDecoder[Status]("status.schema.json", lenient),
+		"summary.schema.json":            makeBoundedDecoder[Summary]("summary.schema.json", lenient),
 		"switch-record.schema.json":      makeBoundedDecoder[SwitchRecord]("switch-record.schema.json", lenient),
 		"switch-set.schema.json":         makeBoundedDecoder[SwitchSet]("switch-set.schema.json", lenient),
 		"usage-summary.schema.json":      makeBoundedDecoder[UsageSummary]("usage-summary.schema.json", lenient),

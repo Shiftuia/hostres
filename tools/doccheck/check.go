@@ -16,9 +16,10 @@ import (
 )
 
 // specMaxBytes started as the spec's size when the layout migration landed
-// (48382 bytes) plus 10 %; it grew for the contract gate, routing exception and
-// long-poll failure rules. Raise it deliberately, in the commit whose text needs it.
-const specMaxBytes = 53600
+// (48382 bytes) plus 10 %; it grew for the contract gate, routing exception,
+// long-poll failure rules, read-only UI and period summaries (ADR 0021).
+// Raise it deliberately, in the commit whose text needs it.
+const specMaxBytes = 55700
 
 const (
 	adrMaxLines              = 25

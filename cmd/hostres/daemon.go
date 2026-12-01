@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -15,8 +16,10 @@ import (
 	"github.com/Shiftuia/hostres/adapters/pidfd"
 	"github.com/Shiftuia/hostres/adapters/procfs"
 	"github.com/Shiftuia/hostres/adapters/systemd"
+	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/daemon"
+	"github.com/Shiftuia/hostres/ui"
 )
 
 func runDaemon(ctx context.Context) error {
@@ -53,6 +56,11 @@ func runDaemon(ctx context.Context) error {
 	}
 	defer func() { _ = pids.Close() }()
 	opts := daemon.Options{ProcFS: proc, PidWatcher: pids, Logger: daemon.NewLogger(os.Stderr)}
+	var d *daemon.Daemon
+	readProxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.ReadHandler().ServeHTTP(w, r)
+	})
+	opts.UIHandler = ui.New(readProxy, clock.Real())
 	if cfg.Mode == contractv1.ModeCgroup {
 		conn, err := systemd.DialUser(context.WithoutCancel(ctx))
 		if err != nil {
@@ -69,7 +77,7 @@ func runDaemon(ctx context.Context) error {
 		opts.CgroupFS, opts.CgroupRoot = cgroupfs.Open(dir), root
 	}
 
-	d, err := daemon.New(cfg, opts)
+	d, err = daemon.New(cfg, opts)
 	if err != nil {
 		return err
 	}

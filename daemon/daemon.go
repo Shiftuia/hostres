@@ -40,6 +40,9 @@ const (
 	defaultHTTPWriteTimeout      = 10 * time.Second
 	defaultSSEWriteTimeout       = 5 * time.Second
 	defaultSSEPageSize           = 128
+
+	uiConcurrencyCap = 2
+	uiRenderDeadline = 3 * time.Second
 )
 
 // Daemon is the hostres resource broker daemon.
@@ -74,6 +77,9 @@ type Daemon struct {
 	adminLn   net.Listener
 	clientSrv *http.Server
 	adminSrv  *http.Server
+	uiLn      net.Listener
+	uiSrv     *http.Server
+	uiSem     chan struct{}
 
 	cmdCh               chan writerReq
 	writerProbe         chan struct{}
@@ -207,6 +213,10 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		verifiedRescanGen:   make(map[string]uint64),
 		notifyCh:            make(chan struct{}),
 		dbWritable:          true,
+		uiSem:               make(chan struct{}, uiConcurrencyCap),
+	}
+	for range uiConcurrencyCap {
+		d.uiSem <- struct{}{}
 	}
 	d.notifyMem = d.newMemCheck()
 	return d, nil
@@ -925,10 +935,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 			close(d.stopCh)
 		})
 		d.srvMu.Lock()
-		cSrv, aSrv := d.clientSrv, d.adminSrv
-		cLn, aLn := d.clientLn, d.adminLn
-		d.clientSrv, d.adminSrv = nil, nil
-		d.clientLn, d.adminLn = nil, nil
+		cSrv, aSrv, uSrv := d.clientSrv, d.adminSrv, d.uiSrv
+		cLn, aLn, uLn := d.clientLn, d.adminLn, d.uiLn
+		d.clientSrv, d.adminSrv, d.uiSrv = nil, nil, nil
+		d.clientLn, d.adminLn, d.uiLn = nil, nil, nil
 		d.srvMu.Unlock()
 
 		if cSrv != nil {
@@ -937,11 +947,17 @@ func (d *Daemon) Start(ctx context.Context) error {
 		if aSrv != nil {
 			_ = aSrv.Close()
 		}
+		if uSrv != nil {
+			_ = uSrv.Close()
+		}
 		if cLn != nil {
 			_ = cLn.Close()
 		}
 		if aLn != nil {
 			_ = aLn.Close()
+		}
+		if uLn != nil {
+			_ = uLn.Close()
 		}
 		d.wg.Wait()
 		_ = d.closeState()
@@ -1063,9 +1079,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	}
 
 	d.srvMu.Lock()
-	cSrv, aSrv := d.clientSrv, d.adminSrv
-	d.clientSrv, d.adminSrv = nil, nil
-	d.clientLn, d.adminLn = nil, nil
+	cSrv, aSrv, uSrv := d.clientSrv, d.adminSrv, d.uiSrv
+	d.clientSrv, d.adminSrv, d.uiSrv = nil, nil, nil
+	d.clientLn, d.adminLn, d.uiLn = nil, nil, nil
 	d.srvMu.Unlock()
 
 	var errs []error
@@ -1078,6 +1094,12 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if aSrv != nil {
 		if err := aSrv.Shutdown(ctx); err != nil {
 			_ = aSrv.Close()
+			errs = append(errs, err)
+		}
+	}
+	if uSrv != nil {
+		if err := uSrv.Shutdown(ctx); err != nil {
+			_ = uSrv.Close()
 			errs = append(errs, err)
 		}
 	}
@@ -1109,7 +1131,12 @@ func (d *Daemon) startListeners() error {
 
 	clientPath := filepath.Join(d.cfg.SocketDir, "hostres.sock")
 	adminPath := filepath.Join(d.cfg.SocketDir, "admin.sock")
-	for _, p := range []string{clientPath, adminPath} {
+	uiPath := filepath.Join(d.cfg.SocketDir, "ui.sock")
+	stalePaths := []string{clientPath, adminPath}
+	if d.opts.UIHandler != nil {
+		stalePaths = append(stalePaths, uiPath)
+	}
+	for _, p := range stalePaths {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("daemon: remove stale socket %s: %w", p, err)
 		}
@@ -1134,6 +1161,22 @@ func (d *Daemon) startListeners() error {
 		return fmt.Errorf("daemon: chmod %s: %w", adminPath, err)
 	}
 
+	var uLn net.Listener
+	if d.opts.UIHandler != nil {
+		uLn, err = net.Listen("unix", uiPath)
+		if err != nil {
+			_ = cLn.Close()
+			_ = aLn.Close()
+			return fmt.Errorf("daemon: listen %s: %w", uiPath, err)
+		}
+		if err := os.Chmod(uiPath, 0o600); err != nil {
+			_ = cLn.Close()
+			_ = aLn.Close()
+			_ = uLn.Close()
+			return fmt.Errorf("daemon: chmod %s: %w", uiPath, err)
+		}
+	}
+
 	cSrv := d.newHTTPServer(false)
 	aSrv := d.newHTTPServer(true)
 
@@ -1153,6 +1196,19 @@ func (d *Daemon) startListeners() error {
 		defer d.wg.Done()
 		_ = aSrv.Serve(aLn)
 	}()
+
+	if uLn != nil {
+		uSrv := d.newUIHTTPServer()
+		d.srvMu.Lock()
+		d.uiLn = uLn
+		d.uiSrv = uSrv
+		d.srvMu.Unlock()
+		d.wg.Add(1)
+		go func() {
+			defer d.wg.Done()
+			_ = uSrv.Serve(uLn)
+		}()
+	}
 	return nil
 }
 

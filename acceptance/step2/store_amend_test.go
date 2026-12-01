@@ -54,6 +54,7 @@ func TestReaderCannotTurnOffQueryOnly(t *testing.T) {
 // to the working directory, migrates, writes, and opens again with the same relative path, its data intact.
 func TestOpenRelativePath(t *testing.T) {
 	ctx := context.Background()
+	wantVer := int64(len(migrationFiles(t)))
 	for _, rel := range []string{"hostres.db", filepath.Join("sub", "hostres.db")} {
 		t.Run(filepath.ToSlash(rel), func(t *testing.T) {
 			dir := t.TempDir()
@@ -81,8 +82,8 @@ func TestOpenRelativePath(t *testing.T) {
 				t.Fatalf("reopen Open(%q): %v", rel, err)
 			}
 			defer func() { _ = s.Close() }()
-			if v, err := s.SchemaVersion(ctx); err != nil || v != 1 {
-				t.Errorf("after reopen: SchemaVersion = %d, %v; want 1", v, err)
+			if v, err := s.SchemaVersion(ctx); err != nil || v != wantVer {
+				t.Errorf("after reopen: SchemaVersion = %d, %v; want %d", v, err, wantVer)
 			}
 			if n := countRows(t, s, "switches"); n != 1 {
 				t.Errorf("after reopen: switches rows = %d, want 1", n)

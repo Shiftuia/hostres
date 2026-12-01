@@ -15,8 +15,8 @@ Imports point down only.
 
 | Layer | Packages | May import |
 |---|---|---|
-| wiring | `cmd/hostres` | everything; the only importer of `adapters/*` |
-| front ends | `cli`, `client` | `contractv1/...`, `clock` (`cli` also `client`) |
+| wiring | `cmd/hostres` | everything; the only importer of `adapters/*` and `ui` |
+| front ends | `cli`, `client`, `ui` | `contractv1/...`, `clock` (`cli` also `client`; `ui` uses stdlib only) |
 | core | `daemon` | `policy`, `store`, `clock`, `contractv1/...` |
 | decisions | `policy` | `contractv1/enum` only; no IO (also depguard) |
 | persistence | `store`, `db` | `db`; the only SQLite access |
@@ -24,7 +24,7 @@ Imports point down only.
 | published leaf | `contractv1`, `contractv1/types`, `contractv1/enum`, `contracts` | each other and the standard library; `contractv1` also embeds `contracts` and validates with `jsonschema` |
 | time | `clock` | the standard library and `x/sys` |
 
-Deny list the tests pin: `policy` imports no `adapters/*`, `daemon`, `store`, `cli`, `client`; `adapters/*` import no `policy`, `store`, `cli`, `client`; `client` imports no `daemon`, `store`, `adapters`; no package imports `cmd/*`; no package outside `cmd/hostres` imports `adapters/*`.
+Deny list the tests pin: `policy` imports no `adapters/*`, `daemon`, `store`, `cli`, `client`; `adapters/*` import no `policy`, `store`, `cli`, `client`; `client` imports no `daemon`, `store`, `adapters`; `ui` imports only `contractv1/...`, `clock` and stdlib; no package imports `cmd/*`; no package outside `cmd/hostres` imports `adapters/*` or `ui`.
 
 ## Third-party modules
 Each package lists the modules it may use in the matrix (`tools/archcheck/arch_test.go`). A new module needs `go.mod`, a matrix entry in the package that uses it, and a reason in the change. The leaf stays free of third-party code except the schema validator in `contractv1`.

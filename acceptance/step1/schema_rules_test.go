@@ -303,6 +303,20 @@ func TestMetricsAlertsAreWarningAndAlertKinds(t *testing.T) {
 	}
 }
 
+// TestSummaryEndedByReasonMatchesEndReasonEnum: summary ended_by_reason keys equal common end_reason (and DDL).
+func TestSummaryEndedByReasonMatchesEndReasonEnum(t *testing.T) {
+	schemas := loadSchemas(t)
+	want, ok := stringList(dig(schemas[commonSchema], "$defs", "end_reason", "enum"))
+	if !ok || len(want) == 0 {
+		t.Fatal("common.schema.json has no $defs/end_reason enum")
+	}
+	slices.Sort(want)
+	got := slices.Sorted(maps.Keys(object(dig(schemas["summary.schema.json"], "$defs", "ended_by_reason", "properties"))))
+	if !slices.Equal(got, want) {
+		t.Errorf("summary ended_by_reason keys = %v, want end_reason enum %v", got, want)
+	}
+}
+
 const migrationFile = "0001_init.sql"
 
 // migrationSQL returns the Up and Down sections of the migration with `--` comments removed.
@@ -474,24 +488,34 @@ func TestDDLSeverityMatchesEventSchema(t *testing.T) {
 	}
 }
 
-// TestDDLUsesNoPatternMatching: the migration uses no GLOB, LIKE or REGEXP outside comments.
+// TestDDLUsesNoPatternMatching: no migration uses GLOB, LIKE or REGEXP outside comments.
 // INV-20
 func TestDDLUsesNoPatternMatching(t *testing.T) {
-	up, down := migrationSQL(t)
-	sql := up + down
-	for i := 0; i < len(sql); {
-		if !isIdentByte(sql[i]) {
-			i++
-			continue
+	paths, err := filepath.Glob(filepath.Join(repoRoot, "db", "migrations", "*.sql"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("list migrations: %v (%d files)", err, len(paths))
+	}
+	slices.Sort(paths)
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
 		}
-		j := i
-		for j < len(sql) && isIdentByte(sql[j]) {
-			j++
+		sql := stripSQLComments(string(data))
+		for i := 0; i < len(sql); {
+			if !isIdentByte(sql[i]) {
+				i++
+				continue
+			}
+			j := i
+			for j < len(sql) && isIdentByte(sql[j]) {
+				j++
+			}
+			switch strings.ToUpper(sql[i:j]) {
+			case "GLOB", "LIKE", "REGEXP":
+				t.Errorf("%s uses %s", filepath.Base(p), sql[i:j])
+			}
+			i = j
 		}
-		switch strings.ToUpper(sql[i:j]) {
-		case "GLOB", "LIKE", "REGEXP":
-			t.Errorf("%s uses %s", migrationFile, sql[i:j])
-		}
-		i = j
 	}
 }

@@ -15,6 +15,7 @@ type (
 	ContractVersion                 = types.ContractVersion
 	DaemonPayload                   = types.DaemonPayload
 	DaemonPayloadResetCause         = types.DaemonPayloadResetCause
+	EndedByReason                   = types.EndedByReason
 	Endpoint                        = types.Endpoint
 	EnforcementPayload              = types.EnforcementPayload
 	EnforcementPayloadOperation     = types.EnforcementPayloadOperation
@@ -30,6 +31,7 @@ type (
 	GrantEnv                        = types.GrantEnv
 	GrantMemHighMiB                 = types.GrantMemHighMiB
 	GrantMemMaxMiB                  = types.GrantMemMaxMiB
+	GroupSummary                    = types.GroupSummary
 	Health                          = types.Health
 	HealthChecksElem                = types.HealthChecksElem
 	HealthChecksElemCheck           = types.HealthChecksElemCheck
@@ -37,6 +39,7 @@ type (
 	HealthStatus                    = types.HealthStatus
 	HeartbeatRequest                = types.HeartbeatRequest
 	HeartbeatResponse               = types.HeartbeatResponse
+	HoldStats                       = types.HoldStats
 	HostID                          = types.HostID
 	Kind                            = types.Kind
 	Label                           = types.Label
@@ -51,6 +54,7 @@ type (
 	MetricsCapacity                 = types.MetricsCapacity
 	MetricsClasses                  = types.MetricsClasses
 	Note                            = types.Note
+	OtherSummary                    = types.OtherSummary
 	Outcome                         = types.Outcome
 	OverduePayload                  = types.OverduePayload
 	PendingEndReason                = types.PendingEndReason
@@ -79,6 +83,9 @@ type (
 	StatusCapacityGPUScan           = types.StatusCapacityGPUScan
 	StatusCapacityGPUScanScanScope  = types.StatusCapacityGPUScanScanScope
 	StatusCapacityMem               = types.StatusCapacityMem
+	Summary                         = types.Summary
+	SummaryHost                     = types.SummaryHost
+	SummaryPeriod                   = types.SummaryPeriod
 	SwitchKey                       = types.SwitchKey
 	SwitchRecord                    = types.SwitchRecord
 	SwitchRecordSource              = types.SwitchRecordSource
@@ -104,6 +111,7 @@ type (
 	UsageSummaryMemPeakBytes        = types.UsageSummaryMemPeakBytes
 	UsageSummaryMemPressureSomeUsec = types.UsageSummaryMemPressureSomeUsec
 	WaitMsByReason                  = types.WaitMsByReason
+	WaitStats                       = types.WaitStats
 	WaitStatus                      = types.WaitStatus
 	WaitStatusReasonsElem           = types.WaitStatusReasonsElem
 	WaitStatusReasonsElemShortBy    = types.WaitStatusReasonsElemShortBy
@@ -204,6 +212,10 @@ const (
 	SeverityWarning                           = types.SeverityWarning
 	StatusCapacityGPUScanScanScopeOwnUid      = types.StatusCapacityGPUScanScanScopeOwnUid
 	StatusCapacityGPUScanScanScopeUnavailable = types.StatusCapacityGPUScanScanScopeUnavailable
+	SummaryPeriodA1H                          = types.SummaryPeriodA1H
+	SummaryPeriodA24H                         = types.SummaryPeriodA24H
+	SummaryPeriodA30D                         = types.SummaryPeriodA30D
+	SummaryPeriodA7D                          = types.SummaryPeriodA7D
 	SwitchKeyCPUCapacityTokens                = types.SwitchKeyCPUCapacityTokens
 	SwitchKeyPauseBg                          = types.SwitchKeyPauseBg
 	SwitchKeyPauseInteractive                 = types.SwitchKeyPauseInteractive

@@ -41,6 +41,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 |---|---|
 | `cmd/hostres` | the one static binary: `daemon`, `run`, `exec`, status and admin commands |
 | `cli` | `hostres exec` and `hostres run` and the operator commands |
+| `ui` | read-only status web page over the read API (`contractv1/...`, `clock`, stdlib only) |
 | `daemon` | HTTP routes, the single writer, cgroup worker, recovery, views; ports in `daemon/ports.go` |
 | `policy` | pure scheduler and admission (no IO; depguard-checked) |
 | `store`, `db` | the only SQLite access; goose migrations in `db/migrations`, sqlc queries in `db/queries` |
@@ -49,7 +50,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 | `internal/contractgen` | post-processing and version constants for `make contracts` |
 | `client`, `clock` | portable Go client and clocks (also build on macOS) |
 | `adapters` | real host ports: `systemd`, `cgroupfs`, `inotify`, `pidfd`, `procfs` |
-| `acceptance/step1`–`step5` | acceptance suites per delivery step; `realproc` under step 5 |
+| `acceptance/step1`–`step6` | acceptance suites per delivery step; `realproc` under step 5 |
 | `scripts` | `check.sh` and the Python contract, migration and test-time checkers |
 | `tools/doccheck` | the documentation check |
 | `tools/archcheck` | architecture tests: layer matrix and client-name ban |

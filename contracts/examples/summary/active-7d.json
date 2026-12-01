@@ -1,0 +1,99 @@
+{
+  "host_id": "homeserver",
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+  "now": "2026-11-26T12:00:00.000Z",
+  "period": "7d",
+  "from": "2026-11-19T12:00:00.000Z",
+  "complete": true,
+  "covered_from": null,
+  "leases": 48,
+  "groups": [
+    {
+      "tenant": "client-a",
+      "label": "render-batch",
+      "leases": 43,
+      "ended_by_reason": {
+        "client_release": 40,
+        "wait_timeout": 2,
+        "session_expired": 1
+      },
+      "wait_ms": {
+        "median": 5000,
+        "p95": 10000,
+        "max": 10000
+      },
+      "hold_ms": {
+        "median": 42000,
+        "max": 120000
+      },
+      "warnings": 1,
+      "alerts": 0
+    },
+    {
+      "tenant": "adhoc",
+      "label": null,
+      "leases": 2,
+      "ended_by_reason": {
+        "infeasible": 2
+      },
+      "wait_ms": null,
+      "hold_ms": null,
+      "warnings": 0,
+      "alerts": 0
+    }
+  ],
+  "other": {
+    "group_count": 3,
+    "leases": 3,
+    "ended_by_reason": {
+      "client_release": 3
+    },
+    "wait_ms": {
+      "median": 100,
+      "p95": 250,
+      "max": 250
+    },
+    "hold_ms": {
+      "median": 1500,
+      "max": 3000
+    },
+    "warnings": 0,
+    "alerts": 0
+  },
+  "host": {
+    "warnings": 1,
+    "alerts": 0
+  },
+  "notable": [
+    {
+      "seq": 1292,
+      "event_id": "0193a6f3-aaaa-7bbb-8ccc-dddddddd1292",
+      "at": "2026-11-26T11:15:00.000Z",
+      "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+      "host_id": "homeserver",
+      "kind": "writer_stall",
+      "severity": "warning",
+      "payload": {
+        "stall_ms": 1450,
+        "sessions_extended": 2
+      }
+    },
+    {
+      "seq": 1291,
+      "event_id": "0193a6f3-aaaa-7bbb-8ccc-dddddddd1291",
+      "at": "2026-11-26T10:31:05.000Z",
+      "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+      "host_id": "homeserver",
+      "kind": "lease_confirm_denied",
+      "severity": "warning",
+      "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+      "session_id": "0193a5d0-0001-7000-8000-00000000fa20",
+      "payload": {
+        "cause": "not_granted",
+        "lease_state": "expired",
+        "peer_pid": 48211
+      }
+    }
+  ],
+  "notable_total": 2
+}

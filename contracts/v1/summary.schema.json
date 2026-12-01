@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hostres.invalid/contracts/v1/summary.schema.json",
+  "title": "GET /v1/summary reply",
+  "description": "Read-time period summary over [now - period, now] inclusive on the wall clock (display only; a wall-clock step moves only the window). A lease counts when ended_at lies in the window (terminal leases only; live leases appear in GET /v1/status). Groups are keyed by (tenant, label) where label is request.holder_label (null means unlabeled), ordered by leases descending, then label ascending (null last), then tenant ascending, capped at 50 groups with the rest aggregated into other. wait_ms covers waited_ms over counted leases except rejected; hold_ms covers receipt held_ms over counted leases with a usage receipt. Percentiles use nearest-rank on sorted values: v[ceil(p*n) - 1] with median = p50 (lower median for even n). Warning and alert events in the window are attributed to the lease's (tenant, label) group via lease_id (live or ended), else to host. notable holds up to 50 warning and alert events newest first (at desc, seq desc). Scans are capped at 100000 leases and 10000 notable events; exceeding either sets complete=false and covered_from to the earliest timestamp covered.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "host_id",
+    "instance_id",
+    "now",
+    "period",
+    "from",
+    "complete",
+    "covered_from",
+    "leases",
+    "groups",
+    "other",
+    "host",
+    "notable",
+    "notable_total"
+  ],
+  "properties": {
+    "host_id": { "$ref": "common.schema.json#/$defs/host_id" },
+    "instance_id": { "$ref": "common.schema.json#/$defs/instance_id" },
+    "now": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "period": {
+      "description": "Summary window length.",
+      "type": "string",
+      "enum": ["1h", "24h", "7d", "30d"]
+    },
+    "from": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "complete": {
+      "description": "True when neither the lease scan cap (100000) nor the notable-event scan cap (10000) was exceeded.",
+      "type": "boolean"
+    },
+    "covered_from": {
+      "description": "Earliest timestamp covered when complete is false; null when complete is true.",
+      "oneOf": [
+        { "$ref": "common.schema.json#/$defs/timestamp" },
+        { "type": "null" }
+      ],
+      "goJSONSchema": { "type": "*Timestamp", "nillable": true }
+    },
+    "leases": {
+      "description": "Total terminal leases counted in the window across all groups.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "groups": {
+      "description": "Up to 50 (tenant, label) groups ordered by leases desc, label asc (null last), tenant asc.",
+      "type": "array",
+      "maxItems": 50,
+      "items": { "$ref": "#/$defs/group_summary" }
+    },
+    "other": {
+      "description": "Aggregated remainder when more than 50 groups exist; null otherwise.",
+      "oneOf": [
+        { "$ref": "#/$defs/other_summary" },
+        { "type": "null" }
+      ],
+      "goJSONSchema": { "type": "*OtherSummary", "nillable": true }
+    },
+    "host": {
+      "description": "Warning and alert events in the window with no lease_id.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["warnings", "alerts"],
+      "properties": {
+        "warnings": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "alerts": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    },
+    "notable": {
+      "description": "Up to 50 warning and alert events in the window, newest first (at desc, seq desc).",
+      "type": "array",
+      "maxItems": 50,
+      "items": { "$ref": "event.schema.json" }
+    },
+    "notable_total": {
+      "description": "Total warning and alert events counted in the window (may exceed len(notable) when more than 50).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "complete": { "const": true } } },
+      "then": { "properties": { "covered_from": { "type": "null" } } },
+      "else": { "properties": { "covered_from": { "$ref": "common.schema.json#/$defs/timestamp" } } }
+    }
+  ],
+  "$defs": {
+    "ended_by_reason": {
+      "description": "Count of counted terminal leases by end_reason; absent key = 0. Keys match common.schema.json $defs/end_reason.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "client_release": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "client_cancel": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "session_closed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "session_expired": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "wait_timeout": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "host_reboot": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "operator_revoke": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "infeasible": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "class_not_allowed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    },
+    "wait_stats": {
+      "description": "Nearest-rank wait duration statistics in milliseconds over non-rejected counted leases.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["median", "p95", "max"],
+      "properties": {
+        "median": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "p95": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "max": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    },
+    "hold_stats": {
+      "description": "Nearest-rank hold duration statistics in milliseconds over counted leases with a usage receipt.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["median", "max"],
+      "properties": {
+        "median": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "max": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    },
+    "group_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenant", "label", "leases", "ended_by_reason", "wait_ms", "hold_ms", "warnings", "alerts"],
+      "properties": {
+        "tenant": { "$ref": "common.schema.json#/$defs/tenant" },
+        "label": {
+          "description": "request.holder_label, or null for unlabeled leases.",
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/label" },
+            { "type": "null" }
+          ],
+          "goJSONSchema": { "type": "*Label", "nillable": true }
+        },
+        "leases": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "ended_by_reason": { "$ref": "#/$defs/ended_by_reason" },
+        "wait_ms": {
+          "oneOf": [
+            { "$ref": "#/$defs/wait_stats" },
+            { "type": "null" }
+          ],
+          "goJSONSchema": { "type": "*WaitStats", "nillable": true }
+        },
+        "hold_ms": {
+          "oneOf": [
+            { "$ref": "#/$defs/hold_stats" },
+            { "type": "null" }
+          ],
+          "goJSONSchema": { "type": "*HoldStats", "nillable": true }
+        },
+        "warnings": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "alerts": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    },
+    "other_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group_count", "leases", "ended_by_reason", "wait_ms", "hold_ms", "warnings", "alerts"],
+      "properties": {
+        "group_count": {
+          "description": "Number of distinct (tenant, label) groups folded into this remainder row.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "leases": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "ended_by_reason": { "$ref": "#/$defs/ended_by_reason" },
+        "wait_ms": {
+          "oneOf": [
+            { "$ref": "#/$defs/wait_stats" },
+            { "type": "null" }
+          ],
+          "goJSONSchema": { "type": "*WaitStats", "nillable": true }
+        },
+        "hold_ms": {
+          "oneOf": [
+            { "$ref": "#/$defs/hold_stats" },
+            { "type": "null" }
+          ],
+          "goJSONSchema": { "type": "*HoldStats", "nillable": true }
+        },
+        "warnings": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "alerts": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    }
+  }
+}

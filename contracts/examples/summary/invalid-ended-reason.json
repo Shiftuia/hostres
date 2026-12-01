@@ -1,0 +1,31 @@
+{
+  "host_id": "homeserver",
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+  "now": "2026-11-26T12:00:00.000Z",
+  "period": "1h",
+  "from": "2026-11-26T11:00:00.000Z",
+  "complete": true,
+  "covered_from": null,
+  "leases": 1,
+  "groups": [
+    {
+      "tenant": "client-a",
+      "label": "job",
+      "leases": 1,
+      "ended_by_reason": {
+        "bogus_reason": 1
+      },
+      "wait_ms": null,
+      "hold_ms": null,
+      "warnings": 0,
+      "alerts": 0
+    }
+  ],
+  "other": null,
+  "host": {
+    "warnings": 0,
+    "alerts": 0
+  },
+  "notable": [],
+  "notable_total": 0
+}

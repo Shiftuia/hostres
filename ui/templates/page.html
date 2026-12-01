@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="15">
+<title>hostres</title>
+<link rel="stylesheet" href="static/hostres.css">
+</head>
+<body>
+<header>
+<h1>hostres{{if .HostID}} &mdash; {{.HostID}}{{end}}</h1>
+<p class="meta">
+{{if .Mode}}mode {{.Mode}} &middot; {{end}}
+{{if .ContractVersion}}contract {{.ContractVersion}} &middot; {{end}}
+{{if .Now}}as of {{.Now}}{{end}}
+{{if .StartedAgo}} &middot; <span title="instance {{.InstanceFull}} started {{.StartedAtRaw}}">started {{.StartedAgo}}</span>{{end}}
+</p>
+<nav class="periods">
+{{range .PeriodLinks}}{{if .Active}}<span class="period active" aria-current="page">{{.Label}}</span>{{else}}<a class="period" href="{{.Href}}">{{.Label}}</a>{{end}}
+{{end}}
+</nav>
+</header>
+
+<p class="headline headline-{{.HeadlineTone}}">{{.HeadlineText}}</p>
+
+{{if .IncompleteNotice}}<p class="notice">{{.IncompleteNotice}}</p>{{end}}
+
+<section class="capacity">
+<h2>Capacity</h2>
+{{if .Capacity.Present}}
+<ul class="gauges">
+<li>CPU: {{.Capacity.CPUText}} <meter value="{{.Capacity.CPUCharged}}" max="{{.Capacity.CPUCap}}"></meter></li>
+<li>Memory: {{.Capacity.MemText}} <meter value="{{.Capacity.MemCharged}}" max="{{.Capacity.MemCap}}"></meter></li>
+<li>{{.Capacity.GPUText}}</li>
+{{if .Capacity.GPUScanUnavailable}}<li>GPU scan unavailable</li>{{end}}
+<li>PSI: cpu {{.Capacity.PSICPUText}}, mem {{.Capacity.PSIMemText}}</li>
+</ul>
+{{end}}
+{{if .StatusError}}<p class="block-error">{{.StatusError}}</p>{{end}}
+</section>
+
+<section class="running">
+<h2>Running</h2>
+{{if .HasRunning}}
+<div class="scroll">
+<table>
+<thead><tr><th class="opt">Tenant</th><th>Label</th><th class="opt">Class</th><th class="num">CPU</th><th class="num">Mem MiB</th><th class="opt">GPU</th><th>Status</th><th>Waited</th><th>Held</th></tr></thead>
+<tbody>
+{{range .Running}}<tr><td class="opt">{{.Tenant}}</td><td title="{{.FullLabel}}">{{.Label}}</td><td class="opt">{{.Class}}</td><td class="num">{{.CPUTokens}}</td><td class="num">{{.MemMiB}}</td><td class="opt">{{.GPU}}</td><td>{{.StatusText}}</td><td>{{.WaitedText}}</td><td>{{.HeldText}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else if not .StatusError}}<p>Nothing running.</p>{{end}}
+</section>
+
+<section class="waiting">
+<h2>Waiting</h2>
+{{if .HasWaiting}}
+<div class="scroll">
+<table>
+<thead><tr><th>#</th><th class="opt">Tenant</th><th>Label</th><th class="opt">Class</th><th class="num">CPU</th><th class="num">Mem MiB</th><th class="opt">GPU</th><th>Reason</th><th>Waited</th><th class="opt">Times out</th></tr></thead>
+<tbody>
+{{range .Waiting}}<tr><td class="num">{{.Position}}</td><td class="opt">{{.Tenant}}</td><td title="{{.FullLabel}}">{{.Label}}</td><td class="opt">{{.Class}}</td><td class="num">{{.CPUTokens}}</td><td class="num">{{.MemMiB}}</td><td class="opt">{{.GPU}}</td><td title="{{.ReasonTitle}}">{{.ReasonText}}</td><td>{{.WaitText}}</td><td class="opt" title="{{.TimesOutTitle}}">{{.TimesOutText}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{if .WaitingMoreN}}<p class="notice">{{.WaitingMoreN}} more</p>{{end}}
+{{else if not .StatusError}}<p>Nothing waiting.</p>{{end}}
+</section>
+
+<section class="switches">
+<h2>Switches</h2>
+{{if .Switches}}
+<div class="scroll">
+<table>
+<thead><tr><th>Key</th><th class="num">Value</th><th>Source</th><th>Actor</th><th>Reason</th><th>Note</th><th>At</th></tr></thead>
+<tbody>
+{{range .Switches}}<tr><td>{{.Key}}</td><td class="num">{{.Value}}</td><td>{{.Source}}</td><td>{{.Actor}}</td><td>{{.ReasonCode}}</td><td>{{.Note}}</td><td>{{.At}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}
+</section>
+
+<section class="events">
+<h2>Notable events (last {{.Period}})</h2>
+{{if .OpenNow}}
+<ul class="open-now">
+{{range .OpenNow}}<li>{{.}}</li>
+{{end}}
+</ul>
+{{end}}
+{{if .SummaryError}}<p class="block-error">{{.SummaryError}}</p>
+{{else}}
+{{if .Notable}}
+<div class="scroll">
+<table>
+<thead><tr><th>At</th><th>Kind</th><th>Severity</th><th>Lease / host</th><th>Details</th></tr></thead>
+<tbody>
+{{range .Notable}}<tr><td>{{.At}}</td><td>{{.Kind}}</td><td>{{.Severity}}</td><td>{{.Source}}</td><td>{{.Facts}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{if .NotableMoreN}}<p class="notice">{{.NotableMoreN}} more in this period</p>{{end}}
+{{else if not .OpenNow}}<p>No warnings or alerts in this period.</p>{{end}}
+
+<h3>History by tenant and label</h3>
+<div class="scroll">
+<table>
+<thead><tr><th class="opt">Tenant</th><th>Label</th><th class="num">Leases</th><th class="num">Wait median</th><th class="num opt">Wait p95</th><th class="num">Wait max</th><th>Hold</th><th>Ended as</th><th class="num">Warnings</th><th class="num">Alerts</th></tr></thead>
+<tbody>
+{{range .Groups}}<tr><td class="opt">{{.Tenant}}</td><td>{{.Label}}</td><td class="num">{{.LeasesText}}</td><td class="num">{{.WaitMedianText}}</td><td class="num opt">{{.WaitP95Text}}</td><td class="num">{{.WaitMaxText}}</td><td>{{.HoldText}}</td><td>{{.EndedAsText}}</td><td class="num">{{.WarningsText}}</td><td class="num">{{.AlertsText}}</td></tr>
+{{end}}
+{{with .OtherGroup}}<tr><td class="opt">{{.Tenant}}</td><td>{{.Label}}</td><td class="num">{{.LeasesText}}</td><td class="num">{{.WaitMedianText}}</td><td class="num opt">{{.WaitP95Text}}</td><td class="num">{{.WaitMaxText}}</td><td>{{.HoldText}}</td><td>{{.EndedAsText}}</td><td class="num">{{.WarningsText}}</td><td class="num">{{.AlertsText}}</td></tr>
+{{end}}
+<tr><td class="opt">host</td><td>-</td><td class="num">-</td><td class="num">-</td><td class="num opt">-</td><td class="num">-</td><td>-</td><td>-</td><td class="num">{{.HistoryHostWarnings}}</td><td class="num">{{.HistoryHostAlerts}}</td></tr>
+<tr><td class="opt">total</td><td>-</td><td class="num">{{.HistoryTotalLeases}}</td><td class="num">-</td><td class="num opt">-</td><td class="num">-</td><td>-</td><td>-</td><td class="num">-</td><td class="num">-</td></tr>
+</tbody>
+</table>
+</div>
+{{end}}
+</section>
+
+{{if .HealthError}}<section class="health"><h2>Health</h2><p class="block-error">{{.HealthError}}</p></section>{{end}}
+{{if .MetricsError}}<section class="metrics"><h2>Metrics</h2><p class="block-error">{{.MetricsError}}</p></section>{{end}}
+
+</body>
+</html>

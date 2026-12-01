@@ -4,7 +4,7 @@ description: Use when writing, amending, running or debugging the acceptance tes
 ---
 # Acceptance tests
 
-`acceptance/step1` to `acceptance/step5` define "done" for each delivery step and stay as regression tests. A step's delivery gate, the scenarios it must pass, is its row in S-16. Their author is separate from the implementer (ADR 0015): an implementing run never edits `acceptance/`; if a test looks wrong it reports the evidence instead. A comment "pinned rule N" in a step's tests refers to the numbered list in that step's reference file:
+`acceptance/step1` to `acceptance/step6` define "done" for each delivery step and stay as regression tests. A step's delivery gate, the scenarios it must pass, is its row in S-16. Their author is separate from the implementer (ADR 0015): an implementing run never edits `acceptance/`; if a test looks wrong it reports the evidence instead. A comment "pinned rule N" in a step's tests refers to the numbered list in that step's reference file:
 
 | Step | Covers | Reference |
 |---|---|---|
@@ -14,6 +14,7 @@ description: Use when writing, amending, running or debugging the acceptance tes
 | 4 | cgroup mode on fakes, `hostres exec` | `references/step4.md` |
 | 5a (landed) | `hostres run`, admin CLI, `hostres daemon`, peer binding, `writer_stall`, realproc suite | `references/step5.md` |
 | 5b (open) | Saved all-pass host realproc output, installed service with health `ok`, no-client pilot | `docs/status.md` |
+| 6 | read-only UI on `ui.sock`, `/v1/summary` (contract 2.1.0), migration 0002, `ui` archcheck | `references/step6.md` |
 
 ## Running
 - `make check` runs everything except realproc; `make -C acceptance/step4 check` is the strict non-race latency gate (p99 < 100 ms); the root run uses `-race` with a 1 s sanity bound.

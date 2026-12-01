@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
@@ -85,6 +86,15 @@ type Options struct {
 	Watcher    CgroupWatcher // inotify on CgroupFS
 	PidWatcher PidWatcher    // pidfds of peer-bound sessions
 	Logger     *slog.Logger  // JSON lines; nil means NewLogger(os.Stderr)
+
+	// UIHandler renders the read-only dashboard (ui.New) behind ui.sock; nil skips that socket (ADR 0021).
+	UIHandler http.Handler
+	// PeerUID overrides the same-UID peer check on ui.sock; nil uses the daemon's own uid (test seam).
+	PeerUID *int
+	// SummaryMaxLeases overrides the GET /v1/summary terminal-lease scan cap; <= 0 uses 100000 (test seam).
+	SummaryMaxLeases int
+	// SummaryMaxEvents overrides the GET /v1/summary notable-event scan cap; <= 0 uses 10000 (test seam).
+	SummaryMaxEvents int
 }
 
 func validateConfig(cfg Config) error {

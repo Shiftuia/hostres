@@ -18,6 +18,7 @@ SCHEMA_ROOT_TYPES := \
 	--schema-root-type $(SCHEMA_BASE)session-open.schema.json=SessionOpen \
 	--schema-root-type $(SCHEMA_BASE)session.schema.json=SessionView \
 	--schema-root-type $(SCHEMA_BASE)status.schema.json=Status \
+	--schema-root-type $(SCHEMA_BASE)summary.schema.json=Summary \
 	--schema-root-type $(SCHEMA_BASE)switch-record.schema.json=SwitchRecord \
 	--schema-root-type $(SCHEMA_BASE)switch-set.schema.json=SwitchSet \
 	--schema-root-type $(SCHEMA_BASE)usage-summary.schema.json=UsageSummary \

@@ -340,6 +340,9 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 	case r.Method == http.MethodGet && path == "/v1/health":
 		d.httpHealth(w, r)
 		return
+	case r.Method == http.MethodGet && path == "/v1/summary":
+		d.httpSummary(w, r)
+		return
 	case r.Method == http.MethodGet && path == "/v1/events":
 		d.httpEvents(w, r)
 		return
@@ -975,6 +978,26 @@ func (d *Daemon) httpMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, m)
+}
+
+// ReadHandler answers GET /v1/health, /v1/status, /v1/metrics and /v1/summary without the
+// peer-credential or phase-gate checks serveHTTP applies: it is for the trusted in-process
+// caller behind Options.UIHandler (ui.New), never bound to a socket (ADR 0021).
+func (d *Daemon) ReadHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/health":
+			d.httpHealth(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
+			d.httpStatus(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/metrics":
+			d.httpMetrics(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/summary":
+			d.httpSummary(w, r)
+		default:
+			writeAPIError(w, &apiError{status: http.StatusNotFound, code: contractv1.ErrorCodeInvalidRequest, message: "unknown route"})
+		}
+	})
 }
 
 func (d *Daemon) httpHealth(w http.ResponseWriter, r *http.Request) {

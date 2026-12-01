@@ -56,6 +56,7 @@ var matrix = []rule{
 			"github.com/santhosh-tekuri/jsonschema", "golang.org/x/sys"}},
 	{pkg: "cli", deny: []string{"adapters/...", "daemon", "policy", "store", "cmd/..."},
 		external: []string{"github.com/google/uuid"}},
+	{pkg: "ui", only: []string{"contractv1/...", "clock"}},
 	{pkg: "cmd/hostres", external: []string{"github.com/coreos/go-systemd"}},
 }
 
@@ -126,6 +127,9 @@ func violations(pkgs []pkgInfo, rules []rule, wiringPkgs []string, std map[strin
 			to, internal := rel(imp)
 			if internal && match("adapters/...", to) && !match("adapters/...", from) && !matchAny(wiringPkgs, from) {
 				out = append(out, from+" imports "+to+": only "+strings.Join(wiringPkgs, ", ")+" wires adapters")
+			}
+			if internal && match("ui/...", to) && !match("ui/...", from) && !matchAny(wiringPkgs, from) {
+				out = append(out, from+" imports "+to+": only "+strings.Join(wiringPkgs, ", ")+" wires ui")
 			}
 			if internal && match("cmd/...", to) {
 				out = append(out, from+" imports "+to+": nothing imports a command")
@@ -258,6 +262,12 @@ func TestMatrixDetectsBadImports(t *testing.T) {
 		{"daemon wires adapters", pkgInfo{ImportPath: module + "/daemon", Imports: []string{module + "/adapters/systemd"}}, "daemon imports adapters/systemd"},
 		{"unlisted module", pkgInfo{ImportPath: module + "/policy", Imports: []string{"example.com/x"}}, "policy imports example.com/x"},
 		{"leaf third party", pkgInfo{ImportPath: module + "/contractv1/types", Imports: []string{"github.com/google/uuid"}}, "contractv1/types imports github.com/google/uuid"},
+		{"ui to daemon", pkgInfo{ImportPath: module + "/ui", Imports: []string{module + "/daemon"}}, "ui imports daemon"},
+		{"ui to store", pkgInfo{ImportPath: module + "/ui", Imports: []string{module + "/store"}}, "ui imports store"},
+		{"ui to policy", pkgInfo{ImportPath: module + "/ui", Imports: []string{module + "/policy"}}, "ui imports policy"},
+		{"ui third party", pkgInfo{ImportPath: module + "/ui", Imports: []string{"github.com/google/uuid"}}, "ui imports github.com/google/uuid"},
+		{"daemon imports ui", pkgInfo{ImportPath: module + "/daemon", Imports: []string{module + "/ui"}}, "daemon imports ui"},
+		{"cli imports ui", pkgInfo{ImportPath: module + "/cli", Imports: []string{module + "/ui"}}, "cli imports ui"},
 	}
 	for _, c := range cases {
 		got := violations([]pkgInfo{c.pkg}, matrix, wiring, std)
@@ -269,9 +279,13 @@ func TestMatrixDetectsBadImports(t *testing.T) {
 			t.Errorf("%s: want a violation starting %q, got %v", c.name, c.want, got)
 		}
 	}
-	ok := pkgInfo{ImportPath: module + "/cmd/hostres", Imports: []string{module + "/adapters/systemd", module + "/daemon", "fmt"}}
+	ok := pkgInfo{ImportPath: module + "/cmd/hostres", Imports: []string{module + "/adapters/systemd", module + "/daemon", module + "/ui", "fmt"}}
 	if got := violations([]pkgInfo{ok}, matrix, wiring, std); len(got) != 0 {
 		t.Errorf("wiring package flagged: %v", got)
+	}
+	uiOK := pkgInfo{ImportPath: module + "/ui", Imports: []string{module + "/contractv1", module + "/contractv1/enum", module + "/clock", "fmt"}}
+	if got := violations([]pkgInfo{uiOK}, matrix, wiring, std); len(got) != 0 {
+		t.Errorf("ui package flagged: %v", got)
 	}
 }
 

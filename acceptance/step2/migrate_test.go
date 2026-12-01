@@ -132,10 +132,14 @@ func schemaVersion(t *testing.T, s *store.Store) int64 {
 	return v
 }
 
-// TestMigrationsUpDownUp: a fresh store is unmigrated (version 0, no tables); MigrateUp yields version 1 and the
-// schema of 0001_init.sql; MigrateDown removes every object of it; MigrateUp again yields the same schema.
+// TestMigrationsUpDownUp: a fresh store is unmigrated (version 0, no tables); MigrateUp yields the latest
+// schema version and the schema of all db/migrations/*.sql; when every migration defines a Down section,
+// MigrateDown back to 0 removes every object and MigrateUp again yields the same schema (ADR 0020 allows
+// forward-only migrations after 0001).
 func TestMigrationsUpDownUp(t *testing.T) {
 	ctx := context.Background()
+	files := migrationFiles(t)
+	latest := int64(len(files))
 	ref := referenceSchema(t)
 	s, _ := openStore(t)
 
@@ -151,8 +155,8 @@ func TestMigrationsUpDownUp(t *testing.T) {
 	if err := s.MigrateUp(ctx); err != nil {
 		t.Fatalf("MigrateUp: %v", err)
 	}
-	if v := schemaVersion(t, s); v != 1 {
-		t.Errorf("after up: SchemaVersion = %d, want 1", v)
+	if v := schemaVersion(t, s); v != latest {
+		t.Errorf("after up: SchemaVersion = %d, want %d", v, latest)
 	}
 	compareToReference(t, "after up", userObjects(t, s), ref)
 
@@ -160,8 +164,14 @@ func TestMigrationsUpDownUp(t *testing.T) {
 		t.Errorf("second MigrateUp on a current schema: %v (want a no-op)", err)
 	}
 
-	if err := s.MigrateDown(ctx); err != nil {
-		t.Fatalf("MigrateDown: %v", err)
+	if !allMigrationsHaveDown(t) {
+		return
+	}
+
+	for range files {
+		if err := s.MigrateDown(ctx); err != nil {
+			t.Fatalf("MigrateDown: %v", err)
+		}
 	}
 	if v := schemaVersion(t, s); v != 0 {
 		t.Errorf("after down: SchemaVersion = %d, want 0", v)
@@ -179,16 +189,17 @@ func TestMigrationsUpDownUp(t *testing.T) {
 	if err := s.MigrateUp(ctx); err != nil {
 		t.Fatalf("MigrateUp after down: %v", err)
 	}
-	if v := schemaVersion(t, s); v != 1 {
-		t.Errorf("after up again: SchemaVersion = %d, want 1", v)
+	if v := schemaVersion(t, s); v != latest {
+		t.Errorf("after up again: SchemaVersion = %d, want %d", v, latest)
 	}
 	compareToReference(t, "after up again", userObjects(t, s), ref)
 }
 
-// TestMigrationSurvivesReopen: a migrated store closed and opened again reports version 1 and keeps its schema
-// and rows; MigrateUp on it is a no-op.
+// TestMigrationSurvivesReopen: a migrated store closed and opened again reports the latest version and keeps its
+// schema and rows; MigrateUp on it is a no-op.
 func TestMigrationSurvivesReopen(t *testing.T) {
 	ctx := context.Background()
+	latest := int64(len(migrationFiles(t)))
 	s, path := migratedStore(t)
 	insertSwitch(t, s, "pause_bg", 1)
 	if err := s.Close(); err != nil {
@@ -202,8 +213,8 @@ func TestMigrationSurvivesReopen(t *testing.T) {
 	if err := s2.MigrateUp(ctx); err != nil {
 		t.Fatalf("MigrateUp after reopen: %v", err)
 	}
-	if v := schemaVersion(t, s2); v != 1 {
-		t.Errorf("after reopen: SchemaVersion = %d, want 1", v)
+	if v := schemaVersion(t, s2); v != latest {
+		t.Errorf("after reopen: SchemaVersion = %d, want %d", v, latest)
 	}
 	if n := countRows(t, s2, "switches"); n != 1 {
 		t.Errorf("after reopen: %d switches rows, want 1", n)

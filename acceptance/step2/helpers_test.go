@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -113,46 +114,73 @@ func normalizeSQL(sql string) string {
 	return strings.TrimSpace(strings.TrimSuffix(s, ";"))
 }
 
-// migrationUpStatements splits the `-- +goose Up` section of 0001_init.sql into statements the way goose does:
-// a statement ends with `;` at the end of a line, except between `-- +goose StatementBegin` and `StatementEnd`.
+// migrationFiles returns all db/migrations/*.sql paths relative to repoRoot, sorted.
+func migrationFiles(t testing.TB) []string {
+	t.Helper()
+	entries, err := filepath.Glob(filepath.Join(repoRoot, "db", "migrations", "*.sql"))
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("list db/migrations/*.sql: %v (%d)", err, len(entries))
+	}
+	rels := make([]string, 0, len(entries))
+	for _, p := range entries {
+		rels = append(rels, filepath.ToSlash(filepath.Join("db", "migrations", filepath.Base(p))))
+	}
+	slices.Sort(rels)
+	return rels
+}
+
+// allMigrationsHaveDown reports whether every numbered migration defines a `-- +goose Down` section.
+func allMigrationsHaveDown(t testing.TB) bool {
+	t.Helper()
+	for _, rel := range migrationFiles(t) {
+		if !strings.Contains(readRepoFile(t, rel), "-- +goose Down") {
+			return false
+		}
+	}
+	return true
+}
+
+// migrationUpStatements splits the `-- +goose Up` sections of all db/migrations/*.sql files in order.
 func migrationUpStatements(t testing.TB) []string {
 	t.Helper()
-	text := readRepoFile(t, migrationRel)
-	_, rest, okUp := strings.Cut(text, "-- +goose Up")
-	up, _, okDown := strings.Cut(rest, "-- +goose Down")
-	if !okUp || !okDown {
-		t.Fatalf("%s: missing goose Up or Down marker", migrationRel)
-	}
 	var stmts []string
-	var cur strings.Builder
-	block := false
-	flush := func() {
-		if s := strings.TrimSpace(cur.String()); s != "" {
-			stmts = append(stmts, s)
+	for _, rel := range migrationFiles(t) {
+		text := readRepoFile(t, rel)
+		_, rest, okUp := strings.Cut(text, "-- +goose Up")
+		if !okUp {
+			t.Fatalf("%s: missing goose Up marker", rel)
 		}
-		cur.Reset()
+		up, _, _ := strings.Cut(rest, "-- +goose Down")
+		var cur strings.Builder
+		block := false
+		flush := func() {
+			if s := strings.TrimSpace(cur.String()); s != "" {
+				stmts = append(stmts, s)
+			}
+			cur.Reset()
+		}
+		for line := range strings.SplitSeq(up, "\n") {
+			switch strings.TrimSpace(line) {
+			case "-- +goose StatementBegin":
+				flush()
+				block = true
+				continue
+			case "-- +goose StatementEnd":
+				block = false
+				flush()
+				continue
+			}
+			code := stripLineComment(line)
+			cur.WriteString(code)
+			cur.WriteByte('\n')
+			if !block && strings.HasSuffix(strings.TrimSpace(code), ";") {
+				flush()
+			}
+		}
+		flush()
 	}
-	for line := range strings.SplitSeq(up, "\n") {
-		switch strings.TrimSpace(line) {
-		case "-- +goose StatementBegin":
-			flush()
-			block = true
-			continue
-		case "-- +goose StatementEnd":
-			block = false
-			flush()
-			continue
-		}
-		code := stripLineComment(line)
-		cur.WriteString(code)
-		cur.WriteByte('\n')
-		if !block && strings.HasSuffix(strings.TrimSpace(code), ";") {
-			flush()
-		}
-	}
-	flush()
 	if len(stmts) < 10 {
-		t.Fatalf("%s: only %d Up statements found; the splitter is broken", migrationRel, len(stmts))
+		t.Fatalf("only %d Up statements found; the splitter is broken", len(stmts))
 	}
 	return stmts
 }
