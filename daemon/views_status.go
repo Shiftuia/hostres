@@ -16,7 +16,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// buildStatus builds GET /v1/status from ONE consistent source (R4-6, R4-7):
+// buildStatus builds GET /v1/status from ONE consistent source:
 // when healthy, from the immutable atomic readSnapshot published by the writer;
 // after a recovered panic, from a single SQLite snapshot with zero runtime maps so corrupt rows cannot emit a schema-invalid 200.
 func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot, psi *hostPSI) (contractv1.Status, error) {
@@ -54,7 +54,7 @@ func (d *Daemon) buildStatus(ctx context.Context, mem memSnapshot, psi *hostPSI)
 		)
 	}
 
-	// Degraded/panicked path: inspect current SQLite state in ONE read transaction so corrupt state surfaces as 503 (R4-7).
+	// Degraded/panicked path: inspect current SQLite state in ONE read transaction so corrupt state surfaces as 503.
 	var status contractv1.Status
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
 		pSnap, activeLeases, waitsByLease, switchRecs, lockDelay, err := d.buildPolicySnapshotTx(ctx, tx, mem, snap.hasGPU, nil, nil, nil, nowBootMs, cgIn)
@@ -335,7 +335,7 @@ func (d *Daemon) buildStatusFromData(
 	}, nil
 }
 
-// buildMetrics builds GET /v1/metrics from ONE immutable atomic snapshot (R4-6).
+// buildMetrics builds GET /v1/metrics from ONE immutable atomic snapshot.
 func (d *Daemon) buildMetrics(mem memSnapshot) (contractv1.Metrics, error) {
 	snap := d.snap.Load()
 	if snap == nil {

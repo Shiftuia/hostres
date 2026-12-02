@@ -58,7 +58,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 			return err
 		}
 
-		// Read current cgroupfs synchronously in the consuming writer transaction (0018 #5, #6).
+		// Read current cgroupfs synchronously in the consuming writer transaction.
 		pc := checkSlicePopulationInWriter(d.opts.CgroupFS, pf.sliceName)
 		pop, popErr := pc.pop, pc.popErr
 		cgBefore, beforeErr := pc.cgBefore, pc.beforeErr
@@ -411,7 +411,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 }
 
 // handleFinishPrepCleanup validates cleanup completion against the hold's operation ID (never a lease/slice
-// generation) and synchronously re-reads cgroupfs before releasing or transferring the charge (0016 #1).
+// generation) and synchronously re-reads cgroupfs before releasing or transferring the charge.
 func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	if err := d.checkManagerIdentity(); err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "manager failure"}}
@@ -431,7 +431,7 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 	isPopulated := pop == popPopulated || done.consistsOf
 
 	if !isAbsent && !isUnreadable && !isPopulated {
-		// 0018 #8: slice is still present and empty (or D-Bus did not confirm absence); return retry
+		// The slice is still present and empty (or D-Bus did not confirm absence); return retry
 		// directly to the worker owning this operation instead of a lossy channel enqueue.
 		return writerResp{status: http.StatusOK, body: finishPrepCleanupReply{needRetry: true}}
 	}
@@ -457,7 +457,7 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 			return err
 		}
 		if isOrphan {
-			// R7-2 (pinned rule 19): release hold, persist orphan_slice, keep capacity charged.
+			// Release hold, persist orphan_slice, keep capacity charged.
 			next.orphanCharges[hold.sliceName] = orphanCharge{
 				leaseID:   hold.leaseID,
 				seq:       hold.seq,

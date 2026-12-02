@@ -15,7 +15,7 @@ import (
 )
 
 func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
-	// Recovery gate (review 0014): no terminal transition before phase B commits.
+	// Recovery gate: no terminal transition before phase B commits.
 	if d.cfg.Mode == contractv1.ModeCgroup && d.ws.recovering {
 		return writerResp{apiErr: &apiError{
 			status:      http.StatusServiceUnavailable,
@@ -29,7 +29,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 		return writerResp{apiErr: apiErr}
 	}
 
-	// Read current lease state first so replays and errors commit nothing (step-3 pinned rule 2).
+	// Read current lease state first so replays and errors commit nothing.
 	var leaseRow store.Lease
 	var replayReceipt *contractv1.ReleaseReceipt
 	var checkErr *apiError
@@ -185,7 +185,7 @@ func (d *Daemon) handleReleaseLease(req writerReq) writerResp {
 				Usage:          nil,
 			}
 		case contractv1.LeaseStateGranted:
-			// R6-1: fail closed on populated or unknown cgroup.events (keep capacity held as draining).
+			// Fail closed on populated or unknown cgroup.events (keep capacity held as draining).
 			if d.cfg.Mode == contractv1.ModeCgroup && (releaseObs.pop == popPopulated || releaseObs.pop == popUnknown) {
 				if releaseObs.identityReplaced || (releaseObs.cgID.valid && next.leaseCgroupID[leaseRow.ID].replacedBy(releaseObs.cgID)) {
 					next.leaseCountersLost[leaseRow.ID] = true
@@ -318,7 +318,7 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 	if st == contractv1.LeaseStateGranted {
 		if d.cfg.Mode == contractv1.ModeCgroup {
 			sliceName := leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-			// 1. Pinned peer placement check synchronously inside the writer turn (R6-16).
+			// 1. Pinned peer placement check synchronously inside the writer turn.
 			var callerCgroup string
 			if req.peerPin != nil {
 				if cg, rerr := req.peerPin.readCgroup(d.opts.ProcFS, req.peerPID); rerr == nil {
@@ -451,7 +451,7 @@ func (d *Daemon) denyConfirm(req writerReq, leaseRow store.Lease, cause contract
 }
 
 func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
-	// Recovery gate (review 0014): no terminal transition before phase B commits.
+	// Recovery gate: no terminal transition before phase B commits.
 	if d.cfg.Mode == contractv1.ModeCgroup && d.ws.recovering {
 		return writerResp{apiErr: &apiError{
 			status:      http.StatusServiceUnavailable,
@@ -568,7 +568,7 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 	return writerResp{status: http.StatusOK, body: view}
 }
 
-// pruneLeaseWriterState removes all per-lease tracking entries from ws at terminal commit (R7-9).
+// pruneLeaseWriterState removes all per-lease tracking entries from ws at terminal commit.
 func pruneLeaseWriterState(ws *writerState, leaseID string) {
 	delete(ws.leaseGrantedBoot, leaseID)
 	delete(ws.leasePublished, leaseID)

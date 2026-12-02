@@ -91,14 +91,14 @@ func TestEveryRunnableTestCitesAnInvariant(t *testing.T) {
 func TestFenceEndsAtItsOwnMarker(t *testing.T) {
 	// The example inside defines the fixture id; the citation outside must stay undefined.
 	for _, c := range []struct{ name, fenced string }{
-		{"tilde line in a backtick fence", "```\n~~~\n- **FR-9** example\n```\n"},
-		{"backtick line in a tilde fence", "~~~\n```\n- **FR-9** example\n~~~\n"},
-		{"shorter backtick line", "````\n```\n- **FR-9** example\n````\n"},
-		{"shorter tilde line", "~~~~\n~~~\n- **FR-9** example\n~~~~\n"},
+		{"tilde line in a backtick fence", "```\n~~~\n### Requirement: Example (FR-9)\n```\n"},
+		{"backtick line in a tilde fence", "~~~\n```\n### Requirement: Example (FR-9)\n~~~\n"},
+		{"shorter backtick line", "````\n```\n### Requirement: Example (FR-9)\n````\n"},
+		{"shorter tilde line", "~~~~\n~~~\n### Requirement: Example (FR-9)\n~~~~\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			wantProblem(t, func(m map[string]string) {
-				m["docs/SPEC.md"] += c.fenced
+				m["openspec/specs/sessions/spec.md"] += "\n" + c.fenced
 				m["docs/status.md"] += "- FR-9\n"
 			}, "cites FR-9, which is not defined")
 		})
@@ -134,7 +134,7 @@ func TestSplitReferenceDefinitionIsChecked(t *testing.T) {
 		})
 	}
 	for _, c := range []struct{ name, text string }{
-		{"resolving destination", "See [spec].\n\n[spec]:\ndocs/SPEC.md\n"},
+		{"resolving destination", "See [spec].\n\n[spec]:\nopenspec/specs/sessions/spec.md\n"},
 		{"blank line ends the definition", "[note]:\n\nplain words\n"},
 		{"inside a fence", "```\n[arch]:\ndocs/ARCHITECTURE.md\n```\n"},
 	} {

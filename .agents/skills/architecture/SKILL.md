@@ -4,11 +4,13 @@ description: Use when adding or moving a package, adding an import or a third-pa
 ---
 # Architecture
 
-Normative: ADR 0018, ADR 0003 and NFR-15 (a pure policy core). `tools/archcheck` enforces everything below in `make check`; this page explains it.
+Normative: ADR 0018, ADR 0005 and NFR-15 (a pure policy core). `tools/archcheck` enforces everything below in `make check`; this page explains it.
 
 ## The two rules
 1. **hostres is a generic broker; it knows no client.** No client name or client-specific logic in code, schemas, DDL, examples or tests. A client is a free, bounded string chosen by that client. A change one client asks for is stated as a generic guarantee. How a client integrates lives in that client's repository.
-2. **The contract leaf is the only thing a client imports.** A Go client imports `contractv1/...` (and `clock`) and nothing else. Facts a client would hard-code (statuses, exit codes, limits, versions) are exported there. A non-Go client vendors `contracts/v1`, the examples and `contracts/manifest.json`.
+2. **The published contract is the sole client coupling.** A consumer uses the supported Go client (`client`, which imports only `contractv1/...` and `clock`) or `hostres exec` through its own adapter; it never imports daemon, store or host adapters and never assumes an installation path. Facts a client would hard-code (statuses, exit codes, limits, versions) are exported by `contractv1`. A non-Go client vendors `contracts/v1`, the examples and `contracts/manifest.json`.
+
+Each host mechanism has a hostres-owned port (`daemon/ports.go`) with a fake in the merge gate; add one conformance suite per port as its seam is proved.
 
 ## Layer map
 Imports point down only.

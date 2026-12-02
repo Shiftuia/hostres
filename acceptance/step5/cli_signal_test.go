@@ -1,7 +1,6 @@
 package acceptance_test
 
-// Round 2, review 0024 items 2–4: signal deaths,
-// signals to hostres run, cancel while queued and a denied slots-mode confirm.
+// Signal deaths, signals to hostres run, cancel while queued and a denied slots-mode confirm.
 //
 // The subtests run in parallel: each has its own daemon, and a missing behaviour shows as a hang up to
 // livenessLimit.
@@ -134,7 +133,7 @@ func TestExecSupervisesItsCommand(t *testing.T) {
 	})
 }
 
-// K-5: a signal ignored when `hostres exec` starts, as under `nohup`, stays ignored for its command.
+// A signal ignored when `hostres exec` starts, as under `nohup`, stays ignored for its command.
 func TestExecKeepsIgnoredSignalsIgnored(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads SigIgn from /proc")

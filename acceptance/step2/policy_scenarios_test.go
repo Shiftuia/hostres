@@ -1,7 +1,7 @@
 package acceptance_test
 
-// S-8 (try once behind a preparation) and S-14 (restart close to the timeout) of the spec, at
-// policy level, step by step on the fake boot clock (S-16 row 2). The model writer of policy_harness_test.go stands
+// S-8 (try once behind a preparation) and S-14 (restart close to the timeout) at
+// policy level, step by step on the fake boot clock. The model writer of policy_harness_test.go stands
 // in for the daemon: a preparation's end is prepDone, a daemon start is restart (reclaim phase A).
 // Times are ms on the boot clock; t = 0 is the first submit.
 

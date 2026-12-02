@@ -1,6 +1,6 @@
 package acceptance_test
 
-// AC-5, AC-6, AC-9, AC-11, AC-12: headline rules and precedence, capacity/running/waiting tables,
+// Headline rules and precedence, capacity/running/waiting tables,
 // notable event facts and truncation, partial failure and undecodable read handling, Authorization
 // ignored/unlogged, and responsive table markup (ADR 0021).
 
@@ -134,7 +134,7 @@ func hasClass(html, wantClass string) bool {
 	return false
 }
 
-// TestUIHeadlineRulesAndPrecedence covers AC-5: all 7 headline rules, tone classes,
+// TestUIHeadlineRulesAndPrecedence checks all 7 headline rules, tone classes,
 // pairwise precedence combinations, summary suffix, and live daemon fixtures.
 func TestUIHeadlineRulesAndPrecedence(t *testing.T) {
 	clk := newFakeClock()
@@ -474,7 +474,7 @@ func TestUIHeadlineRulesAndPrecedence(t *testing.T) {
 	})
 }
 
-// TestUICapacityRunningAndWaitingViews covers AC-6: 3 granted leases (a, b, unlabeled),
+// TestUICapacityRunningAndWaitingViews checks 3 granted leases (a, b, unlabeled),
 // 2 queued leases (cpu_capacity with <b>x</b> escaped, gpu_held), switch audit fields,
 // header clock/instance metadata, capacity/running/waiting details, and >50 queued truncation.
 func TestUICapacityRunningAndWaitingViews(t *testing.T) {
@@ -773,7 +773,7 @@ func TestUICapacityRunningAndWaitingViews(t *testing.T) {
 	})
 }
 
-// TestUINotableEventsFactsAndTruncation covers AC-9: per-kind event facts, open-now items,
+// TestUINotableEventsFactsAndTruncation checks per-kind event facts, open-now items,
 // newest-first ordering, and 50-row truncation with "N more in this period".
 func TestUINotableEventsFactsAndTruncation(t *testing.T) {
 	clk := newFakeClock()
@@ -1055,7 +1055,7 @@ func TestUINotableEventsFactsAndTruncation(t *testing.T) {
 	})
 }
 
-// TestUIPartialFailureAndUndecodableReads covers AC-11: a failed or undecodable read renders
+// TestUIPartialFailureAndUndecodableReads checks that a failed or undecodable read renders
 // its block error while other blocks still render; never fake zeros; summary failure omits headline suffix.
 func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
 	clk := newFakeClock()
@@ -1191,7 +1191,7 @@ func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
 	})
 }
 
-// TestUIAuthIgnoredAndResponsiveMarkup covers AC-12: Authorization header is ignored (same bytes)
+// TestUIAuthIgnoredAndResponsiveMarkup checks that the Authorization header is ignored (same bytes)
 // and never logged; viewport meta exists; numeric cells use td.num; every table sits inside .scroll;
 // .opt marks optional table columns (tenant, class, GPU, p95, times out) on <th>/<td> and CSS hides
 // .opt with display:none inside @media (max-width: 600px).

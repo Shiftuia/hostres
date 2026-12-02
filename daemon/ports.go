@@ -8,7 +8,7 @@ import (
 // ErrUnitExists matches org.freedesktop.systemd1.UnitExists via errors.Is.
 var ErrUnitExists = errors.New("systemd: unit already exists")
 
-// ErrManagerDisconnected indicates the D-Bus connection to the systemd user manager died (R6-8).
+// ErrManagerDisconnected indicates the D-Bus connection to the systemd user manager died.
 // The daemon treats manager disconnection as crash-only: health becomes failing and the daemon exits non-zero.
 var ErrManagerDisconnected = errors.New("systemd: manager connection closed")
 

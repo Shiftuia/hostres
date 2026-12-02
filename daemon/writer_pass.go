@@ -118,7 +118,7 @@ func (d *Daemon) runPassTxWithData(
 		if err != nil {
 			return nil, nil, false, err
 		}
-		// R4-3: persist the complete final WaitStatus in the timeout transaction so terminal views are identical across restarts.
+		// Persist the complete final WaitStatus in the timeout transaction so terminal views are identical across restarts.
 		finalWaitRaw, err := json.Marshal(wsWait)
 		if err != nil {
 			return nil, nil, false, err
@@ -130,7 +130,7 @@ func (d *Daemon) runPassTxWithData(
 			return nil, nil, false, err
 		}
 
-		// Emit lease_wait_changed when no prior wait event exists or the digest changed (step-3 pinned rule 12).
+		// Emit lease_wait_changed when no prior wait event exists or the digest changed.
 		if len(pq.Published) == 0 || !sameReasonDigest(exit.Wait, pq.Published) {
 			if err := insertEventTx(ctx, tx, idSrc, ws, nowWallMs, contractv1.KindLeaseWaitChanged, &l.ID, &l.SessionID, wsWait); err != nil {
 				return nil, nil, false, err
@@ -171,7 +171,7 @@ func (d *Daemon) runPassTxWithData(
 			}
 			waits[exit.Fold.Reason] += exit.Fold.Ms
 		}
-		// R4-2: persist granted_boot_ms with the grant.
+		// Persist granted_boot_ms with the grant.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE leases SET state = 'granted', granted_at_ms = ?, granted_boot_ms = ?, mode = ?,
 			       wait_mark_boot_ms = NULL, published_reasons_json = NULL, retry_at_boot_ms = NULL, rev = rev + 1

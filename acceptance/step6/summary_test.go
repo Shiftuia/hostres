@@ -1,6 +1,6 @@
 package acceptance_test
 
-// AC-7, AC-8, AC-10, AC-13: /v1/summary query validation and contract, window boundaries,
+// /v1/summary query validation and contract, window boundaries,
 // nearest-rank percentiles, grouping and host events, migration 0002 upgrade + query plans + caps,
 // and structural constraints for package ui (ADR 0021, INV-20).
 
@@ -26,7 +26,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// TestSummaryEndpointValidationAndContract covers AC-7: strict ?period= query validation on
+// TestSummaryEndpointValidationAndContract checks strict ?period= query validation on
 // client and admin sockets, 200 responses validating against summary.schema.json, and the manifest version.
 func TestSummaryEndpointValidationAndContract(t *testing.T) {
 	rawManifest, err := os.ReadFile(filepath.Join(repoRoot, "contracts", "manifest.json"))
@@ -112,7 +112,7 @@ func decodeSummary(t *testing.T, h *harness, period string) contractv1.Summary {
 	return *v.(*contractv1.Summary)
 }
 
-// TestSummaryMathWindowsPercentilesAndGrouping covers AC-8: inclusive wall-clock window boundaries,
+// TestSummaryMathWindowsPercentilesAndGrouping checks inclusive wall-clock window boundaries,
 // live leases excluded, nearest-rank wait/hold percentiles, rejected leases excluded from wait_ms,
 // (tenant, label) grouping, 50 groups + other, and host-level writer_stall.
 func TestSummaryMathWindowsPercentilesAndGrouping(t *testing.T) {
@@ -424,7 +424,7 @@ func buildV1Database(t *testing.T, dbPath string) {
 	must(t, err)
 }
 
-// TestMigration0002UpgradeQueryPlansAndSummaryCaps covers AC-10: v1 DB upgrades to v2 on daemon start
+// TestMigration0002UpgradeQueryPlansAndSummaryCaps checks v1 DB upgrades to v2 on daemon start
 // with data intact, EXPLAIN QUERY PLAN uses leases_ended and events_notable_time without full scans,
 // and lowered scan caps set complete=false + covered_from + UI notice.
 func TestMigration0002UpgradeQueryPlansAndSummaryCaps(t *testing.T) {
@@ -548,7 +548,7 @@ func TestMigration0002UpgradeQueryPlansAndSummaryCaps(t *testing.T) {
 	})
 }
 
-// TestUIStructuralConstraints covers AC-13: package ui imports only contractv1/..., clock and stdlib;
+// TestUIStructuralConstraints checks that package ui imports only contractv1/..., clock and stdlib;
 // only cmd/hostres imports ui; ui embeds its templates/CSS; no template/HTML file under ui/ contains
 // forbidden tags or attributes (ADR 0021, INV-20).
 func TestUIStructuralConstraints(t *testing.T) {

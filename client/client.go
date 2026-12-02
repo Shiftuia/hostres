@@ -297,7 +297,7 @@ func (c *Client) startAttempt(ctx context.Context, b *attemptBudget, longPollWai
 		deadline = now + time.Duration(longPollWaitS)*time.Second + longPollMargin
 		hasDeadline = true
 	} else {
-		// R6-19: default per-call timeout bounds every non-long-poll attempt so a silent socket cannot hang indefinitely.
+		// Default per-call timeout bounds every non-long-poll attempt so a silent socket cannot hang indefinitely.
 		deadline = now + defaultCallTimeout
 		hasDeadline = true
 	}
@@ -317,7 +317,7 @@ func (c *Client) startAttempt(ctx context.Context, b *attemptBudget, longPollWai
 		if now >= b.recoverDeadline {
 			return nil, nil, nil, false, nil, nil, fmt.Errorf("%w: %w", ErrUnavailable, b.lastRecoverErr)
 		}
-		// R5-1: the 30 s recovery deadline applies only while the daemon keeps answering 503,
+		// The 30 s recovery deadline applies only while the daemon keeps answering 503,
 		// never to a healthy long-poll bounded by its own wait_s + margin.
 		if longPollWaitS == 0 && (!hasDeadline || b.recoverDeadline <= deadline) {
 			deadline = b.recoverDeadline
@@ -699,7 +699,7 @@ func (c *Client) Health(ctx context.Context) (contractv1.Health, error) {
 
 // Confirm calls POST /v1/leases/{id}/confirm (used by hostres exec).
 // It enforces a boot-clock overall deadline (RecoverMaxWait, default 30 s) from the very first
-// attempt so an accepted connection that sends no headers cannot hang confirm indefinitely (R6-19).
+// attempt so an accepted connection that sends no headers cannot hang confirm indefinitely.
 func (c *Client) Confirm(ctx context.Context, id uuid.UUID) (contractv1.LeaseView, error) {
 	b := attemptBudget{
 		hasOverallDeadline: true,

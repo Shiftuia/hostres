@@ -124,7 +124,7 @@ func (w *Watcher) Events() <-chan daemon.CgroupEvent {
 	return w.events
 }
 
-// Rescan returns a signal channel notified whenever inotify overflows or the event buffer fills (R6-4).
+// Rescan returns a signal channel notified whenever inotify overflows or the event buffer fills.
 func (w *Watcher) Rescan() <-chan struct{} {
 	return w.rescanCh
 }

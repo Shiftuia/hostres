@@ -1,7 +1,7 @@
 // Package policy implements the pure hostres scheduler, admission rules, wait accounting,
 // and reclaim policy helpers.
 //
-// Writer invariant (R3-7): the single writer enqueues a request (MarkMs = now, Published = nil)
+// Writer invariant: the single writer enqueues a request (MarkMs = now, Published = nil)
 // and runs its first Pass on the same boot-clock reading inside one transaction, so Published is
 // populated before time advances and no fold ever adds positive duration under an empty reason.
 package policy
@@ -200,7 +200,7 @@ func Eligible(q Queued, nowMs int64) int64 {
 }
 
 // ExitFold computes the fold for a lease leaving the queue outside a pass.
-// It enforces the R3-7 invariant: a positive fold duration must always carry a non-empty primary
+// It enforces the writer invariant: a positive fold duration must always carry a non-empty primary
 // reason (the writer enqueues and runs the first pass on one boot-clock reading).
 func ExitFold(q Queued, nowMs int64) Fold {
 	ms := nowMs - q.MarkMs

@@ -20,7 +20,7 @@ import (
 
 const defaultCPUCapacity = 12
 
-// errProjectionUnavailable indicates a read view cannot be computed validly (e.g. after a recovered policy panic, R4-7).
+// errProjectionUnavailable indicates a read view cannot be computed validly (e.g. after a recovered policy panic).
 var errProjectionUnavailable = errors.New("projection unavailable")
 
 var allSwitchKeys = []contractv1.SwitchKey{
@@ -41,7 +41,7 @@ type policyCgroupInput struct {
 	prepFailedLeaseID string
 }
 
-// readSnapshot is an immutable snapshot published atomically by the writer after each commit (R4-6).
+// readSnapshot is an immutable snapshot published atomically by the writer after each commit.
 // Readers load one pointer and never mutate any field or map inside it.
 type readSnapshot struct {
 	epoch                 int64
@@ -766,7 +766,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 		}
 	}
 	// If an in-flight preparation's lease left the queue (e.g. cancelled) before its worker finished,
-	// keep its resources charged until cleanup releases the durable preparation row (review 0015 item 4).
+	// keep its resources charged until cleanup releases the durable preparation row.
 	if d.cfg.Mode == contractv1.ModeCgroup && cg.preparing != nil && !prepInQueued && !chargedLeaseIDs[cg.preparing.leaseID] {
 		snap.Charged = append(snap.Charged, policy.Charged{
 			ID:   cg.preparing.leaseID,
@@ -798,7 +798,7 @@ func (d *Daemon) buildPolicySnapshotFromData(
 }
 
 // buildPolicySnapshotTx builds a policy.Snapshot from a single SQLite transaction (and optional writer maps).
-// When grantedBoot/published are nil (read-only paths), all marks are read directly from SQLite in the same snapshot (R4-6).
+// When grantedBoot/published are nil (read-only paths), all marks are read directly from SQLite in the same snapshot.
 func (d *Daemon) buildPolicySnapshotTx(
 	ctx context.Context,
 	tx store.Tx,
@@ -898,7 +898,7 @@ func computeQueuePositions(queued []policy.Queued) (map[string]int, map[string]i
 	return pos, classPos
 }
 
-// buildLeaseViewTx constructs a LeaseView from ONE consistent SQLite snapshot (zero external runtime maps on reads, R4-6).
+// buildLeaseViewTx constructs a LeaseView from ONE consistent SQLite snapshot (zero external runtime maps on reads).
 func (d *Daemon) buildLeaseViewTx(
 	ctx context.Context,
 	tx store.Tx,

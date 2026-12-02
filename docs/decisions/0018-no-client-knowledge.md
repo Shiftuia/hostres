@@ -1,13 +1,10 @@
 # 0018 hostres knows no client
 
 ## Context
-Client names and integration plans had spread into the contract (a closed actor list), the schema, examples, tests and documents, so each new client or client change touched the broker.
+Client names had spread into the contract, schema, examples, tests and documents, and same-UID peers cannot be told apart by credentials.
 
 ## Decision
-hostres is a generic broker and the contract is the only coupling: any client can swap it for another broker that serves the contract. No client name or client-specific logic lives here; names are free, bounded strings. Facts a client would hard-code (statuses, exit codes, limits, versions) are exported by `contractv1`. How a particular client integrates, falls back or migrates is designed in that client's repository.
+hostres is a generic broker and the contract is the only coupling. Tenants are free bounded names authenticated by tenant-owned token files (`adhoc` needs none); operator calls use a separate admin socket. Facts a client would hard-code are exported by `contractv1`; integration designs live in client repositories.
 
-## Consequences
-Adding a client needs a token file, not a release. A change that one client asks for must be stated as a generic guarantee.
-
-## Status
-Active
+## Why not the alternative
+Hard-coded names force a broker release for each client, and UID alone cannot identify a tenant. The interactive limit is keyed by tenant, not session: a session key would be bypassed by opening new sessions and would miss draining leases.

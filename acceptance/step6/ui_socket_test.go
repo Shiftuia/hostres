@@ -1,6 +1,6 @@
 package acceptance_test
 
-// AC-1..AC-4: ui.sock lifecycle and gates, strict ?period= routing and method/body checks,
+// ui.sock lifecycle and gates, strict ?period= routing and method/body checks,
 // security headers and static HTML hygiene with relative links, and zero-write guarantee (ADR 0021).
 
 import (
@@ -30,7 +30,7 @@ import (
 	"github.com/Shiftuia/hostres/ui"
 )
 
-// TestUISocketLifecycleAndGates covers AC-1: binary creates ui.sock, 200 HTML, other UID 403,
+// TestUISocketLifecycleAndGates checks binary creates ui.sock, 200 HTML, other UID 403,
 // pre-phase-A 503 with Retry-After, stop 503, and concurrency cap 2 -> 503 busy.
 func TestUISocketLifecycleAndGates(t *testing.T) {
 	t.Run("binary_creates_ui_sock", func(t *testing.T) {
@@ -342,8 +342,8 @@ func TestUISocketLifecycleAndGates(t *testing.T) {
 	})
 }
 
-// TestUIRoutesMethodsAndStrictQuery covers AC-2 (with owner amendment: strict ?period= query parameter,
-// dropped path-segment period pages, 405 on non-GET, 400 on body, and /v1/... isolated with no writes).
+// TestUIRoutesMethodsAndStrictQuery checks strict ?period= query parameter,
+// dropped path-segment period pages, 405 on non-GET, 400 on body, and /v1/... isolated with no writes.
 func TestUIRoutesMethodsAndStrictQuery(t *testing.T) {
 	h := newHarness(t, func(o *harnessOpts) { o.mode = contractv1.ModeCgroup })
 
@@ -480,7 +480,7 @@ func TestUIRoutesMethodsAndStrictQuery(t *testing.T) {
 	}
 }
 
-// TestUISecurityHeadersMarkupAndRelativeLinks covers AC-3: CSP/nosniff/no-store on every response,
+// TestUISecurityHeadersMarkupAndRelativeLinks checks CSP/nosniff/no-store on every response,
 // zero scripts/forms/inputs/buttons/method=/on*=/style=, meta refresh, active period aria-current,
 // relative href/src only, and working under http.StripPrefix("/hostres", ...).
 func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
@@ -578,7 +578,7 @@ func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
 	}
 }
 
-// TestUIRendersPerformNoWrites covers AC-4: 20 renders of each page leave every table's row count,
+// TestUIRendersPerformNoWrites checks 20 renders of each page leave every table's row count,
 // max seqs, and PRAGMA data_version unchanged; the UI issues only the four read GETs.
 func TestUIRendersPerformNoWrites(t *testing.T) {
 	var spyMu sync.Mutex

@@ -1,13 +1,10 @@
-# 0016 Agent-docs layout checked by doccheck
+# 0016 OpenSpec capability specs, lean ADRs, checked by doccheck
 
 ## Context
-Stale archives, a growing decision log and per-step reports competed with the current spec in every search, and code comments cited section numbers that silently broke.
+A single growing specification, stale archives and process history in comments competed with current truth in every agent search.
 
 ## Decision
-Keep one desired-state `docs/SPEC.md` with stable ids, short ADRs for active non-obvious decisions, `docs/status.md` with Next, Known defects and Not verified, and on-demand skills in `.agents/skills` (symlinked for Claude). Git history is the archive; working briefs live untracked in `plan/`. Code comments explain why and may cite `INV-n`, `S-n` or `ADR NNNN`. `tools/doccheck` enforces the allowlist, budgets, references, comment rules, invariant coverage and the symlink in `make check`.
+Desired behaviour lives in `openspec/specs/<capability>/spec.md` (OpenSpec format only); changes arrive as delta specs archived into them, with the change folder and archive deleted in the same merge. ADRs keep only active choices as Context, Decision and Why not the alternative. `tools/doccheck` enforces layout, budgets, ids and comment rules in `make check`.
 
-## Consequences
-New Markdown elsewhere fails the check. A document grows only by raising its budget in the same commit. Keep active ADRs only. Record replacements in new ADRs and delete superseded or rejected records. Git preserves the history.
-
-## Status
-Active
+## Why not the alternative
+The OpenSpec skills and kept archive add about 100 KB of always-found text and placeholder purposes; git already keeps history.

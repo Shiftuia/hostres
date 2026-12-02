@@ -4,7 +4,7 @@ description: Use when changing or debugging cgroup-mode enforcement, transient s
 ---
 # systemd, D-Bus and cgroup enforcement
 
-Normative: FR-40 to FR-49, FR-66, FR-87, FR-89, FR-98, INV-7, INV-9 to INV-11. Rationale: ADR 0002, ADR 0006, ADR 0009, ADR 0019.
+Normative: `openspec/specs/workload-placement/spec.md` (FR-40 to FR-49 except FR-43, FR-66, FR-98, INV-7, INV-9 to INV-11) and the receipt rules in `openspec/specs/observability-and-ui/spec.md` (FR-87, FR-89). Rationale: ADR 0002, ADR 0006, ADR 0009, ADR 0019.
 
 ## Slices and units
 - `res.slice` weight 400; `res-interactive.slice` 1000, `res-prod.slice` 300, `res-work.slice` 100, `res-bg.slice` `idle` (0 on D-Bus). Lease slice `res-<class>-L<32 hex>.slice` nests by dash under them.
@@ -39,6 +39,3 @@ Normative: FR-40 to FR-49, FR-66, FR-87, FR-89, FR-98, INV-7, INV-9 to INV-11. R
 
 ## realproc
 `make realproc` runs `acceptance/step5/realproc/` (tag `realproc && linux`) against the real user manager: transient `res*.slice`, lease slices, `hr5-*` and `hostres-L*` units only, all stopped afterwards. It fails if a hostres daemon already answers or a `res*.slice` is active, so run it before installing or with the service stopped. A skip (no user systemd, or the scope case outside `user@.service`) is not a pass.
-
-## Reference numbers
-Warm local read-only host calls, p99/max ms: `cgroup.events` 0.021/0.037, directory stat 0.009/0.032, terminal bundle 0.158/0.193, enumeration of 347 entries 0.190/0.281, 50 terminal bundles 6.46/8.01. Grant p99 with fake systemd: 12.31 ms non-race, 82.40 ms with race instrumentation (dated results, not thresholds).

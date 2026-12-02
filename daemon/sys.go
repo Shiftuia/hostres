@@ -49,7 +49,7 @@ func isLowerHexByte(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
 }
 
-// isValidUUID checks canonical lowercase 8-4-4-4-12 UUID format without regex (R4-20).
+// isValidUUID checks canonical lowercase 8-4-4-4-12 UUID format without regex.
 func isValidUUID(s string) bool {
 	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
 		return false
@@ -158,7 +158,7 @@ func validateTokenStat(st unix.Stat_t, ownUID int) error {
 }
 
 // readTenantTokenHash opens $STATE_DIR/tokens/<tenant> without following symlinks,
-// verifies regular file / 0600 / ownUID / <= 4 KiB on the opened fd, and returns its SHA-256 digest (R4-12).
+// verifies regular file / 0600 / ownUID / <= 4 KiB on the opened fd, and returns its SHA-256 digest.
 func readTenantTokenHash(stateDir, tenant string, ownUID int) ([]byte, error) {
 	if tenant == "" || len(tenant) > 255 || strings.ContainsAny(tenant, "/\\.\x00") {
 		return nil, errors.New("invalid tenant name")
@@ -224,7 +224,7 @@ func releaseFlock(f *os.File) {
 	_ = f.Close()
 }
 
-// uuidv7Source mints UUIDv7 strings from a 256-bit OS CSPRNG seed drawn outside write transactions (R4-22).
+// uuidv7Source mints UUIDv7 strings from a 256-bit OS CSPRNG seed drawn outside write transactions.
 type uuidv7Source struct {
 	seed    [32]byte
 	counter uint64

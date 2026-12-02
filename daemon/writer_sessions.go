@@ -119,7 +119,7 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 	nowWall := d.opts.Clock.Wall()
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	// Review 0015 item 2, 0016 #3: elapsed deadlines are final — persist pending_end_reason before
+	// Elapsed deadlines are final — persist pending_end_reason before
 	// returning 410 ttl_elapsed so a crash or restart cannot revive the session through startup renewal.
 	if d.isSessionDeadlineElapsed(sessRow.ID, nowBootMs) {
 		if perr := d.persistPendingSessionExpiry(req.ctx, sessRow.ID, contractv1.SessionEndReasonTTLElapsed); perr != nil {
@@ -181,7 +181,7 @@ func (d *Daemon) handleHeartbeat(req writerReq) writerResp {
 }
 
 func (d *Daemon) handleCloseSession(req writerReq) writerResp {
-	// Recovery gate (review 0014): no terminal transition before phase B commits.
+	// Recovery gate: no terminal transition before phase B commits.
 	if d.cfg.Mode == contractv1.ModeCgroup && d.ws.recovering {
 		return writerResp{apiErr: &apiError{
 			status:      http.StatusServiceUnavailable,

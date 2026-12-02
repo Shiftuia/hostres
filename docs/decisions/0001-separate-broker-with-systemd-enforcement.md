@@ -1,13 +1,10 @@
 # 0001 A separate broker daemon with systemd enforcement
 
 ## Context
-The host's workloads had separate admission paths and independent GPU lock domains. No evaluated tool combined externally owned workload leases with user-slice enforcement: Nomad needs workload ownership and raised root and licensing concerns; HTCondor and pueue own submitted work; rcq has no licence file. Governor (MIT) offered TTL and replay ideas, rcq the split between admission and external execution, Slurm structured wait reasons, Flux `sdexec` transient-unit practice.
+Independent clients on one host had separate admission paths and GPU lock domains, and none owns the others' work.
 
 ## Decision
-Build hostres as a separate daemon in its own repository with its own contract versioning, serving independent, equal clients. Admission is the broker's; enforcement is systemd's (user slices, cpu and memory controllers); clients own and stop their workload units. Copy code only from Governor, with its MIT notice. No root helper.
+hostres is a separate daemon and repository with its own contract version, serving equal clients. Admission is the broker's; enforcement is systemd's user slices; clients own and stop their units. No root helper. Code is copied only from Governor (MIT, notice kept).
 
-## Consequences
-Whether a client waits or falls back while the broker is down is that client's decision. Borrowed ideas need no new dependency. IO limits and GPU device enforcement stay out until the host delegates them.
-
-## Status
-Active
+## Why not the alternative
+A workload scheduler (Nomad, HTCondor, pueue) must own work it did not submit and raised root or licence concerns; admission inside one client makes every other client depend on it.

@@ -567,7 +567,7 @@ func renderHandler(t testing.TB, h http.Handler, method, target string, hdrs map
 	return uiResp{status: res.StatusCode, hdr: res.Header.Clone(), body: string(raw)}
 }
 
-// ---- binary builder for AC-1 ----
+// ---- binary builder for ui.sock lifecycle tests ----
 
 var (
 	binOnce sync.Once

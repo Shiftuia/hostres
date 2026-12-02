@@ -15,14 +15,9 @@ import (
 	"unicode/utf8"
 )
 
-// specMaxBytes started as the spec's size when the layout migration landed
-// (48382 bytes) plus 10 %; it grew for the contract gate, routing exception,
-// long-poll failure rules, read-only UI and period summaries (ADR 0021).
-// Raise it deliberately, in the commit whose text needs it.
-const specMaxBytes = 55700
-
 const (
-	adrMaxLines              = 25
+	adrMaxBytes              = 1000
+	adrMaxNonBlankLines      = 15
 	skillMaxLines            = 300
 	acceptanceReadmeMaxLines = 60
 	skillsLink               = ".claude/skills"
@@ -35,7 +30,9 @@ var lineBudgets = map[string]int{
 	"docs/status.md": 150,
 }
 
-var requiredDocs = []string{"AGENTS.md", "CLAUDE.md", "README.md", "docs/SPEC.md", "docs/status.md"}
+var requiredDocs = []string{"AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md", openspecConfig}
+
+var adrSections = []string{"Context", "Decision", "Why not the alternative"}
 
 var statusSections = []string{"Next", "Known defects", "Not verified"}
 
@@ -86,6 +83,7 @@ func Check(root string, files []string) []string {
 	}
 	r.checkRequired()
 	r.checkAllowlist()
+	r.checkOpenSpec()
 	r.checkBudgets()
 	r.checkADRs()
 	r.checkSkills()
@@ -124,6 +122,16 @@ func countLines(s string) int {
 	n := strings.Count(s, "\n")
 	if s != "" && !strings.HasSuffix(s, "\n") {
 		n++
+	}
+	return n
+}
+
+func countNonBlankLines(s string) int {
+	n := 0
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			n++
+		}
 	}
 	return n
 }
@@ -172,11 +180,14 @@ func isADR(p string) bool {
 
 func allowedMarkdown(p string) bool {
 	switch p {
-	case "AGENTS.md", "CLAUDE.md", "README.md", "docs/SPEC.md", "docs/status.md":
+	case "AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md":
 		return true
 	}
-	if isADR(p) {
+	if isADR(p) || isCapabilitySpec(p) || isOpenSpecChangeMarkdown(p) || isOpenSpecSchemaMarkdown(p) {
 		return true
+	}
+	if isForbiddenOpenSpecSkill(p) {
+		return false
 	}
 	parts := strings.Split(p, "/")
 	switch {
@@ -192,6 +203,17 @@ func allowedMarkdown(p string) bool {
 
 func (r *repo) checkAllowlist() {
 	for _, f := range r.files {
+		if f == "docs/SPEC.md" {
+			r.addf("docs/SPEC.md: removed; desired state lives under openspec/specs/<capability>/spec.md")
+			continue
+		}
+		if f == openspecArchive || strings.HasPrefix(f, openspecArchive+"/") {
+			continue
+		}
+		if isForbiddenOpenSpecSkill(f) {
+			r.addf("%s: OpenSpec skills are forbidden", f)
+			continue
+		}
 		if strings.HasSuffix(f, ".md") && !allowedMarkdown(f) {
 			r.addf("%s: Markdown outside the allowed tree (AGENTS.md lists it); fold it into an allowed document or delete it", f)
 		}
@@ -206,16 +228,19 @@ func (r *repo) checkBudgets() {
 			}
 		}
 	}
-	if r.tracked["docs/SPEC.md"] {
-		if n := len(r.read("docs/SPEC.md")); n > specMaxBytes {
-			r.addf("docs/SPEC.md: %d bytes, budget %d", n, specMaxBytes)
-		}
-	}
 	for _, f := range r.markdown() {
+		if isADR(f) {
+			text := r.read(f)
+			if n := len(text); n > adrMaxBytes {
+				r.addf("%s: %d bytes, budget %d", f, n, adrMaxBytes)
+			}
+			if n := countNonBlankLines(text); n > adrMaxNonBlankLines {
+				r.addf("%s: %d non-blank lines, budget %d", f, n, adrMaxNonBlankLines)
+			}
+			continue
+		}
 		max := 0
 		switch {
-		case isADR(f):
-			max = adrMaxLines
 		case strings.HasSuffix(f, "/SKILL.md"):
 			max = skillMaxLines
 		case strings.HasPrefix(f, "acceptance/"):
@@ -250,30 +275,37 @@ func (r *repo) checkADRs() {
 			continue
 		}
 		lines := unfenced(r.read(f))
-		seen := map[string]int{}
+		var got []string
+		var starts []int
 		for i, l := range lines {
 			if strings.HasPrefix(l, "## ") {
-				seen[strings.TrimSpace(l[3:])] = i
+				got = append(got, strings.TrimSpace(l[3:]))
+				starts = append(starts, i)
+			} else if strings.HasPrefix(l, "### ") {
+				r.addf("%s: subsection %q; keep only sections %s", f, strings.TrimSpace(l[4:]), strings.Join(adrSections, ", "))
 			}
 		}
-		for _, h := range []string{"Context", "Decision", "Consequences", "Status"} {
-			if _, ok := seen[h]; !ok {
-				r.addf("%s: missing section ## %s", f, h)
-			}
-		}
-		i, ok := seen["Status"]
-		if !ok {
+		if strings.Join(got, "\n") != strings.Join(adrSections, "\n") {
+			r.addf("%s: sections %q, want exactly %q", f, got, adrSections)
 			continue
 		}
-		status := ""
-		for _, l := range lines[i+1:] {
-			if t := strings.TrimSpace(l); t != "" {
-				status = t
-				break
+		for idx, h := range got {
+			end := len(lines)
+			if idx+1 < len(starts) {
+				end = starts[idx+1]
 			}
-		}
-		if status != "Active" {
-			r.addf("%s: status must be Active, got %q", f, status)
+			nonBlank := 0
+			for _, l := range lines[starts[idx]+1 : end] {
+				if strings.TrimSpace(l) != "" {
+					nonBlank++
+				}
+				if containsWordFold(l, "tbd") {
+					r.addf("%s: section ## %s contains placeholder TBD", f, h)
+				}
+			}
+			if nonBlank == 0 {
+				r.addf("%s: section ## %s is empty", f, h)
+			}
 		}
 	}
 }
@@ -679,27 +711,55 @@ func adrCitations(text string) []string {
 	}
 }
 
-// definitions collects the ids the spec defines: list items that open
-// with a bold id ("- **INV-4** ...") and scenario headings ("### S-3 ...").
+func isStableID(s string) bool {
+	for _, p := range idPrefixes {
+		if rest, ok := strings.CutPrefix(s, p); ok && digits(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// definitions collects the stable ids defined across openspec/specs/<cap>/spec.md:
+// Requirement headings define INV-n, FR-n, NFR-n (unique across capabilities) and S-n;
+// Scenario headings define S-n (multiple sub-branch scenarios may share an S-n);
+// bold list items ("- **INV-4** ...") also define matching stable ids.
 func (r *repo) definitions() map[string]bool {
 	defs := map[string]bool{}
-	if !r.tracked["docs/SPEC.md"] {
-		return defs
-	}
-	for i, l := range unfenced(r.read("docs/SPEC.md")) {
-		var id string
-		switch {
-		case strings.HasPrefix(l, "- **"):
-			id, _, _ = strings.Cut(l[len("- **"):], "**")
-		case strings.HasPrefix(l, "### S-"):
-			id, _, _ = strings.Cut(l[len("### "):], " ")
-		default:
-			continue
-		}
+	defineUnique := func(f string, line int, id string) {
 		if defs[id] {
-			r.addf("docs/SPEC.md:%d: %s is defined twice", i+1, id)
+			r.addf("%s:%d: %s is defined twice", f, line, id)
 		}
 		defs[id] = true
+	}
+	for _, f := range r.capabilitySpecs() {
+		for i, l := range unfenced(r.read(f)) {
+			switch {
+			case strings.HasPrefix(l, "### Requirement:"):
+				for _, p := range []string{"INV-", "FR-", "NFR-"} {
+					for _, id := range citations(l, p) {
+						defineUnique(f, i+1, id)
+					}
+				}
+				for _, id := range citations(l, "S-") {
+					defs[id] = true
+				}
+			case strings.HasPrefix(l, "#### Scenario:"):
+				for _, id := range citations(l, "S-") {
+					defs[id] = true
+				}
+			case strings.HasPrefix(l, "- **"):
+				id, _, ok := strings.Cut(l[len("- **"):], "**")
+				if !ok || !isStableID(id) {
+					continue
+				}
+				if strings.HasPrefix(id, "S-") {
+					defs[id] = true
+				} else {
+					defineUnique(f, i+1, id)
+				}
+			}
+		}
 	}
 	return defs
 }
@@ -730,16 +790,19 @@ func (r *repo) citingTexts() map[string]string {
 func (r *repo) checkCitations(defs map[string]bool) {
 	adrs := r.adrNumbers()
 	texts := r.citingTexts()
+	hasSpecs := len(r.capabilitySpecs()) > 0
 	for _, f := range r.files {
 		text, ok := texts[f]
 		if !ok {
 			continue
 		}
 		missing := map[string]bool{}
-		for _, p := range idPrefixes {
-			for _, id := range citations(text, p) {
-				if !defs[id] {
-					missing[id] = true
+		if hasSpecs {
+			for _, p := range idPrefixes {
+				for _, id := range citations(text, p) {
+					if !defs[id] {
+						missing[id] = true
+					}
 				}
 			}
 		}
@@ -782,6 +845,63 @@ func (r *repo) goComments(f string) []comment {
 	}
 }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// hasKfixToken reports whether text mentions a fix-chain marker as a standalone
+// prefix (such as bare or numbered tags, case-insensitively).
+func hasKfixToken(text string) bool {
+	lower := strings.ToLower(text)
+	const needle = "kfix"
+	for i := 0; ; {
+		j := strings.Index(lower[i:], needle)
+		if j < 0 {
+			return false
+		}
+		at := i + j
+		end := at + len(needle)
+		beforeOK := at == 0 || !isAlnum(lower[at-1])
+		afterOK := end == len(lower) || !isASCIIAlpha(lower[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		i = at + 1
+	}
+}
+
+// roundNumToken returns the first review-round phrase (word followed by spaces
+// and digits, case-insensitively) in text, or "".
+func roundNumToken(text string) string {
+	lower := strings.ToLower(text)
+	const needle = "round"
+	for i := 0; ; {
+		j := strings.Index(lower[i:], needle)
+		if j < 0 {
+			return ""
+		}
+		at := i + j
+		p := at + len(needle)
+		if at == 0 || !isAlnum(lower[at-1]) {
+			spaces := 0
+			for p < len(lower) && (lower[p] == ' ' || lower[p] == '\t') {
+				p++
+				spaces++
+			}
+			if spaces > 0 {
+				q := p
+				for q < len(lower) && lower[q] >= '0' && lower[q] <= '9' {
+					q++
+				}
+				if q > p && (q == len(lower) || !isAlnum(lower[q])) {
+					return text[at:q]
+				}
+			}
+		}
+		i = at + 1
+	}
+}
+
 func (r *repo) checkGoComments() {
 	for _, f := range r.files {
 		if !strings.HasSuffix(f, ".go") {
@@ -797,12 +917,18 @@ func (r *repo) checkGoComments() {
 			if len(citations(c.text, "D-")) > 0 {
 				bad = append(bad, "a decision id")
 			}
-			// Requirement ids (FR-n, and NFR-n, which contains it) stay in the
-			// spec; a comment cites an invariant or an ADR instead.
-			for _, p := range []string{"FR-", "NFR-"} {
+			// Requirement and process ids stay out of Go comments; a comment
+			// explains why and may cite only INV-n, S-n or ADR NNNN.
+			for _, p := range []string{"FR-", "NFR-", "K-", "AC-"} {
 				if ids := citations(c.text, p); len(ids) > 0 {
 					bad = append(bad, ids[0])
 				}
+			}
+			if hasKfixToken(c.text) {
+				bad = append(bad, "kfix")
+			}
+			if tok := roundNumToken(c.text); tok != "" {
+				bad = append(bad, tok)
 			}
 			if len(bad) > 0 {
 				r.addf("%s:%d: comment cites %s; comments explain why and may cite only INV-n, S-n or ADR NNNN", f, c.line, strings.Join(bad, ", "))
@@ -878,7 +1004,7 @@ func (r *repo) checkInvariantCoverage(defs map[string]bool) {
 	}
 	for _, id := range sortedKeys(defs) {
 		if strings.HasPrefix(id, "INV-") && !cited[id] {
-			r.addf("docs/SPEC.md: %s is not cited by any TestXxx in a _test.go; add // %s to the doc comment or body of a test that proves it", id, id)
+			r.addf("openspec/specs: %s is not cited by any TestXxx in a _test.go; add // %s to the doc comment or body of a test that proves it", id, id)
 		}
 	}
 }

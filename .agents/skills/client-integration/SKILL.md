@@ -4,7 +4,7 @@ description: Use when changing a client-visible guarantee, the Go client package
 ---
 # Client integration
 
-Normative: the wire contract and FR-1 to FR-27 in `docs/SPEC.md`, INV-18 and INV-19. hostres knows no client by name and a client could swap it for another broker, so the contract is the only coupling. How a particular client schedules, falls back or migrates is designed in that client's repository, not here. A change to a guarantee a client relies on is classified by the versioning rule below.
+Normative: the wire contract and the capability specs `openspec/specs/sessions-and-auth/spec.md`, `openspec/specs/lease-lifecycle/spec.md` and `openspec/specs/wire-contract-and-admin/spec.md` (INV-18, INV-19). hostres knows no client by name and a client could swap it for another broker, so the contract is the only coupling. How a particular client schedules, falls back or migrates is designed in that client's repository, not here. A change to a guarantee a client relies on is classified by the versioning rule below.
 
 ## What the contract hands a client
 - Take limits, exit codes, the error code → HTTP status table (`HTTPStatuses`), the routing statuses (`StatusUnknownRoute`, `StatusMethodNotAllowed`), wire and content versions from `contractv1` (data of the leaf `contractv1/enum`), never from prose or a copied literal. A non-Go client vendors `contracts/v1`, the examples and `contracts/manifest.json`.
@@ -19,7 +19,7 @@ Normative: the wire contract and FR-1 to FR-27 in `docs/SPEC.md`, INV-18 and INV
 - Persist the complete request before the first submit and replay it byte for byte in the same session; the same `request_id` returns the same lease. A caller deadline cancels by replay then release `abandoned`, independently of the broker timeout.
 - Reuse a pending `request_id` in a newer session only after a confirmed `404 unknown_lease` in the current broker history.
 - Follow a lease by long poll (`since_rev`, `wait_s`), apply views by `rev`, and treat an unknown wait reason as "keep waiting". Final usage after `draining` arrives with the terminal view.
-- Start the workload in a child unit of the granted slice with `hostres exec`, which confirms before the payload starts. The client owns unit discovery, stopping and collecting. Exit 77 is the broker's denial, 69 its unavailability, 2 a pre-exec failure; a payload can return the same codes, so read the lease view and unit evidence. No `confirmed_at` rules out payload entry; a successful confirm can still precede an exec failure.
+- Start the workload in a child unit of the granted slice with `hostres exec`, which confirms before the payload starts. The client owns unit discovery, stopping and collecting. Use the exported exit meanings (`contractv1`); a payload can return the same codes, so tell a launcher denial from a payload exit with the lease view and unit evidence. No `confirmed_at` rules out payload entry; a successful confirm can still precede an exec failure.
 - A client that also guards a resource with its own lock (for example a GPU lock shared with work that runs during a broker outage) takes it after the grant and holds it until release. hostres neither knows nor checks such locks.
 
 ## Events
@@ -29,7 +29,7 @@ Normative: the wire contract and FR-1 to FR-27 in `docs/SPEC.md`, INV-18 and INV
 ## Outage and versions
 - While the broker is down a client waits or applies its own fallback and alerts through its own channel; existing workloads keep running.
 - Compare `health.contract_version.major` with the pinned major and take no new leases on a mismatch. Send `Hostres-Contract` with the wire namespace; `426` means it is not served.
-- Classify every contract change, examples included, as patch, minor or major (the rule in `docs/SPEC.md`, ADR 0017), record it with `make contract-manifest BUMP=<level>`, then `make contracts`. The gate only demands a version above the released one (merge base with `origin/main`, else the last tag); review judges the level. A new value in an enum that the lenient decoder does not open is major.
+- Classify every contract change, examples included, as patch, minor or major (the rule in `openspec/specs/wire-contract-and-admin/spec.md`, ADR 0017), record it with `make contract-manifest BUMP=<level>`, then `make contracts`. The gate only demands a version above the released one (merge base with `origin/main`, else the last tag); review judges the level. A new value in an enum that the lenient decoder does not open is major.
 
 ## Go client (`client`)
 - `client.New(Options)` takes endpoint, clock, timeout and retry policy; the default endpoint is `HOSTRES_ENDPOINT` or `unix://$XDG_RUNTIME_DIR/hostres/hostres.sock`. `NewAdmin` targets `admin.sock`.

@@ -13,7 +13,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// handleGPUScanResult applies an asynchronous /proc GPU scan result from gpuScanWorkerLoop (R7-8).
+// handleGPUScanResult applies an asynchronous /proc GPU scan result from gpuScanWorkerLoop.
 func (d *Daemon) handleGPUScanResult(req writerReq) writerResp {
 	gs := req.gpuScanRes
 	if gs.gen < d.ws.lastGPUScanGen {
@@ -140,7 +140,7 @@ func leaseFitsNow(s policy.Snapshot, l store.Lease) bool {
 }
 
 // classifyGPUHolders classifies ProcFS GPU holders against active charged GPU leases and computes
-// updated unleased list, tracked holders map, and whether detected/cleared events should fire (pinned rule 13, R6-22).
+// updated unleased list, tracked holders map, and whether detected/cleared events should fire.
 func classifyGPUHolders(
 	cgroupRoot string,
 	activeLeases []store.Lease,

@@ -1,6 +1,6 @@
 # Step 6 pinned rules
 
-Normative: `docs/SPEC.md` (FR-97, FR-99, NFR-18) and `docs/decisions/0021-read-only-ui-and-period-summaries.md`.
+Normative: `openspec/specs/observability-and-ui/spec.md` (FR-97, FR-99), `openspec/specs/wire-contract-and-admin/spec.md` (NFR-18) and `docs/decisions/0021-read-only-ui-and-period-summaries.md`.
 
 1. **Period query parameter.** The UI accepts only `GET /ui/` (default `24h`) and `GET /ui/?period=1h|24h|7d|30d`, plus `GET /ui/static/hostres.css` with no query string. Unknown, empty, repeated or invalid query parameters return a 400 HTML error page. Path-segment period URLs (`/ui/1h`, `/ui/7d`, `/ui/30d`, `/ui/24h`) return 404.
 2. **Socket isolation.** `ui.sock` lives in `$XDG_RUNTIME_DIR/hostres/` (0700), enforces same-UID peer credentials (403 HTML), phase-A and stop gates (503 HTML with `Retry-After`), a concurrency cap of 2 in-flight renders (503 HTML with `Retry-After`), and a 3 s render deadline. Non-`/ui/` paths return 404 without mutating state; non-GET methods on `/ui/...` return 405; non-empty bodies return 400.

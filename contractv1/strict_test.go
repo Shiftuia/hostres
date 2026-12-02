@@ -391,7 +391,7 @@ func (r *countingSpaceReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestLargeNumberLiteralRejectedFast verifies R2-2 / AC-3: a 1 MB integer or fractional
+// TestLargeNumberLiteralRejectedFast verifies that a 1 MB integer or fractional
 // number literal is rejected before schema validation in well under 10 ms.
 func TestLargeNumberLiteralRejectedFast(t *testing.T) {
 	prefix := []byte(`{"tenant":"adhoc","holder":"x","ttl_s":`)

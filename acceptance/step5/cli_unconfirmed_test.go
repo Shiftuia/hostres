@@ -1,6 +1,6 @@
 package acceptance_test
 
-// K-1 (review 0025 F1): a service-mode hostres run whose unit ends with status 0 although hostres exec never
+// A service-mode hostres run whose unit ends with status 0 although hostres exec never
 // confirmed.
 
 import (
@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// AC-K1: in service mode, a unit that ends with exit status 0 while the lease has no confirmed_at means the command
+// In service mode, a unit that ends with exit status 0 while the lease has no confirmed_at means the command
 // never ran. systemd reports a first process killed by SIGTERM as success, so hostres run must read the lease
 // itself: without confirmed_at it releases `failure` and exits 77 (lost before cmd starts). With
 // confirmed_at set, exit 0 stays `success`.

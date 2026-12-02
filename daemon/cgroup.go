@@ -41,7 +41,7 @@ const (
 	dirStreamBatchSize          = 128
 )
 
-// slicePopulation represents the four distinct states of a cgroup.events read (R6-1, fail closed).
+// slicePopulation represents the four distinct states of a cgroup.events read (fail closed).
 type slicePopulation int
 
 const (
@@ -51,7 +51,7 @@ const (
 	popPopulated
 )
 
-// cgroupIdentity identifies a specific cgroup directory instance (R6-3, R6-15).
+// cgroupIdentity identifies a specific cgroup directory instance.
 // On real Linux cgroupfs, (dev, ino) uniquely identifies a kernfs directory across replacements.
 type cgroupIdentity struct {
 	valid    bool
@@ -71,7 +71,7 @@ func (a cgroupIdentity) replacedBy(b cgroupIdentity) bool {
 	return a.path != "" && b.path != "" && a.path != b.path
 }
 
-// gpuHolderKey deduplicates GPU holders by (pid, startTicks) to prevent PID-reuse confusion (R6-22).
+// gpuHolderKey deduplicates GPU holders by (pid, startTicks) to prevent PID-reuse confusion.
 type gpuHolderKey struct {
 	pid        int
 	startTicks int64
@@ -228,7 +228,7 @@ func computeExpectedSliceProps(cpuTokens int, memMiB int64, memMaxPct int) expec
 }
 
 // expectedSlicePropsForLease derives expected slice properties from the committed limits
-// stored on a granted/draining lease so reclaim always enforces the ceiling it advertises (R6-23).
+// stored on a granted/draining lease so reclaim always enforces the ceiling it advertises.
 func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSliceProps {
 	cw := uint64(policy.CPUWeight(int(l.CpuTokens)))
 	if l.CpuWeight.Valid && l.CpuWeight.Int64 >= 1 {
@@ -259,7 +259,7 @@ func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSl
 	}
 }
 
-// readFileBounded reads at most maxBytes from path in fsys without unbounded allocation (R6-14).
+// readFileBounded reads at most maxBytes from path in fsys without unbounded allocation.
 func readFileBounded(fsys fs.FS, path string, maxBytes int64) ([]byte, error) {
 	if fsys == nil {
 		return nil, errors.New("nil fs")
@@ -279,7 +279,7 @@ func readFileBounded(fsys fs.FS, path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// readDirNamesStream streams directory entry names in bounded batches (R6-14).
+// readDirNamesStream streams directory entry names in bounded batches.
 func readDirNamesStream(fsys fs.FS, dir string, fn func(name string) bool) error {
 	if fsys == nil {
 		return errors.New("nil fs")
@@ -325,7 +325,7 @@ var leaseClassDirs = []string{
 }
 
 // cgroupDirCursor pages lease slice directory discovery across writer turns, reading at most
-// maxEntries entries per turn so recovery and live discovery remain bounded (0018 #4).
+// maxEntries entries per turn so recovery and live discovery remain bounded.
 type cgroupDirCursor struct {
 	classIdx int
 	dirFile  fs.ReadDirFile
@@ -436,7 +436,7 @@ func (c *cgroupDirCursor) step(cgFS fs.FS, maxEntries int) (names []string, done
 	return names, false, nil
 }
 
-// statCgroupIdentity reads the cgroup directory's identity (kernfs dev/ino on Linux) (R6-3, R6-15).
+// statCgroupIdentity reads the cgroup directory's identity (kernfs dev/ino on Linux).
 func statCgroupIdentity(cgFS fs.FS, sliceName string) (cgroupIdentity, error) {
 	dir := sliceRelPath(sliceName)
 	if dir == "" || cgFS == nil {
@@ -507,8 +507,8 @@ func sliceMatchesProps(props map[string]any, want expectedSliceProps) bool {
 	return ok1 && ok2 && ok3 && ok4 && cw == want.cpuWeight && mh == want.memHighByte && mm == want.memMaxByte && sw == leaseSliceSwapMax
 }
 
-// readManagerIdentity reads the systemd user manager's (pid, startTicks) from CgroupFS and ProcFS
-// (pinned rule 10). Must be called outside store.Write.
+// readManagerIdentity reads the systemd user manager's (pid, startTicks) from CgroupFS and ProcFS.
+// Must be called outside store.Write.
 func readManagerIdentity(cgFS, procFS fs.FS) (int64, int64, error) {
 	procsRaw, err := readFileBounded(cgFS, "init.scope/cgroup.procs", maxCgroupFileBytes)
 	if err != nil {
@@ -578,7 +578,7 @@ func readModePrerequisites(cgFS fs.FS) bool {
 	return hasCPUAndMem("cgroup.controllers") && hasCPUAndMem("cgroup.subtree_control")
 }
 
-// readSlicePopulation reads <slice>/cgroup.events and returns one of four distinct states (R6-1, fail closed):
+// readSlicePopulation reads <slice>/cgroup.events and returns one of four distinct states (fail closed):
 // popEmpty ("populated 0"), popPopulated ("populated 1"), popAbsent (fs.ErrNotExist), or popUnknown (any read/parse error).
 func readSlicePopulation(cgFS fs.FS, sliceName string) (slicePopulation, error) {
 	dir := sliceRelPath(sliceName)
@@ -609,7 +609,7 @@ func readSlicePopulation(cgFS fs.FS, sliceName string) (slicePopulation, error) 
 }
 
 // sliceCgroupLimitsMatch verifies that the live cgroup v2 directory enforces the expected
-// CPUWeight, MemoryHigh, MemoryMax, and MemorySwapMax limits directly from cgroupfs (0018 #5).
+// CPUWeight, MemoryHigh, MemoryMax, and MemorySwapMax limits directly from cgroupfs.
 func sliceCgroupLimitsMatch(cgFS fs.FS, sliceName string, want expectedSliceProps) bool {
 	dir := sliceRelPath(sliceName)
 	if dir == "" || cgFS == nil {
@@ -650,7 +650,7 @@ type slicePopCheck struct {
 }
 
 // checkSlicePopulationInWriter brackets readSlicePopulation with two directory identity stats
-// so a single transient ENOENT or mid-read replacement never frees a charge (0018 #5, #6).
+// so a single transient ENOENT or mid-read replacement never frees a charge.
 func checkSlicePopulationInWriter(cgFS fs.FS, sliceName string) slicePopCheck {
 	cgBefore, beforeErr := statCgroupIdentity(cgFS, sliceName)
 	pop, popErr := readSlicePopulation(cgFS, sliceName)
@@ -808,7 +808,7 @@ type sliceUsageRead struct {
 	hasMemEv bool
 }
 
-// readSliceUsage reads a lease slice's cgroup receipt files once (pinned rule 11).
+// readSliceUsage reads a lease slice's cgroup receipt files once.
 // Any unreadable or malformed file produces a reset receipt (measured=false).
 func readSliceUsage(cgFS fs.FS, sliceName string) sliceUsage {
 	return readSliceUsageDetailed(cgFS, sliceName).usage
@@ -934,7 +934,7 @@ func parseCgroupV2Path(raw string) (string, error) {
 	return "", errors.New("no unified cgroup v2 entry")
 }
 
-// isCallerInSlice checks that callerCgroup is a descendant cgroup under the lease slice (rule 7).
+// isCallerInSlice checks that callerCgroup is a descendant cgroup under the lease slice.
 func isCallerInSlice(cgroupRoot, sliceName, callerCgroup string) bool {
 	rel := sliceRelPath(sliceName)
 	if cgroupRoot == "" || rel == "" || callerCgroup == "" {
@@ -954,8 +954,8 @@ type drmFDInfo struct {
 	hasVRAM   bool
 }
 
-// scanGPUHolders scans ProcFS for same-uid processes holding /dev/dri/renderD* (pinned rule 13).
-// Streams directory entries, caps file reads (R6-14), reads process start ticks and deduplicates DRM clients (R6-22).
+// scanGPUHolders scans ProcFS for same-uid processes holding /dev/dri/renderD*.
+// Streams directory entries, caps file reads, reads process start ticks and deduplicates DRM clients.
 // Must be called outside store.Write and outside the writer goroutine.
 func scanGPUHolders(procFS fs.FS) ([]gpuHolderSample, error) {
 	var out []gpuHolderSample

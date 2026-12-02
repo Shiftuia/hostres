@@ -70,7 +70,7 @@ func (d *Daemon) captureSnapshotFromDataTx(
 		pausedCopy[k] = v
 	}
 	switchRecs := slices.Clone(ws.switches)
-	// R5-2: metrics counters are kept incrementally in writer memory (rebuilt once in phase A);
+	// Metrics counters are kept incrementally in writer memory (rebuilt once in phase A);
 	// captureSnapshotTx never scans the events table.
 	metricsClasses := ws.metricsClasses
 	metricsAlerts := buildMetricsAlerts(ws.metricsAlerts)

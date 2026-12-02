@@ -1,6 +1,6 @@
 package acceptance_test
 
-// Round 2, review 0024 item 1: `hostres daemon` (single instance, explicit mode, sd_notify and the
+// `hostres daemon` (single instance, explicit mode, sd_notify and the
 // config rules). The real binary runs in slots mode with every path under a temp directory and no D-Bus address, so
 // it touches nothing of the host's. A UNIX datagram socket stands in for systemd's NOTIFY_SOCKET.
 //

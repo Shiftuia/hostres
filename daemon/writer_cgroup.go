@@ -36,7 +36,7 @@ type activePrep struct {
 }
 
 // prepCleanupHold holds a failed or aborted preparation's capacity and blocks any other preparation
-// until its operation-owned detached cleanup completes (pinned rules 9).
+// until its operation-owned detached cleanup completes.
 type prepCleanupHold struct {
 	opID          uint64
 	leaseID       string
@@ -46,7 +46,7 @@ type prepCleanupHold struct {
 	startedBootMs int64
 }
 
-// orphanCharge retains capacity charged for an orphaned slice (R7-2).
+// orphanCharge retains capacity charged for an orphaned slice.
 type orphanCharge struct {
 	leaseID       string
 	seq           int64
@@ -93,7 +93,7 @@ func (d *Daemon) observeSliceForReleaseInWriter(sliceName string) terminalObs {
 		return obs
 	}
 	if popBefore == popAbsent {
-		// 0018 #6: a single ENOENT never proves absence. If the directory existed before
+		// A single ENOENT never proves absence. If the directory existed before
 		// or a second stat sees a directory (or any non-ENOENT error), fail closed to popUnknown.
 		cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
 		if beforeErr == nil || !errors.Is(beforeErr, fs.ErrNotExist) || afterErr == nil || !errors.Is(afterErr, fs.ErrNotExist) {

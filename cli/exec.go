@@ -133,7 +133,7 @@ func Exec(ctx context.Context, o ExecOptions) int {
 	return runCommand(cmd, "hostres exec", stderr, signals, "")
 }
 
-// CheckInherited enforces the no-nested-acquisition rule (R6-18):
+// CheckInherited enforces the no-nested-acquisition rule:
 // if HOSTRES_LEASE is absent from env, returns (false, 0) so the caller may acquire;
 // if HOSTRES_LEASE is present and valid, returns (true, 0) when covered or (false, ExitRejected=65) when exceeded;
 // if HOSTRES_LEASE is present but malformed, duplicated, or has missing/malformed resource fields,
@@ -143,7 +143,7 @@ func CheckInherited(env []string, req contractv1.LeaseRequest) (inPlace bool, co
 	return inPlace, code
 }
 
-// CheckInheritedErr behaves like CheckInherited and writes a diagnostic message to stderr on malformed env (R6-18).
+// CheckInheritedErr behaves like CheckInherited and writes a diagnostic message to stderr on malformed env.
 func CheckInheritedErr(env []string, req contractv1.LeaseRequest, stderr io.Writer) (inPlace bool, code int, err error) {
 	inh, present, perr := parseInheritedEnv(env)
 	if perr != nil {

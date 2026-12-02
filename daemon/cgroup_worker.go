@@ -155,7 +155,7 @@ type finalizeLiveRescanReq struct {
 	anyStale       bool
 }
 
-// withBootDeadlineCtx cancels a child context when clk.Boot() reaches deadlineMs (pinned rule 9).
+// withBootDeadlineCtx cancels a child context when clk.Boot() reaches deadlineMs.
 // release stops the timer, cancels the context, and joins the watcher goroutine.
 func withBootDeadlineCtx(parent context.Context, clk clock.Clock, deadlineMs int64) (context.Context, *atomic.Bool, func()) {
 	ctx, cancel := context.WithCancel(parent)
@@ -236,7 +236,7 @@ func (d *Daemon) enqueueStopSlice(req cleanupReq) {
 }
 
 // gpuScanWorkerLoop runs periodic /proc GPU scans on a dedicated goroutine so a slow /proc walk
-// never delays timer-driven session expiry, wait timeouts, or drain retries (R7-8).
+// never delays timer-driven session expiry, wait timeouts, or drain retries.
 func (d *Daemon) gpuScanWorkerLoop() {
 	for {
 		select {
@@ -258,7 +258,7 @@ func (d *Daemon) gpuScanWorkerLoop() {
 }
 
 // syncHostEvents drains all pending watcher/rescan events through eventWorkerLoop
-// before the calling HTTP handler proceeds (step-4 pinned rule 4).
+// before the calling HTTP handler proceeds.
 func (d *Daemon) syncHostEvents(ctx context.Context) error {
 	if d.cfg.Mode != contractv1.ModeCgroup || d.opts.Watcher == nil {
 		return nil
@@ -528,7 +528,7 @@ func (d *Daemon) ensureClassSlices(ctx context.Context) error {
 			}
 		}
 
-		// Always inspect the actual class slice (resolves lost signals/replies and verifies CPUWeight, R6-10).
+		// Always inspect the actual class slice (resolves lost signals/replies and verifies CPUWeight).
 		inspCtx, _, rel2 := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 		uprops, ierr := d.opts.Systemd.GetUnitProperties(inspCtx, spec.name)
 		if ierr != nil {
@@ -597,7 +597,7 @@ func (d *Daemon) checkSliceForStopInWriter(ctx context.Context, req cleanupReq) 
 	return r, ok
 }
 
-// stopSliceIfEmptyOutcome performs the D-Bus stop of an unleased, empty slice (mode "fail", R6-5, R6-21).
+// stopSliceIfEmptyOutcome performs the D-Bus stop of an unleased, empty slice (mode "fail").
 // All cgroup.events checks run synchronously in the writer via cmdCheckSliceForStop;
 // the worker issues only D-Bus calls and reports their outcome as a hint.
 func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (stopSliceOutcome, string) {
@@ -633,7 +633,7 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 	stopCtx, _, release := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 	defer release()
 
-	// Check systemd unit state and ConsistsOf before stopping (R6-5).
+	// Check systemd unit state and ConsistsOf before stopping.
 	props, perr := d.opts.Systemd.GetUnitProperties(stopCtx, req.sliceName)
 	if perr != nil {
 		if errors.Is(perr, ErrManagerDisconnected) {
@@ -696,7 +696,7 @@ func (d *Daemon) stopSliceIfEmptyOutcome(ctx context.Context, req cleanupReq) (s
 		}
 		return stopOutcomeStopped, ""
 	case <-stopCtx.Done():
-		// Verify over D-Bus whether systemd reports the unit inactive (R6-21).
+		// Verify over D-Bus whether systemd reports the unit inactive.
 		// The writer always re-reads cgroupfs before releasing any durable charge.
 		checkCtx, _, relCheck := withBootDeadlineCtx(ctx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 		p, cerr := d.opts.Systemd.GetUnitProperties(checkCtx, req.sliceName)
@@ -740,7 +740,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 			},
 		})
 		if r, ok := resp.body.(finishPrepCleanupReply); ok && r.needRetry {
-			// 0018 #8: writer retained the hold (e.g. replacement empty slice); fall through
+			// The writer retained the hold (e.g. replacement empty slice); fall through
 			// to the cancellable retry path with the same operation ID instead of a lossy enqueue.
 			if errStr == "" {
 				errStr = "slice still present after StopUnit"
@@ -751,7 +751,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 	case stopOutcomeFailed, stopOutcomeBusy:
 	}
 	// Cleanup StopUnit failed (e.g. transient D-Bus error): keep capacity charged and retry after 5 s boot clock.
-	// Raise an enforcement_error {stop_unit} alert once repeated failures occur (R7-2, pinned rule 19).
+	// Raise an enforcement_error {stop_unit} alert once repeated failures occur.
 	if d.lifeCtx.Err() != nil {
 		return
 	}
@@ -791,7 +791,7 @@ func (d *Daemon) handleStopSliceReq(req cleanupReq) {
 }
 
 func (d *Daemon) cgroupWorkerLoop() {
-	// Phase B runs first, retrying every 5 s on boot clock while D-Bus is unreachable (pinned rule 1).
+	// Phase B runs first, retrying every 5 s on boot clock while D-Bus is unreachable.
 	for !d.runPhaseBOnce() {
 		if d.lifeCtx.Err() != nil {
 			return
@@ -846,7 +846,6 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 
 	want := computeExpectedSliceProps(task.cpuTokens, task.memMiB, d.cfg.MemMaxPct)
 
-	// R6-11 / amendment 4a4 (pinned rule 9):
 	// ONE 10 s boot-clock deadline spans the entire preparation.
 	// StartTransientUnit + job wait get 8 s (10 s minus 2 s inspection reserve),
 	// and inspection & correction run in the remaining 2 s under prepCtx.
@@ -855,7 +854,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 	prepCtx, prepTimedOut, releasePrep := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, prepDeadlineMs)
 	defer releasePrep()
 
-	// R6-5: Serialize with any in-flight cleanup StopUnit on the same slice.
+	// Serialize with any in-flight cleanup StopUnit on the same slice.
 	genBefore, rgenBefore, acquired := d.beginSlicePrep(prepCtx, task.sliceName)
 	var prepLockOnce sync.Once
 	releasePrepLock := func() {
@@ -881,7 +880,7 @@ func (d *Daemon) runGrantPrep(task prepTask) {
 		hint.failOp = contractv1.EnforcementPayloadOperationStartUnit
 		hint.failErr = "preparation timed out waiting for slice cleanup"
 	} else {
-		// Step 2 (pinned rule 9): StartTransientUnit + job wait within the 8 s start budget.
+		// Step 2: StartTransientUnit + job wait within the 8 s start budget.
 		startCtx, startTimedOut, releaseStart := withBootDeadlineCtx(prepCtx, d.opts.Clock, startDeadlineMs)
 		jobCh := make(chan string, 1)
 		_, startErr := d.opts.Systemd.StartTransientUnit(startCtx, task.sliceName, "replace", want.props, jobCh)

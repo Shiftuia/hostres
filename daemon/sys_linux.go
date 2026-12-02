@@ -13,7 +13,7 @@ import (
 )
 
 // probePeerPidfdSupport verifies at startup that the host kernel supports SO_PEERPIDFD
-// (Linux >= 6.5, required for race-free cgroup-mode confirm pinning, R6-16 / R7-10).
+// (Linux >= 6.5, required for race-free cgroup-mode confirm pinning).
 func probePeerPidfdSupport() error {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -33,7 +33,7 @@ func probePeerPidfdSupport() error {
 	return nil
 }
 
-// peerPin holds a SO_PEERPIDFD file descriptor pinned to the connecting process (R6-16).
+// peerPin holds a SO_PEERPIDFD file descriptor pinned to the connecting process.
 type peerPin struct {
 	mu     sync.Mutex
 	pidfd  int
@@ -96,7 +96,7 @@ func pidfdAlive(pidfd int, expectedPID int) bool {
 }
 
 // readCgroup reads /proc/<pid>/cgroup from procFS while verifying before and after that the
-// SO_PEERPIDFD remains alive and bound to expectedPID, preventing PID-reuse races (R6-16).
+// SO_PEERPIDFD remains alive and bound to expectedPID, preventing PID-reuse races.
 func (p *peerPin) readCgroup(procFS fs.FS, expectedPID int) (string, error) {
 	if p == nil {
 		return "", errors.New("peer pidfd pinning unavailable")

@@ -1,13 +1,10 @@
 # 0010 Boot-clock deadlines and fold-on-change wait attribution
 
 ## Context
-Wall-clock steps must not move deadlines. Attributing wait time per reason on every scheduler pass would depend on pass cadence and write for every queued lease.
+Wall-clock steps must not move deadlines, and per-reason wait time must not depend on how often the scheduler runs.
 
 ## Decision
-Deadlines use boot-clock marks and durations; wall time only annotates records. Wait time folds under the previous primary reason in the transaction that publishes a wait change or ends the queued phase, from a persisted boot mark. Same-boot downtime folds under `daemon_recovering`; a reboot cancels the queue with nothing folded. A writer stall over 1 s extends live sessions.
+Deadlines use boot-clock marks and durations; wall time only annotates. Wait time folds under the previous reason only when a wait change or queue exit commits; same-boot downtime folds under `daemon_recovering`.
 
-## Consequences
-Attribution is cadence independent and timeouts never slip across restarts. A crash attributes its unfolded pre-crash interval to `daemon_recovering`; a 30 s checkpoint would bound that at the cost of periodic writes.
-
-## Status
-Active
+## Why not the alternative
+Wall deadlines break on clock steps; sampling every pass writes for every queued lease and biases attribution by cadence. The cost: a crash attributes its unfolded interval to `daemon_recovering`.

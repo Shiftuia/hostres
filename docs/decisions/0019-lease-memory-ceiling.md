@@ -1,13 +1,10 @@
 # 0019 Enforce lease memory with a hard ceiling
 
 ## Context
-On v0.8.0, a 128 MiB lease targeting a 480 MiB tmpfs write stalled near 148 MB for over two minutes. With a 192 MiB ceiling and swap disabled, the slice recorded 23,191 high events and zero OOMs.
+A lease limited by `MemoryHigh` with swap available stalled for minutes under throttling instead of failing, while holding its capacity.
 
 ## Decision
-As of 2026-12-01, lease slices use the rounded-up `MemoryMax` ceiling from FR-42 and zero swap from FR-98. Clear `MemoryHigh` with D-Bus `uint64` max when correcting a slice. Verify the manager reports infinity and cgroupfs reports `memory.high=max`. Zero-memory leases have no RAM ceiling.
+Lease slices get a rounded-up `MemoryMax` above the declared memory, `MemorySwapMax=0` and `MemoryHigh` cleared, verified in the manager and cgroupfs.
 
-## Consequences
-Unreclaimable overflow can reach the hard ceiling and trigger a lease-local OOM promptly. Grants retain the declared memory in `mem_high_mib` for compatibility. Usage receipts and warnings still report actual kernel counters, including high events from before an upgrade.
-
-## Status
-Active
+## Why not the alternative
+A soft limit can leave unreclaimable overflow stalled indefinitely; a hard ceiling turns it into a prompt lease-local OOM the client can see.

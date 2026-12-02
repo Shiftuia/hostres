@@ -200,7 +200,7 @@ func (s *Store) SchemaVersion(ctx context.Context) (int64, error) {
 	return s.provider.GetDBVersion(ctx)
 }
 
-// FailNextCommit arms a one-shot commit failure for the next Write to start (R3-9).
+// FailNextCommit arms a one-shot commit failure for the next Write to start.
 // A Write claims any pending fault when it starts; that claimed fault is consumed by that Write
 // even if its callback returns an error (in which case nothing commits either way).
 func (s *Store) FailNextCommit(err error) {

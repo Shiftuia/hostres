@@ -39,8 +39,8 @@ func onlyConfirm(t testing.TB, p *faultProxy, id string) proxied {
 	return rs[0]
 }
 
-// TestS1NoNestedAcquisitionCanWait: S-1 and S-1b. Step 3 runs through the Go client's Inherited().Covers, as
-// S-16 row 4 says (hostres run is step 5): a request above the inherited lease is refused before any daemon
+// TestS1NoNestedAcquisitionCanWait: S-1 and S-1b. Step 3 runs through the Go client's Inherited().Covers
+// (hostres run is tested in step 5): a request above the inherited lease is refused before any daemon
 // call, and one within it runs in place.
 // INV-5
 func TestS1NoNestedAcquisitionCanWait(t *testing.T) {

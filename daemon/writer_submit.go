@@ -32,7 +32,7 @@ func (d *Daemon) handleSubmitLease(req writerReq) writerResp {
 	mem := d.readMemInWriter()
 	secretHash := hashSecret(req.secret)
 
-	// Authenticate session and check replay in a single read-only transaction (step-3 pinned rule 2).
+	// Authenticate session and check replay in a single read-only transaction.
 	var sessRow store.Session
 	var sessFound bool
 	var existing *store.Lease

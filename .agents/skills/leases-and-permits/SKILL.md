@@ -4,7 +4,7 @@ description: Use when changing or debugging CPU and memory admission, the queue,
 ---
 # CPU and memory permits and leases
 
-The normative rules are FR-10 to FR-49 in `docs/SPEC.md`; rationale is in ADR 0004, ADR 0005 and ADR 0010. This skill holds the detail behind them.
+The normative rules are in `openspec/specs/queue-and-policy/spec.md` and `openspec/specs/lease-lifecycle/spec.md`; rationale is in ADR 0004, ADR 0005 and ADR 0010. This skill holds the detail behind them.
 
 ## Admission
 - Needs: a kind is needed when its amount is > 0 (GPU: `exclusive`). Unneeded kinds are never checked or reserved.

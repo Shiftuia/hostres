@@ -51,7 +51,7 @@ type Daemon struct {
 	opts   Options
 	ownUID int
 
-	// Lifecycle coordination (R4-4): Start and writerLoop share lifeCtx; Stop joins Start and wg before unlocking.
+	// Lifecycle coordination: Start and writerLoop share lifeCtx; Stop joins Start and wg before unlocking.
 	lifeCtx    context.Context
 	lifeCancel context.CancelFunc
 	stopCh     chan struct{}
@@ -92,16 +92,16 @@ type Daemon struct {
 	// Monotonic operation token counter for D-Bus preparation/cleanup ownership.
 	opIDSeq atomic.Uint64
 
-	// Crash-only failure signaling (R6-8).
+	// Crash-only failure signaling.
 	fatalCh   chan error
 	fatalOnce sync.Once
 
-	// Fixed user-manager identity captured in Phase A (cgroup mode, R6-8).
+	// Fixed user-manager identity captured in Phase A (cgroup mode).
 	hasManager        bool
 	managerPID        int64
 	managerStartTicks int64
 
-	// Per-slice serialization, generation tracking, and immediate invalidation state (R6-3, R6-4, R6-5).
+	// Per-slice serialization, generation tracking, and immediate invalidation state.
 	sliceMu              sync.Mutex
 	sliceTrack           map[string]*sliceTrackState
 	rescanGen            uint64
@@ -110,10 +110,10 @@ type Daemon struct {
 	invalidationPending  map[string]bool
 	verifiedRescanGen    map[string]uint64
 
-	// Monotonic generation counter for GPU scan worker results (R6-14).
+	// Monotonic generation counter for GPU scan worker results.
 	gpuScanGenSeq atomic.Uint64
 
-	// snap is an immutable committed snapshot swapped atomically by the writer after each commit (R4-6).
+	// snap is an immutable committed snapshot swapped atomically by the writer after each commit.
 	snap atomic.Pointer[readSnapshot]
 
 	// notifyMu protects the broadcast wakeup channel for long-poll and SSE subscribers,
@@ -216,7 +216,7 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 }
 
 // Fatal returns a channel that receives the fatal error if the daemon aborts crash-only
-// (e.g., D-Bus manager disconnect or user-manager identity change while running, R6-8).
+// (e.g., D-Bus manager disconnect or user-manager identity change while running).
 func (d *Daemon) Fatal() <-chan error {
 	return d.fatalCh
 }
@@ -233,8 +233,8 @@ func (d *Daemon) WaitForWriter(ctx context.Context) error {
 	}
 }
 
-// Run starts the daemon and blocks until ctx is canceled or a crash-only fatal error occurs
-// (R6-8, R7-6). On fatal error it stops the daemon (closing sockets and releasing the flock)
+// Run starts the daemon and blocks until ctx is canceled or a crash-only fatal error occurs.
+// On fatal error it stops the daemon (closing sockets and releasing the flock)
 // and returns the fatal error so a daemon entry point exits non-zero.
 func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.Start(ctx); err != nil {
@@ -382,7 +382,7 @@ func (d *Daemon) getSSEPageSize() int {
 }
 
 // readBootIDCtx reads /proc/sys/kernel/random/boot_id interruptibly during startup
-// before checkModeSwitchConflict (R4-4). Decision-relevant meminfo and cgroupfs reads
+// before checkModeSwitchConflict. Decision-relevant meminfo and cgroupfs reads
 // run synchronously inside runPhaseA.
 func readBootIDCtx(ctx context.Context, procFS fs.FS) (string, error) {
 	type result struct {
@@ -642,7 +642,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Read boot_id interruptibly so Stop can cancel startup before mode check or Phase A (R4-4).
+	// Read boot_id interruptibly so Stop can cancel startup before mode check or Phase A.
 	bootID, err := readBootIDCtx(startCtx, d.opts.ProcFS)
 	if err != nil {
 		d.setStartupFailure(err.Error())
@@ -654,14 +654,14 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// R6-6: Refuse mode change before mutating DB if incompatible leases survive on this boot.
+	// Refuse mode change before mutating DB if incompatible leases survive on this boot.
 	if err := d.checkModeSwitchConflict(startCtx, bootID); err != nil {
 		d.setStartupFailure(err.Error())
 		cleanup()
 		return err
 	}
 
-	// Probe active peer-bound sessions via PidWatcher outside any write transaction (S-15 step 7).
+	// Probe active peer-bound sessions via PidWatcher outside any write transaction, before phase A commits.
 	peerProbe, err := d.probePeerSessions(startCtx)
 	if err != nil {
 		d.setStartupFailure(err.Error())
@@ -721,7 +721,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 }
 
 // Stop cancels startup and writer lifecycles, waits for Start and all goroutines to finish,
-// shuts down HTTP listeners without committing state, and only then releases the flock (R4-4).
+// shuts down HTTP listeners without committing state, and only then releases the flock.
 func (d *Daemon) Stop(ctx context.Context) error {
 	d.stopOnce.Do(func() {
 		d.lifeCancel()

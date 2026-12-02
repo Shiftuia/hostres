@@ -362,7 +362,7 @@ func allIn(values []string, set map[string]bool) bool {
 
 // TestDecodersMapIsNotExported parses the non-test files of contractv1 and fails if any package-level
 // declaration exports the identifier Decoders. The map was mutable, so any importer could replace a decoder for
-// every other user of it; the registry is reached through DecoderFor and Decode* only (K-11).
+// every other user of it; the registry is reached through DecoderFor and Decode* only.
 func TestDecodersMapIsNotExported(t *testing.T) {
 	dir := filepath.Join(repoRoot, "contractv1")
 	fset := token.NewFileSet()

@@ -412,7 +412,7 @@ func isExternalHTTPCmd(k writerCmdKind) bool {
 
 // readMemInWriter samples /proc/meminfo synchronously inside the writer turn.
 // On read error it retains the last total for capacity reporting and treats available memory
-// as zero so new memory grants fail closed until meminfo is readable again (0018 #7).
+// as zero so new memory grants fail closed until meminfo is readable again.
 func (d *Daemon) readMemInWriter() memSnapshot {
 	if m, err := readMemInfo(d.opts.ProcFS); err == nil && m.totalMiB > 0 {
 		d.ws.lastValidMem = m
@@ -428,7 +428,7 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 	if d.isStopping() {
 		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
 	}
-	// Step-4 pinned rule 4: drain pending watcher events through eventWorkerLoop before mutating HTTP calls.
+	// Drain pending watcher events through eventWorkerLoop before mutating HTTP calls.
 	if isExternalHTTPCmd(req.kind) && d.cfg.Mode == contractv1.ModeCgroup && d.opts.Watcher != nil {
 		if err := d.syncHostEvents(ctx); err != nil {
 			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
@@ -467,7 +467,7 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 	if res.waitCh == nil {
 		return res
 	}
-	// Wait outside the writer for the preparation's committed outcome (pinned rule 3).
+	// Wait outside the writer for the preparation's committed outcome.
 	select {
 	case finalRes := <-res.waitCh:
 		return finalRes
@@ -530,7 +530,7 @@ func (d *Daemon) writerLoop() {
 		nowBootMs := d.opts.Clock.Boot().Milliseconds()
 		var targetMs int64
 		if retryAtBootMs > 0 {
-			// R4-5: failed due work retries on bounded injected-clock backoff; never disarm the timer.
+			// Failed due work retries on bounded injected-clock backoff; never disarm the timer.
 			targetMs = retryAtBootMs
 		} else {
 			nextMs, ok := d.nextTimerDeadlineMsForLoop(&d.ws, gpuScanInFlight)
@@ -794,10 +794,10 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 	default:
 	}
 
-	// R6-12: Worker completion callbacks (Phase B commit, prep finish, cleanup finish)
+	// Worker completion callbacks (Phase B commit, prep finish, cleanup finish)
 	// run due work first, same as external commands. When nothing is due (e.g. S-4),
 	// runDueWorkIfNeeded performs zero SQLite writes.
-	// R7-1: Respect the due-work retry backoff on internal worker callbacks so a failing DB
+	// Respect the due-work retry backoff on internal worker callbacks so a failing DB
 	// does not trigger redundant due-work commits on every worker notification.
 	skipDueForBackoff := false
 	if !isExternalHTTPCmd(req.kind) && req.kind != cmdSyncDueWork {

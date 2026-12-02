@@ -17,7 +17,7 @@ import (
 	"github.com/Shiftuia/hostres/store"
 )
 
-// sseEventWire preserves stored event payloads as json.RawMessage so exact 64-bit integers are never rounded through float64 (R4-25).
+// sseEventWire preserves stored event payloads as json.RawMessage so exact 64-bit integers are never rounded through float64.
 type sseEventWire struct {
 	Seq        contractv1.EventSeq  `json:"seq"`
 	EventID    contractv1.UUID      `json:"event_id"`
@@ -104,7 +104,7 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rc := http.NewResponseController(w)
-	// R4-19: SSE uses per-write deadlines; clear request-body ReadTimeout.
+	// SSE uses per-write deadlines; clear request-body ReadTimeout.
 	_ = rc.SetReadDeadline(time.Time{})
 
 	writeTimeout := d.getSSEWriteTimeout()
@@ -119,7 +119,7 @@ func (d *Daemon) httpEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// R4-13: subscribe before reading, page by seq with fixed pageSize, drain full pages immediately,
+	// Subscribe before reading, page by seq with fixed pageSize, drain full pages immediately,
 	// apply per-write deadlines, and drop slow subscribers by closing the stream.
 	cursor := since
 	for {

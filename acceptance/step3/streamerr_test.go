@@ -78,7 +78,7 @@ func streamEnd(t *testing.T, opts client.Options) error {
 }
 
 // TestEventStreamReadErrorIsAnInterruption pins criterion 16: a read error on the event stream, here a
-// malformed chunk standing in for a connection reset, is an interruption (K-8).
+// malformed chunk standing in for a connection reset, is an interruption.
 func TestEventStreamReadErrorIsAnInterruption(t *testing.T) {
 	opts := rawStreamServer(t, func(conn net.Conn) {
 		_, _ = io.WriteString(conn, sseHead+"zz\r\n")

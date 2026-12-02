@@ -197,8 +197,8 @@ func isJSONNumberByte(c byte) bool {
 }
 
 // validateJSONLexical scans UTF-8 validated JSON bytes in a single zero-alloc pass to:
-// 1. reject unpaired UTF-16 \uXXXX surrogate escapes before encoding/json replaces them with U+FFFD (R2-4), and
-// 2. reject number literals longer than maxNumberBytes (32) before json.Decoder buffers them (R2-2).
+// 1. reject unpaired UTF-16 \uXXXX surrogate escapes before encoding/json replaces them with U+FFFD, and
+// 2. reject number literals longer than maxNumberBytes (32) before json.Decoder buffers them.
 func validateJSONLexical(data []byte) error {
 	for i := 0; i < len(data); {
 		c := data[i]
@@ -400,7 +400,7 @@ func cloneDefaultValue(v any) any {
 }
 
 // applySchemaDefaults inserts compiled schema default values for absent object properties
-// before typed struct construction (R2-1).
+// before typed struct construction.
 func applySchemaDefaults(sch *jsonschema.Schema, v any) {
 	if sch == nil || v == nil {
 		return

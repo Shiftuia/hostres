@@ -1,0 +1,20 @@
+schema: spec-driven
+
+context: |
+  hostres is a host resource broker: one Linux daemon (Go, SQLite, systemd user
+  slices) that leases CPU tokens, memory and the one exclusive GPU to
+  independent clients it knows nothing about. The wire contract in
+  contracts/v1 is the only coupling. The project is feature-frozen at
+  contract 2.2.0: changes are defect fixes unless the owner approves more.
+  Acceptance tests under acceptance/ are the truth; a scenario names the test
+  that pins it. Out of scope: borrowing, GPU yield, preemption, an interactive
+  latency guarantee, measured admission, IO limits, GPU device enforcement and
+  any root helper.
+
+rules:
+  specs:
+    - A requirement is one behaviour stated in one short SHALL sentence (under 500 characters, so openspec validate --strict passes); details go in its WHEN/THEN scenarios, each naming an existing acceptance test.
+    - Do not restate what a schema, an ADR or AGENTS.md already owns; cite it.
+    - Keep stable ids (INV-n, FR-n, NFR-n, S-n) on the requirement or scenario they describe; never renumber or reuse one.
+    - Every behaviour change is a delta spec under openspec/changes/<id>/, archived into openspec/specs with the change folder deleted in the same merge; never commit openspec/changes/archive.
+    - No placeholder Purpose text and no client names.

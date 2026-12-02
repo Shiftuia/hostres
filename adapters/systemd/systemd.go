@@ -25,7 +25,7 @@ const (
 )
 
 // Conn wraps a go-systemd user D-Bus connection to implement daemon.Systemd.
-// Connection loss is crash-only (R6-8): Conn never reconnects; disconnection errors wrap
+// Connection loss is crash-only: Conn never reconnects; disconnection errors wrap
 // daemon.ErrManagerDisconnected so the daemon sets health failing and exits non-zero.
 type Conn struct {
 	conn *sddbus.Conn

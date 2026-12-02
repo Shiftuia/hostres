@@ -1,13 +1,10 @@
-# 0005 Whole-need leases, no nested acquisition
+# 0005 Whole-need leases, no preemption
 
 ## Context
-A payload that holds one lease and waits for another can deadlock against a waiter that reserved what the payload holds.
+A payload holding one lease while waiting for another can deadlock against a waiter that reserved what it holds, and the broker cannot know how a client recovers work it stops.
 
 ## Decision
-A workload acquires its whole need (CPU, memory, GPU) in one lease, granted atomically. A nested `hostres run` covered by the inherited lease runs in place; a larger nested need exits 65 without calling the daemon. A step that needs the GPU declares it for the whole run.
+A workload acquires its whole need (CPU, memory, GPU) in one atomically granted lease; a nested need beyond the inherited lease fails at once. The daemon never preempts, kills, freezes or signals a client process: a session end drains a populated lease with its charge kept, and revoke ends only the record.
 
-## Consequences
-Some GPU time is held idle by multi-step jobs. If that delays other work materially, the client splits the GPU-heavy part into its own declared step.
-
-## Status
-Active
+## Why not the alternative
+Nested acquisition can wait forever, and broker preemption loses progress in work the broker does not own. The cost is idle GPU time in multi-step jobs, which clients cut by declaring a separate GPU step.

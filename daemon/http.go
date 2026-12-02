@@ -105,7 +105,7 @@ func checkContractVersion(r *http.Request) *apiError {
 	return nil
 }
 
-// rejectUnexpectedBody rejects non-empty bodies on bodyless routes before dispatch, including chunked bodies (R4-19).
+// rejectUnexpectedBody rejects non-empty bodies on bodyless routes before dispatch, including chunked bodies.
 func rejectUnexpectedBody(r *http.Request) *apiError {
 	if r.Body == nil || r.Body == http.NoBody {
 		return nil
@@ -236,8 +236,8 @@ func (d *Daemon) readMemForCmd() (memSnapshot, *apiError) {
 }
 
 // syncDueWorkForRead avoids touching the writer on normal reads when nothing is due on the immutable snapshot,
-// while honoring pinned acceptance rule 1 (deaf-clock deadlines / backward wall steps) and step-4 pinned rule 4
-// (cgroup watcher events delivered before a call are handled before that call is answered).
+// while keeping deadlines on a deaf clock and across backward wall steps, and handling cgroup watcher
+// events delivered before a call before that call is answered.
 func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError) {
 	mem, apiErr := d.readMemForCmd()
 	if apiErr != nil {
@@ -246,7 +246,7 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	if d.hasPanicFailure() {
 		return mem, nil
 	}
-	// Step-4 pinned rule 4: drain any watcher events through the host-event worker first (outside writer, R6-14).
+	// Drain any watcher events through the host-event worker first (outside writer).
 	if d.cfg.Mode == contractv1.ModeCgroup && d.opts.Watcher != nil {
 		if err := d.syncHostEvents(ctx); err != nil {
 			return memSnapshot{}, &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}
@@ -254,7 +254,7 @@ func (d *Daemon) syncDueWorkForRead(ctx context.Context) (memSnapshot, *apiError
 	}
 	snap := d.snap.Load()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
-	// Step-4 pinned rule 12: run a due GPU scan outside the writer before answering read views on a deaf clock.
+	// Run a due GPU scan outside the writer before answering read views on a deaf clock.
 	if d.cfg.Mode == contractv1.ModeCgroup && snap != nil && snap.hasDueGPUScan(nowBootMs) {
 		gen := d.gpuScanGenSeq.Add(1)
 		samples, gerr := scanGPUHolders(d.opts.ProcFS)
@@ -295,14 +295,14 @@ func isClientRoutePath(path string) bool {
 func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool) {
 	w.Header().Set(contractHdr, contractVal)
 
-	// R4-11: fail closed on missing peer credentials or uid mismatch.
+	// Fail closed on missing peer credentials or uid mismatch.
 	cred, ok := peerCredFromRequest(r)
 	if !ok || cred.uid != d.ownUID {
 		writeAPIError(w, &apiError{status: http.StatusForbidden, code: contractv1.ErrorCodeForbidden, message: "peer credentials unavailable or uid mismatch"})
 		return
 	}
 
-	// R4-21: startup gate runs BEFORE version negotiation; everything answers 503 before phase A commits.
+	// Startup gate runs BEFORE version negotiation; everything answers 503 before phase A commits.
 	if !d.phaseADone.Load() {
 		writeAPIError(w, &apiError{
 			status:      http.StatusServiceUnavailable,
@@ -348,7 +348,7 @@ func (d *Daemon) serveHTTP(w http.ResponseWriter, r *http.Request, isAdmin bool)
 		return
 	}
 
-	// R4-21: admin.sock serves only admin (+ observability) routes; client socket serves only client (+ observability) routes.
+	// admin.sock serves only admin (+ observability) routes; client socket serves only client (+ observability) routes.
 	if isAdmin {
 		if strings.HasPrefix(path, "/v1/admin/") {
 			d.routeAdmin(w, r, path)
@@ -498,7 +498,7 @@ func (d *Daemon) httpHeartbeat(w http.ResponseWriter, r *http.Request, sid strin
 
 // waitForPhaseB defers terminal-transition HTTP requests (release, session close, revoke)
 // outside the writer until cgroup phase B has committed, so every terminal transition acts on
-// reconciled slice identity, counter continuity, and throttle state (review 0014).
+// reconciled slice identity, counter continuity, and throttle state.
 func (d *Daemon) waitForPhaseB(w http.ResponseWriter, ctx context.Context) *apiError {
 	if d.cfg.Mode != contractv1.ModeCgroup {
 		return nil
@@ -568,7 +568,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 		writeAPIError(w, apiErr)
 		return
 	}
-	// R4-18: percent-decode query strictly and enforce schema code-point bounds.
+	// percent-decode query strictly and enforce schema code-point bounds.
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		writeAPIError(w, &apiError{
@@ -618,7 +618,7 @@ func (d *Daemon) httpLookupByRequest(w http.ResponseWriter, r *http.Request, sid
 	nowWall := d.opts.Clock.Wall()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
-	// R4-6: read lease and all marks from ONE single SQLite snapshot (zero runtime maps).
+	// Read lease and all marks from ONE single SQLite snapshot (zero runtime maps).
 	var view contractv1.LeaseView
 	var notFound bool
 	err = d.opts.Store.Read(r.Context(), func(tx store.Tx) error {
@@ -707,7 +707,7 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 	}
 
 	if waitS > 0 && hasSinceRev {
-		// R4-19: long-poll manages its own boot-clock deadline; clear the request-body ReadTimeout.
+		// long-poll manages its own boot-clock deadline; clear the request-body ReadTimeout.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 
@@ -726,7 +726,7 @@ func (d *Daemon) httpGetLease(w http.ResponseWriter, r *http.Request, id string)
 		nowWall := d.opts.Clock.Wall()
 		nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
-		// R4-6: single SQLite snapshot with zero runtime maps.
+		// Single SQLite snapshot with zero runtime maps.
 		var view contractv1.LeaseView
 		var readErr *apiError
 		err := d.opts.Store.Read(r.Context(), func(tx store.Tx) error {
@@ -944,7 +944,7 @@ func (d *Daemon) httpStatus(w http.ResponseWriter, r *http.Request) {
 	st, err := d.buildStatus(r.Context(), mem, psi)
 	if err != nil {
 		if errors.Is(err, errProjectionUnavailable) {
-			// R4-7: after a recovered panic, an uncomputable status answers 503 internal/failing, never a schema-invalid 200.
+			// After a recovered panic, an uncomputable status answers 503 internal/failing, never a schema-invalid 200.
 			writeAPIError(w, &apiError{
 				status:  http.StatusServiceUnavailable,
 				code:    contractv1.ErrorCodeInternal,

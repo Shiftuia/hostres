@@ -232,7 +232,7 @@ func shortByStr(v *int) string {
 }
 
 // reasonText renders one wait reason as display text; the shared lenient decoder maps an
-// unrecognized wait reason to "unknown", which this default case displays (pinned rule 6).
+// unrecognized wait reason to "unknown", which this default case displays.
 func reasonText(w contractv1.WaitStatusReasonsElem, leases []contractv1.LeaseView) string {
 	switch w.Reason {
 	case contractv1.WaitReasonCPUCapacity:
@@ -322,7 +322,7 @@ func degradedCheckText(check contractv1.HealthChecksElemCheck) string {
 	}
 }
 
-// degradedReasons lists every failed health check's reason (rule 4).
+// degradedReasons lists every failed health check's reason (headline rule 4).
 func degradedReasons(checks []contractv1.HealthChecksElem) string {
 	var reasons []string
 	for _, c := range checks {
@@ -350,7 +350,7 @@ var pauseOrder = []pauseEntry{
 }
 
 // populatedUnleasedSlices returns the unleased slices that are actually occupied; an
-// unpopulated slice is a leftover empty cgroup, not a running payload (pinned rule).
+// unpopulated slice is a leftover empty cgroup, not a running payload.
 func populatedUnleasedSlices(status *contractv1.Status) []contractv1.UnleasedSlice {
 	var out []contractv1.UnleasedSlice
 	for _, s := range status.UnleasedSlices {
@@ -416,7 +416,7 @@ func joinNonEmpty(sep string, parts ...string) string {
 	return strings.Join(out, sep)
 }
 
-// drainingCount counts leases that outlived their own end (rule 5).
+// drainingCount counts leases that outlived their own end (headline rule 5).
 func drainingCount(leases []contractv1.LeaseView) int {
 	n := 0
 	for _, l := range leases {
@@ -427,7 +427,7 @@ func drainingCount(leases []contractv1.LeaseView) int {
 	return n
 }
 
-// pausedClasses lists the paused classes in display order (rule 6).
+// pausedClasses lists the paused classes in display order (headline rule 6).
 func pausedClasses(status *contractv1.Status) []string {
 	var paused []string
 	for _, pe := range pauseOrder {
@@ -440,7 +440,7 @@ func pausedClasses(status *contractv1.Status) []string {
 	return paused
 }
 
-// leaseCounts tallies running (granted or draining) and queued leases (rule 7).
+// leaseCounts tallies running (granted or draining) and queued leases (headline rule 7).
 func leaseCounts(leases []contractv1.LeaseView) (running, waiting int) {
 	for _, l := range leases {
 		switch l.State {
@@ -469,7 +469,7 @@ const (
 	headlineStateUnknown    headlineState = "unknown"
 )
 
-// headline is the page's single status line (pinned rule 5): State names which rule fired,
+// headline is the page's single status line: State names which rule fired,
 // Tone is its CSS class suffix, and Parts render in template order, the non-zero summary
 // warning/alert period suffix being its own trailing part.
 type headline struct {
@@ -478,7 +478,7 @@ type headline struct {
 	Parts []string
 }
 
-// buildHeadline evaluates the 7 headline rules in strict precedence order (pinned rule 5),
+// buildHeadline evaluates the 7 headline rules in strict precedence order,
 // builds their copy and tone, and appends the non-zero summary warning/alert suffix summed
 // across host, groups and other. It is the single producer of the headline value; the page
 // template owns escaping, rendering Tone and iterating Parts in order.
@@ -702,7 +702,7 @@ func buildSwitches(status *contractv1.Status) []switchRow {
 }
 
 // buildOpenNow lists GPU holders and populated unleased slices that are running right now,
-// independent of whether /v1/summary succeeds (AC-11: summary and status are independent reads).
+// independent of whether /v1/summary succeeds (summary and status are independent reads).
 func buildOpenNow(status *contractv1.Status) []string {
 	if status == nil {
 		return nil

@@ -1,0 +1,74 @@
+# wire-contract-and-admin
+
+## Purpose
+The wire contract, the only coupling to clients (ADR 0011, ADR 0017, ADR 0018), and the operator controls. The schemas in `contracts/v1/` and the `contractv1` exports own every field, route, code and limit; this spec states when each applies.
+
+## Requirements
+
+### Requirement: Schemas and examples (NFR-3, NFR-18, FR-79)
+Every message SHALL be defined by a draft 2020-12 schema in `contracts/v1/`, and every message sent or received in tests SHALL validate against it.
+
+#### Scenario: Examples, enums, actors (TestValidExamplesDecodeAndRoundTrip, TestInvalidExamplesRejected, TestSchemaEnumsEqualDDLChecks, TestFreeActorOnAdminAPI)
+- **WHEN** `contracts/examples/` are decoded (also by `scripts/check-contracts.py`); `common.schema.json` enums are compared with the DDL; admin calls carry a chosen or an invalid actor
+- **THEN** valid ones round-trip and `invalid-*.json` fail; each enum equals its `CHECK` list (changed in one commit), string bounds match, and `metrics.alerts` and `summary.ended_by_reason` list exactly the warning and alert kinds and end reasons; the actor round-trips, one with `/`, `\`, `.` or NUL is `invalid_request` with no event
+- **AND** broker ids are `format: uuidv7`, other strings are enums or bounded strings compared whole, and every wire record carries `host_id`
+
+### Requirement: Strict inbound validation (INV-19, NFR-11)
+Inbound messages SHALL be strict, failing closed on unknown fields and enum values, while replies keep explicit nulls and clients accept additive replies.
+
+#### Scenario: Strict decoding (TestUnknownMembersRejectedAtEveryDepth, TestUnknownEnumValuesRejected, TestInputMustBeOneJSONObject)
+- **WHEN** a message gains an unknown member at any depth or an unknown enum value, or is not one JSON object of at most 1 MiB of valid UTF-8 without duplicate keys, trailing bytes or oversized numbers
+- **THEN** it is rejected before defaults fill the generated types from the validated tree
+
+### Requirement: No regular expressions (INV-20, NFR-17)
+The module SHALL use no `regexp` import, no schema `pattern` or `patternProperties` and no `GLOB`, `LIKE` or `REGEXP` in the DDL.
+
+#### Scenario: No regex (TestNoGoFileImportsRegexp, TestSchemasUseNoRegexKeyword, TestDDLUsesNoPatternMatching)
+- **WHEN** Go files, schemas and migrations are scanned
+- **THEN** none uses a regular expression
+
+### Requirement: Transport and sockets
+The broker SHALL serve HTTP/1.1 JSON or SSE only on same-UID UNIX sockets in `$XDG_RUNTIME_DIR/hostres/` (0700): `hostres.sock` for clients, `admin.sock` for operators, observability on both, and `ui.sock` for the status page; host isolation keeps untrusted same-UID processes from `admin.sock` and the token directory.
+
+#### Scenario: Errors and routing (TestEveryErrorCodeIsReachable, TestRoutingErrorsMatchExportedStatuses)
+- **WHEN** each error condition is provoked; header `Hostres-Contract: 2.0` is sent; an admin call reaches the client socket; unrouted requests or bodies on bodyless routes arrive
+- **THEN** every code but `not_placed` appears with its exported status; `426 unsupported_version` (replies carry `1.0`); `403 forbidden`; `invalid_request` with 400 for a body on a bodyless route, 405 for a non-`GET` on `/v1/leases/{id}`, else 404
+- **AND** timeouts bound headers, reads and idle connections, long polls and SSE drop a reader past its write deadline, and unexpected failures answer `500 internal`
+
+### Requirement: Contract version follows the content
+The content version (`contract_version` in `health`, `status` and `daemon_started`, kept with a schema hash in `contracts/manifest.json`) SHALL rise whenever a published contract file changes, apart from the wire namespace `v1/`, `/v1/` and header major.
+
+#### Scenario: Manifest gate and versions (TestContractManifestGate, TestContractManifestGateRequiresVersionBump, TestHealthAcceptsWireVersionOneWithContentVersionTwo)
+- **WHEN** the unchanged contract, then a changed schema at no higher version than the merge base with `origin/main` (else the last tag), run through the gate; health is read with header `1.0`
+- **THEN** pass, then fail; `contract_version` 2.2.0
+- **AND** patch is descriptions or examples, minor anything additive (an optional field, endpoint, event kind, opt-in state, wider input, a value of an enum the lenient decoder opens), major anything a strict client could reject or misread, shipped with clients drained
+- **AND** clients pin the schemas, validate outbound bodies and decode replies leniently; a client pinning another content major takes no new leases
+
+### Requirement: Exports and the Go client (FR-96, NFR-1)
+`contractv1` SHALL export as data every fact a client would hard-code (error statuses, routing exceptions, CLI exit codes, limits, both versions), and `client` SHALL give typed calls for every route.
+
+#### Scenario: Exports and client (TestContractLeafExportsWireFacts, TestClientTypedErrors, TestTypesLeafDepsAreExactlyLeaves)
+- **WHEN** an external consumer compiles against the exports; the client gets a non-2xx reply; `contractv1/types` deps are listed for darwin/arm64
+- **THEN** every fact is data equal to the schemas; a typed error with code and tombstone fields matches its sentinel; only the leaf `contractv1/enum`
+- **AND** one static binary (`CGO_ENABLED=0`) holds daemon and CLI for Linux; `client`, `clock` and the contract types also build on macOS
+
+### Requirement: Operator switches (FR-71, FR-74)
+The only switches SHALL be `cpu_capacity_tokens` (default 12, 1–256) and `pause_<class>` (0 or 1), set only on `admin.sock`, each change writing one audited `switches` row and one `switch_changed`.
+
+#### Scenario: Switches (TestCLIPauseResumeAndSwitch, TestCLIOperatorErrors)
+- **WHEN** the CLI pauses, resumes and sets switches, once with a bad class or an out-of-range value
+- **THEN** one row (actor, reason code, time, note) per change and `status.switches` lists each key once as `row` or `default`; `invalid_request` and nothing changes
+
+### Requirement: Revoke (FR-73)
+Revoke SHALL end a `queued` or `draining` lease without killing anything and SHALL refuse a `granted` one.
+
+#### Scenario: Revoke (TestRevoke)
+- **WHEN** queued, granted and ended leases are revoked
+- **THEN** only the queued one is `revoked`; `invalid_transition`; the tombstone
+
+### Requirement: Operator CLI (FR-75)
+The CLI `status`, `metrics`, `pause`, `resume`, `switch set` and `revoke` SHALL call the API with actor `cli` and reason `operator_request` by default.
+
+#### Scenario: Reads (TestCLIStatusAndMetrics)
+- **WHEN** `--json` reads run
+- **THEN** the output validates against its schema

@@ -288,7 +288,7 @@ func (d *Daemon) canPruneSliceTrackLocked(sliceName string) bool {
 	return true
 }
 
-// pruneLeaseInMem removes terminal-lease entries from in-memory daemon maps after commit (R7-9).
+// pruneLeaseInMem removes terminal-lease entries from in-memory daemon maps after commit.
 func (d *Daemon) pruneLeaseInMem(leaseID, sliceName string) {
 	d.sliceMu.Lock()
 	if leaseID != "" {
@@ -305,7 +305,7 @@ func (d *Daemon) pruneLeaseInMem(leaseID, sliceName string) {
 }
 
 // pruneTerminalInMem prunes in-memory slice/verification tracking maps for any lease no longer
-// active or held in snap (R7-9). Called after committing a new snapshot.
+// active or held in snap. Called after committing a new snapshot.
 func (d *Daemon) pruneTerminalInMem(snap *readSnapshot) {
 	if snap == nil {
 		return

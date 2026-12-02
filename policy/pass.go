@@ -221,7 +221,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 
 	state := newAllocState(s, charged, prePrepQueued)
 
-	// Phase 1: evaluate due timeouts and failed try-once preparations before picks (S-8d, R3-2, R3-5).
+	// Phase 1: evaluate due timeouts and failed try-once preparations before picks (S-8d).
 	// Capture each Phase 1 timeout's kept wait against the pre-grant state
 	// so it never names a lease granted/picked later in this pass, and retains its published
 	// historical blocker if that blocker released on this exact tick.
@@ -267,7 +267,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 		}
 	}
 
-	// Phase 2: safe first-fit walk in queue order (R3-1).
+	// Phase 2: safe first-fit walk in queue order.
 	granted := make(map[string]bool)
 	pickedID := prePrepID
 	pickedStartedMs := prePrepStartedMs
@@ -331,7 +331,7 @@ func Pass(s Snapshot, nowMs int64) Decisions {
 	}
 
 	// Phase 3: single O(N) forward scan computing post-state wait statuses, post-state try-once
-	// timeouts (R3-12: reservations flow only forward, so skipping a timed-out entry's reservation
+	// timeouts (reservations flow only forward, so skipping a timed-out entry's reservation
 	// keeps one pass linear and idempotent), and next timer wakeups in queue order.
 	var d Decisions
 	if s.Mode == enum.ModeCgroup && prePrepID == "" && holdPrepID == "" && pickedID != "" {
@@ -615,7 +615,7 @@ func buildNonGPReasons(
 
 // fallbackReasons preserves a lease's last published reasons verbatim (including historical
 // blocked_by IDs that released on this exact tick) when a due timeout fires after its prior
-// blocker disappears (R3-5).
+// blocker disappears.
 func fallbackReasons(published []Reason) []Reason {
 	if len(published) == 0 {
 		return []Reason{{

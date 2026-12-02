@@ -1,7 +1,7 @@
 //go:build realproc && linux
 
-// Package realproc_test runs hostres against the real user systemd, real cgroups and real processes
-// (S-16 step 5). It is not part of make check; see the systemd-enforcement skill.
+// Package realproc_test runs hostres against the real user systemd, real cgroups and real processes.
+// It is not part of make check; see the systemd-enforcement skill.
 //
 // What it touches on the host: transient units of the user manager only (res.slice, res-<class>.slice, the lease
 // slices and hr5-* / hostres-L* services of its own leases), all stopped at the end. It never enables, starts or

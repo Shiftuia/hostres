@@ -64,7 +64,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 	err = d.storeWrite(ctx, func(tx store.Tx) error {
 		q := store.NewQueries(tx)
 
-		// 0. Retry any pending verified_epoch invalidations from earlier failed writes (R6-3).
+		// 0. Retry any pending verified_epoch invalidations from earlier failed writes.
 		for _, lid := range pendingInvals {
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE leases SET verified_epoch = NULL
@@ -196,7 +196,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			needPass = true
 		}
 
-		// R4-1: persist GPU lock-delay boot deadline atomically in daemon_starts alongside boot_id.
+		// Persist GPU lock-delay boot deadline atomically in daemon_starts alongside boot_id.
 		if lockDelayChanged {
 			var delayNull sql.NullInt64
 			if next.gpuLockDelayUntilBoot > 0 {
@@ -221,7 +221,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 				}
 			}
 		}
-		// R6-13: Consume due retry marks once so they cannot spin indefinitely.
+		// Consume due retry marks once so they cannot spin indefinitely.
 		for lid, rt := range next.leaseRetryAt {
 			if rt > 0 && nowBootMs >= rt {
 				delete(next.leaseRetryAt, lid)
@@ -244,7 +244,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 			return err
 		}
 
-		// 6. Retention GC (step-3 pinned rule 9).
+		// 6. Retention GC.
 		if nowBootMs-next.lastGCBootMs >= gcIntervalMs {
 			if err := runRetentionGCTx(ctx, tx, nowWallMs-retentionMs, &next); err != nil {
 				return err
@@ -354,7 +354,7 @@ func (d *Daemon) isSessionDeadlineElapsed(sid string, nowBootMs int64) bool {
 }
 
 // persistPendingSessionExpiry durably records sessions.pending_end_reason before returning 410
-// while recovery gates committing the terminal session expiry (review 0016 #3).
+// while recovery gates committing the terminal session expiry.
 func (d *Daemon) persistPendingSessionExpiry(ctx context.Context, sid string, reason contractv1.SessionEndReason) *apiError {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	next := d.ws.clone()

@@ -1,11 +1,11 @@
 // Command doccheck keeps the agent-facing documentation small and true.
 //
-// It fails when Markdown appears outside the allowed tree, when a document
-// outgrows its budget, when a backticked repo path or a stable id (INV-n,
-// FR-n, NFR-n, S-n, ADR NNNN) does not resolve, when a Go comment points at a
-// document section or a retired decision id, when an invariant has no test
-// citing it, or when the shared skills symlink is broken. Run it from the
-// repository root; make check does.
+// It fails when Markdown appears outside the allowed tree, when OpenSpec
+// capability specs or ADRs break their shape or byte/line budgets, when a
+// backticked repo path or a stable id (INV-n, FR-n, NFR-n, S-n, ADR NNNN)
+// does not resolve, when a Go comment carries a process id or doc path, when
+// an invariant has no test citing it, or when the shared skills symlink is
+// broken. Run it from the repository root; make check does.
 package main
 
 import (

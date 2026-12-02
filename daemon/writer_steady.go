@@ -92,7 +92,7 @@ func (d *Daemon) releaseDrain(ctx context.Context, leaseID, sliceName string, ob
 	d.pruneLeaseInMem(leaseID, sliceName)
 	d.setDBWritable(true)
 	d.broadcast()
-	// Stop the slice only after the terminal commit (pinned rule 6); an absent one needs no stop.
+	// Stop the slice only after the terminal commit; an absent one needs no stop.
 	if obs.pop == popEmpty {
 		d.enqueueStopSlice(cleanupReq{sliceName: sliceName})
 	}

@@ -1,6 +1,6 @@
 package acceptance_test
 
-// K-2 (review 0025 F2): SIGTERM cancels the context runDaemon receives. go-systemd's
+// SIGTERM cancels the context runDaemon receives. go-systemd's
 // NewUserConnectionContext hands that context to godbus, which closes the connection when it is done, so a D-Bus
 // call in flight during a routine stop fails as manager loss (exit 1, alert). The connection must be dialed with
 // a context the signal does not cancel: context.WithoutCancel(ctx).

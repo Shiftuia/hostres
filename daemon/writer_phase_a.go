@@ -25,7 +25,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 	nowWallMs := nowWall.UnixMilli()
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
-	// Draw all OS entropy outside the write transaction (R4-22).
+	// Draw all OS entropy outside the write transaction.
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
 		return hostFacts{}, err
@@ -78,7 +78,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				reset = true
 				resetCause = contractv1.DaemonPayloadResetCauseManagerRestarted
 			} else if prev.GpuLockDelayUntilBootMs.Valid && prev.GpuLockDelayUntilBootMs.Int64 > nowBootMs {
-				// R4-1: restore GPU lock-delay boot deadline on same-boot restart before the first pass.
+				// Restore GPU lock-delay boot deadline on same-boot restart before the first pass.
 				ws.gpuLockDelayUntilBoot = prev.GpuLockDelayUntilBootMs.Int64
 			}
 		}
@@ -150,7 +150,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 		var sessionsRenewed, sessionsEnded, leasesEnded int
 
 		if reset {
-			// Reset (new boot or manager restarted): GPU lock delay treated as elapsed (R4-1);
+			// Reset (new boot or manager restarted): GPU lock delay treated as elapsed;
 			// all persisted cgroup orphans and preparations are gone.
 			ws.gpuLockDelayUntilBoot = 0
 			if err := q.ClearOrphanSlices(ctx); err != nil {
@@ -283,7 +283,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 			deadSessionIDs := make(map[string]bool)
 			for _, s := range activeSessions {
 				if s.PendingEndReason.Valid {
-					// Review 0016 #3 / 0018: never revive or overwrite a committed pending_end_reason across restart.
+					// Never revive or overwrite a committed pending_end_reason across restart.
 					ws.sessionPendingEnd[s.ID] = contractv1.SessionEndReason(s.PendingEndReason.String)
 					continue
 				}
@@ -331,14 +331,14 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 			for _, l := range activeLeases {
 				switch contractv1.LeaseState(l.State) {
 				case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-					// R4-2: restore persisted boot-clock grant mark on same boot (unaffected by wall steps).
+					// Restore persisted boot-clock grant mark on same boot (unaffected by wall steps).
 					if l.GrantedBootMs.Valid {
 						ws.leaseGrantedBoot[l.ID] = l.GrantedBootMs.Int64
 					} else {
 						heldWall := max(int64(0), nowWallMs-l.GrantedAtMs.Int64)
 						ws.leaseGrantedBoot[l.ID] = max(int64(0), nowBootMs-heldWall)
 					}
-					// Review 0013 principle 2: restore persisted cgroup recovery facts from DB.
+					// Restore persisted cgroup recovery facts from DB.
 					if d.cfg.Mode == contractv1.ModeCgroup {
 						if l.CountersLost != 0 {
 							ws.leaseCountersLost[l.ID] = true
@@ -366,7 +366,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 						leasesEnded++
 						continue
 					}
-					// Keep hold_overdue and lease_zombie alert rearming separate from usage accounting (R4-2).
+					// Keep hold_overdue and lease_zombie alert rearming separate from usage accounting.
 					if contractv1.LeaseState(l.State) == contractv1.LeaseStateGranted && l.MaxHoldS.Valid && !l.HoldOverdueAlertedAtMs.Valid {
 						heldWall := max(int64(0), nowWallMs-l.GrantedAtMs.Int64)
 						ws.grantedAlerts[l.ID] = grantedAlertInfo{
@@ -415,7 +415,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				}
 			}
 
-			// Review 0013 principle 1: restore persisted orphan slices and their capacity charges on same boot.
+			// Restore persisted orphan slices and their capacity charges on same boot.
 			if d.cfg.Mode == contractv1.ModeCgroup {
 				persistedOrphans, err := q.ListOrphanSlices(ctx)
 				if err != nil {
@@ -442,7 +442,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 						}
 					}
 				}
-				// Review 0014 principle 2: restore persisted slice_preparations charges on same boot
+				// Restore persisted slice_preparations charges on same boot
 				// so /status, /metrics, and the scheduler count them while phase B is waiting.
 				persistedPreps, err := q.ListSlicePreparations(ctx)
 				if err != nil {
@@ -487,7 +487,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 				}
 			}
 
-			// Run first pass after phase A if any queued leases exist (respecting restored gpuLockDelayUntilBoot, R4-1).
+			// Run first pass after phase A if any queued leases exist (respecting restored gpuLockDelayUntilBoot).
 			if len(queued) > 0 {
 				if err := d.runPassTx(ctx, tx, idSrc, &ws, mem, nowBootMs, nowWall); err != nil {
 					return err
@@ -512,11 +512,11 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 			ws.phaseALeasesEnded = leasesEnded
 		}
 
-		// R5-2: rebuild incremental metrics counters once in phase A from the current epoch's events.
+		// Rebuild incremental metrics counters once in phase A from the current epoch's events.
 		if err := rebuildMetricsSinceStartTx(ctx, tx, &ws); err != nil {
 			return err
 		}
-		// Abort before commit if Stop canceled startup concurrently (R4-4).
+		// Abort before commit if Stop canceled startup concurrently.
 		if err := ctx.Err(); err != nil {
 			return err
 		}

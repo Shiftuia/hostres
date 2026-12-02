@@ -2,8 +2,8 @@
 
 package realproc_test
 
-// S-16 step 5 on the real host: S-2a, S-2b and S-15 step 3 with real systemd, S-1 step 3 with hostres run, then
-// hostres run, peer binding and the 1 s grant latency bound. "hostres.service installed, health ok" is step 5b.
+// Real-host scenarios: S-2a, S-2b and S-15 step 3 with real systemd, S-1 step 3 with hostres run, then
+// hostres run, peer binding and the 1 s grant latency bound. "hostres.service installed, health ok" is verified on the host.
 
 import (
 	"errors"
