@@ -34,11 +34,10 @@
 ## Not verified
 `make check` uses fake host ports; `make realproc` runs an in-process daemon against the real user systemd. `H` is `curl -s -H 'Hostres-Contract: 1.0' --unix-socket "$XDG_RUNTIME_DIR/hostres/hostres.sock"`.
 
-Verified on the host: the installed `v0.10.0` service granted a real client lease and carried its workload through execution.
+Verified on the host: the installed `v0.10.0` service granted a real client lease and carried its workload through execution. 2026-12-03, v0.12.0: `make realproc` at main 44e9519 with no daemon or slices, 17 PASS, 0 SKIP (`TestRealLeaseMemoryOOM`, `TestRealStraysOfAScopeRunAreStopped` included); the installed v0.12.0 stopped a `setsid sleep` left by `hostres run` 10 s after release (`strays_killed`, lease 01a238d9-17d4-75d5-95e3-4e69189af290).
 
 | Behaviour | What proves it | Owner |
 |---|---|---|
-| Per-case `realproc` coverage; no saved all-pass output exists and the scope case can skip. | With no live hostres daemon or slices, `make realproc` shows every `TestReal*` as PASS and none as SKIP, `TestRealLeaseMemoryOOM` included (a tmpfs write past the ceiling ends in a recorded OOM kill within 30 s). | owner (host) |
 | No-client run on the host, including the unleased GPU scan of real `/proc` and `/dev/dri`. | With no client connected, `hostres status --json` and `hostres metrics --json` work, and an unleased process holding `/dev/dri/renderD*` appears in `capacity.gpu.scan.unleased` within 30 s and clears after it exits. | owner (host) |
 | Installed unit settings: `Type=notify`, `WatchdogSec=30`, health `ok`, clean stop. | `systemctl --user show hostres.service -p Type -p WatchdogUSec`; `H http://hostres/v1/health` reports `ok`; after a stop, `-p Result` prints `success`. | owner (host) |
 | A hung writer stops watchdog pings and systemd restarts the daemon (NFR-13). | A deterministic test holds the writer and sees no `WATCHDOG=1`; then observe the restart on a disposable unit. | proposed |
