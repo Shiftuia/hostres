@@ -33,4 +33,4 @@ Each line: failure; handling; consequence; what a specific fix would take; sourc
 Add a line here (next free X id) whenever a review, plan or test names a new rare failure that stays generically handled, with its source. Fix silent corruption whatever its rarity. When a fix lands, delete the line and keep the regression test. Revisit generic handling for the whole register if hostres ever serves several hosts or users (ADR 0008).
 
 ## Where to look
-`daemon/writer.go` (fatal paths, due work, stall measurement), `daemon/cgroup_worker.go` (D-Bus worker, watcher), `adapters/` (systemd, inotify, pidfd), the regression tests in `daemon/` named after their review findings.
+`daemon/writer.go` (writer loop, fatal paths), `daemon/writer_due.go` (due work), `daemon/writer_stall.go` (stall measurement), `daemon/cgroup_worker.go` (D-Bus worker, watcher), `adapters/` (systemd, inotify, pidfd), the regression tests in `daemon/` named after their review findings.

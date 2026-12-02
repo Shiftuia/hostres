@@ -45,4 +45,4 @@ Normative: FR-60 to FR-68, INV-14 and INV-15. Rationale: ADR 0007 (charges are p
 A real commit failure, an unrecordable preparation or cleanup completion (including entropy failure), loss of the established manager connection or a changed manager identity. The replacement daemon starts from committed state; see the failure-triage skill for the known consequences.
 
 ## Where to look
-`daemon/writer.go` (phase A, gate, due work), `daemon/writer_cgroup.go` and `daemon/cgroup_worker.go` (phase B, steady state), the `d10x` and `r*` regression tests in `daemon/`, `acceptance/step4/reclaim_test.go`.
+`daemon/writer_phase_a.go` (phase A), `daemon/writer.go` (writer loop, gate), `daemon/writer_due.go` (due work), `daemon/writer_recovery.go`, `daemon/writer_steady.go`, `daemon/cgroup_worker.go` and `daemon/cgroup_inspect.go` (phase B, steady state), the `d10x` and `r*` regression tests in `daemon/`, `acceptance/step4/reclaim_test.go`.

@@ -46,4 +46,4 @@ The normative rules are FR-10 to FR-49 in `docs/SPEC.md`; rationale is in ADR 00
 - Operator revoke ends `queued` or `draining` only; `granted` gives `invalid_transition`.
 
 ## Where to look
-`policy/pass.go`, `policy/policy.go`, the writer in `daemon/writer.go`; tests in `acceptance/step2` (policy oracle `checkPass`, property tests) and `acceptance/step3`.
+`policy/pass.go`, `policy/policy.go`, the writer in `daemon/writer.go` with submit, release and pass in `daemon/writer_submit.go`, `daemon/writer_release.go` and `daemon/writer_pass.go`; tests in `acceptance/step2` (policy oracle `checkPass`, property tests) and `acceptance/step3`.
