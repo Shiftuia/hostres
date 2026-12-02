@@ -1,0 +1,34 @@
+# hostres: single repo. Budgets, ids and Go comment rules unchanged by the move to the shared tool.
+retired = ["docs/SPEC.md", "docs/decisions", ".agents/skills", ".claude/skills"]
+markdown_allow = ["acceptance/*/README.md"]
+
+[budgets]
+agents_bytes = 6000
+agents_lines = 100
+readme_lines = 30
+status_lines = 150
+decisions_bytes = 5000
+specs_total_bytes = 56000
+requirement_chars = 500
+
+[[budgets.paths]]
+glob = "acceptance/*/README.md"
+lines = 60
+
+[ids]
+requirement_prefixes = ["INV-", "FR-", "NFR-"]
+scenario_prefixes = ["S-"]
+unique_scenarios = false
+letter_suffix = false
+adr = "retired"
+retired_prefixes = ["D-"]
+
+[go_comments]
+enabled = true
+forbidden = ["docs/", "SPEC", "§", "decisions.md"]
+forbidden_ids = ["D-", "FR-", "NFR-"]
+process_ids = ["K-", "AC-"]
+process_ids_in_tests = false
+invariant_prefix = "INV-"
+invariant_gate_build = false
+test_names = false

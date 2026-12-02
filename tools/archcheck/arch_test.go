@@ -68,9 +68,9 @@ var wiring = []string{"cmd/hostres"}
 // example. Names are matched as whole words, case-insensitively.
 var clientNames = []string{"faro", "studio", "variants", "hq", "randy", "dima", "claude", "codex"}
 
-// vocabularyExempt holds the paths that may name them: this test, and the
-// documentation checker, which names agent tooling files rather than clients.
-var vocabularyExempt = []string{"tools/archcheck/", "tools/doccheck/"}
+// vocabularyExempt holds the paths that may name them: this test, which names
+// agent tooling files rather than clients.
+var vocabularyExempt = []string{"tools/archcheck/"}
 
 type pkgInfo struct {
 	ImportPath string

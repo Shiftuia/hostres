@@ -5,7 +5,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 ## Commands
 - `make check` is the merge gate (generation drift, doccheck, vet, golangci-lint, the fake-systemd latency gate, `go test -race ./...`, the contract checker). Run it with `GOFLAGS=-count=1` and a short `TMPDIR`; it is green only after three passing runs. Record its wall time in the step report.
 - `make contract-manifest BUMP=patch|minor|major` records a contract change (fetch `origin/main` and the tags first); `make contracts` and `make queries` regenerate `contractv1/` and `store/`. Never edit generated files.
-- `go run ./tools/doccheck` checks the documentation rules alone; `make -C acceptance/step4 check` is the strict non-race latency gate (p99 < 100 ms).
+- `GOPRIVATE='github.com/Shiftuia/*' go run github.com/Shiftuia/doccheck@v1.0.0` checks the documentation rules and previews every open change; `make -C acceptance/step4 check` is the strict non-race latency gate (p99 < 100 ms).
 - `make realproc` runs `acceptance/step5/realproc/` against the real user systemd (tag `realproc`); only `res*.slice`, lease slices and `hr5-*` and `hostres-L*` units are touched and stopped afterwards.
 - Diagnose with `hostres status --json`, `hostres metrics --json`, `GET /v1/health`, `GET /v1/leases/{id}` (how a lease ended) and `journalctl --user -u hostres.service`.
 
@@ -14,9 +14,9 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 - The implementing run never edits `acceptance/`; report a wrong test with evidence in the step result's `questions`.
 - Host access is read-only: automation Ansible owns installation and host configuration. Other repositories, clients included, are read-only.
 - No client name or client-specific logic anywhere, and no `regexp`, schema `pattern` or SQL `GLOB`, `LIKE` or `REGEXP`; exceptions need the owner.
-- A behaviour change is a delta spec under `openspec/changes/<id>/` (proposal plus `specs/<capability>/spec.md`); write the delta, run `scripts/openspec-preview.sh <id>`, and only once it passes write code. Archive into `openspec/specs/` with the change folder deleted in the same merge; install no OpenSpec skills.
+- A behaviour change is a delta spec under `openspec/changes/<id>/` (proposal plus `specs/<capability>/spec.md`); write the delta, run `go run github.com/Shiftuia/doccheck@v1.0.0 preview <id>`, and only once it passes write code. Archive into `openspec/specs/` with the change folder deleted in the same merge; install no OpenSpec skills.
 - Deterministic tests only: injected clocks and host ports; real time is a liveness bound. Real systemd runs only in `realproc` tests.
-- Go comments explain why and cite only `INV-n` or `S-n`. Markdown lives only where `tools/doccheck` allows; working briefs go in untracked `plan/`.
+- Go comments explain why and cite only `INV-n` or `S-n`. Markdown lives only where `doccheck.toml` allows; working briefs go in untracked `plan/`.
 - Work on the step branch, commit in logical pieces, push, never force-push. Update `docs/status.md` in the commit that changes the state. Write repo material in English.
 - Plan of record: `~/second-brain/areas/self-hosted-services/agent-development-playbook.md` and the owner's queue (read-only); report a real conflict in `questions` with evidence and an alternative.
 - A review finding names the reachable actor or input and whether it blocks.
@@ -34,7 +34,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 | `client`, `clock` | portable Go client and clocks (also build on macOS) |
 | `adapters` | real host ports: `systemd`, `cgroupfs`, `inotify`, `pidfd`, `procfs` |
 | `acceptance/step1`–`step6` | acceptance suites per delivery step; each README holds the step's pinned rules |
-| `scripts`, `tools` | `check.sh` and Python checkers; `doccheck`, `archcheck` (layers, modules, client-name ban), `contractmanifest` |
+| `scripts`, `tools` | `check.sh` and Python checkers; `archcheck` (layers, modules, client-name ban), `contractmanifest`; documentation rules are the shared `github.com/Shiftuia/doccheck`, configured by `doccheck.toml` |
 
 `tools/archcheck` owns the import matrix; a matrix change states its reason in the change, never bends code or loosens the matrix for a shortcut.
 
