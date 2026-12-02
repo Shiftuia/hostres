@@ -392,11 +392,15 @@ func (d *Daemon) refreshAlertsFromData(
 ) {
 	prevGrantedAlerts := ws.grantedAlerts
 	prevDrainingAlerts := ws.drainingAlerts
+	prevStrayOrigins := ws.strayOrigins
+	prevStraysKilled := ws.straysKilled
 	hadCharged := ws.hasChargedLeases
 	ws.queuedAlerts = make(map[string]queuedAlertInfo)
 	ws.grantedAlerts = make(map[string]grantedAlertInfo)
 	ws.drainingAlerts = make(map[string]drainingAlertInfo)
 	ws.recentMemGrantDeadlines = make(map[string]int64)
+	ws.strayOrigins = make(map[string]int64)
+	ws.straysKilled = make(map[string]bool)
 	ws.hasChargedLeases = false
 	ws.hasQueuedLeases = false
 	for _, l := range activeLeases {
@@ -451,6 +455,18 @@ func (d *Daemon) refreshAlertsFromData(
 				}
 				if gb > 0 && nowBootMs < gb+memGrantLagWindowMs {
 					ws.recentMemGrantDeadlines[l.ID] = gb + memGrantLagWindowMs
+				}
+			}
+			if d.cfg.Mode == contractv1.ModeCgroup {
+				if origin, ok := prevStrayOrigins[l.ID]; ok {
+					ws.strayOrigins[l.ID] = origin
+				} else {
+					ws.strayOrigins[l.ID] = ws.startedAtBootMs
+				}
+				if killed, ok := prevStraysKilled[l.ID]; ok {
+					ws.straysKilled[l.ID] = killed
+				} else if killed, kerr := straysAlreadyKilledTx(ctx, tx, l.ID); kerr == nil {
+					ws.straysKilled[l.ID] = killed
 				}
 			}
 			if l.ZombieAlertedAtMs.Valid {

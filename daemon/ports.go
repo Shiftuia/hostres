@@ -32,6 +32,7 @@ type Systemd interface {
 	SetUnitProperties(ctx context.Context, name string, runtime bool, props ...UnitProperty) error
 	GetUnitProperties(ctx context.Context, name string) (map[string]any, error)
 	ListUnits(ctx context.Context) ([]UnitStatus, error)
+	ResetFailedUnit(ctx context.Context, name string) error
 }
 
 // CgroupEvent is delivered by CgroupWatcher when a watched cgroup file changes or is removed.

@@ -545,6 +545,13 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 	return out, nil
 }
 
+func (s fakeSystemd) ResetFailedUnit(ctx context.Context, name string) error {
+	if err := s.begin(ctx); err != nil {
+		return err
+	}
+	return errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
+}
+
 func (s fakeSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error) {
 	if err := s.begin(ctx); err != nil {
 		return nil, err

@@ -37,8 +37,8 @@ Release SHALL end only the caller's own lease and answer every repeat from the s
 A charged lease SHALL stay charged until writer evidence shows its slice empty or absent; until then it is `draining` with its pending end reason.
 
 #### Scenario: Drains and alerts (TestConfirmedPayloadDrainsOnTerminalRequest, TestDrainAndHoldAlerts)
-- **WHEN** a release, close or expiry finds the slice populated; a drain passes `drain_alert_s` (300); a hold passes `max_hold_s`
-- **THEN** it drains charged and ends `released` or `expired` after emptying (slots mode at once); one `lease_zombie`; one `hold_overdue`; nothing killed, the drain alert re-armed after a restart
+- **WHEN** a release, close or expiry finds the slice populated; a drain whose `stray_grace_s` exceeds `drain_alert_s` (300) passes it; a hold passes `max_hold_s`
+- **THEN** it drains charged and ends `released` or `expired` after emptying (slots mode at once); one `lease_zombie`; one `hold_overdue`, nothing stopped; the drain alert re-armed after a restart
 
 ### Requirement: Long poll (FR-22)
 `GET /v1/leases/{id}?wait_s=N&since_rev=R` SHALL return once `rev` exceeds R, or after N s (0–60) on the boot clock.
@@ -53,3 +53,16 @@ A charged lease SHALL stay charged until writer evidence shows its slice empty o
 #### Scenario: S-12 lookup after a lost submit (TestS12LookupByRequestAfterLostSubmit)
 - **WHEN** a submit reply is lost and the session expires
 - **THEN** the old secret's lookup returns the terminal view, a submit gets `410 session_ended`, an unknown key 404, a wrong secret 401
+
+### Requirement: Strays end with their lease
+In cgroup mode after `reclaim_done`, the daemon SHALL stop every unit in the slice of a lease still `draining` `stray_grace_s` after its drain began, or after a start it survived, so that the lease ends by the drain rule.
+
+#### Scenario: S-16 strays stopped (TestStraysOfAScopeRunAreStopped, TestStraysOfAClientUnitAreStopped, TestStraysOfAKilledRunAreStopped)
+- **WHEN** a `--scope` run's command exits leaving a `setsid` child; a client unit with `Slice=` is released running; `hostres run` is SIGKILLed and its session expires `peer_exited`
+- **THEN** not before `stray_grace_s` (10), one `strays_killed` warning (`holder_label`, class, units, `process_count`, at most 16 `{pid, comm}`) commits, then each unit gets `StopUnit`; the lease ends `released` or `expired` with usage
+- **AND** a granted lease, an orphan, a revoked lease and slots mode are never stopped
+
+#### Scenario: Restarts and failed stops (TestStrayStopAcrossRestart, TestStrayStopFailureIsLoud, TestSlowStrayStopIsNotAFailure)
+- **WHEN** the daemon restarts during the grace; a stray `StopUnit` fails, its job ends other than `done`, or its unit is neither `deactivating` nor stopped 10 s after the call
+- **THEN** the grace restarts at the start and stops once; one `enforcement_error {operation: stop_unit}` with the lease's `lease_id` per start, the lease stays `draining` charged and the 10 s pass retries; `strays_killed` never commits twice
+- **AND** a unit still `deactivating` is no failure and gets no second `StopUnit`: systemd kills what is left at its stop timeout and the drain rule ends the lease

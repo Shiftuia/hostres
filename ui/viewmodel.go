@@ -825,6 +825,40 @@ func payloadHolders(p map[string]interface{}) []map[string]interface{} {
 	return out
 }
 
+func payloadStrList(p map[string]interface{}, key string) []string {
+	v, ok := p[key]
+	if !ok {
+		return nil
+	}
+	arr, ok := v.([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		out = append(out, ifaceStr(item))
+	}
+	return out
+}
+
+func payloadMapList(p map[string]interface{}, key string) []map[string]interface{} {
+	v, ok := p[key]
+	if !ok {
+		return nil
+	}
+	arr, ok := v.([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]interface{}, 0, len(arr))
+	for _, item := range arr {
+		if m, ok := item.(map[string]interface{}); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // eventFacts renders the per-kind evidence of one notable event.
 func eventFacts(ev contractv1.EventRecord) string {
 	p := payloadMap(ev.Payload)
@@ -862,6 +896,13 @@ func eventFacts(ev contractv1.EventRecord) string {
 		return fmt.Sprintf("%s (peer pid %d)", payloadStr(p, "cause"), payloadInt(p, "peer_pid"))
 	case contractv1.KindLeaseZombie, contractv1.KindHoldOverdue, contractv1.KindLeaseWaitLong:
 		return fmt.Sprintf("overdue %ds", payloadInt(p, "overdue_s"))
+	case contractv1.KindStraysKilled:
+		units := strings.Join(payloadStrList(p, "units"), ", ")
+		var comms []string
+		for _, pr := range payloadMapList(p, "processes") {
+			comms = append(comms, payloadStr(pr, "comm"))
+		}
+		return fmt.Sprintf("stopped %d processes in %s: %s", payloadInt(p, "process_count"), units, strings.Join(comms, ", "))
 	default:
 		return string(ev.Kind)
 	}

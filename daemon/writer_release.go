@@ -580,6 +580,10 @@ func pruneLeaseWriterState(ws *writerState, leaseID string) {
 	delete(ws.leaseMemBaseline, leaseID)
 	delete(ws.leaseCgroupID, leaseID)
 	delete(ws.leaseCountersLost, leaseID)
+	delete(ws.strayOrigins, leaseID)
+	delete(ws.strayTriggered, leaseID)
+	delete(ws.strayStopAlerted, leaseID)
+	delete(ws.straysKilled, leaseID)
 }
 
 func (d *Daemon) endQueuedLeaseTx(

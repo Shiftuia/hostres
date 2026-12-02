@@ -155,7 +155,8 @@ func wantAlertSince(t testing.TB, ev map[string]any, start time.Time, threshold 
 }
 
 // TestDrainAndHoldAlerts: lease_zombie after drain_alert_s in draining and hold_overdue after max_hold_s, each
-// exactly once, warning, nothing killed or changed; the drain alert is re-armed across a restart.
+// exactly once, warning, nothing killed or changed; the drain alert is re-armed across a restart. The harness's
+// stray_grace_s (a day) outlasts drain_alert_s, so the drain is not stopped first (S-16).
 // INV-8
 func TestDrainAndHoldAlerts(t *testing.T) {
 	drain := func(t *testing.T, h *harness, f sess) (string, string, time.Time) {

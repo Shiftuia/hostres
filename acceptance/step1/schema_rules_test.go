@@ -279,7 +279,7 @@ func kindsWith(severities map[string]string, want ...string) []string {
 // archAlertKinds and archWarningKinds are the fixed alert and warning kinds of the spec.
 var (
 	archAlertKinds   = []string{"enforcement_error", "gpu_unleased_detected"}
-	archWarningKinds = []string{"hold_overdue", "lease_confirm_denied", "lease_mem_throttled", "lease_wait_long", "lease_zombie", "orphan_slice", "writer_stall"}
+	archWarningKinds = []string{"hold_overdue", "lease_confirm_denied", "lease_mem_throttled", "lease_wait_long", "lease_zombie", "orphan_slice", "strays_killed", "writer_stall"}
 )
 
 // TestEventSeveritiesMatchArchitecture: the severity fixed per kind in event.schema.json is the one the spec lists.
@@ -317,21 +317,31 @@ func TestSummaryEndedByReasonMatchesEndReasonEnum(t *testing.T) {
 	}
 }
 
-const migrationFile = "0001_init.sql"
+const migrationFile = "db/migrations/*.sql"
 
-// migrationSQL returns the Up and Down sections of the migration with `--` comments removed.
+// migrationSQL returns the Up sections of every migration in order and their Down sections, with `--` comments
+// removed. A later migration that rebuilds a table defines it again; createTable takes the last definition.
 func migrationSQL(t *testing.T) (up, down string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot, "db", "migrations", migrationFile))
-	if err != nil {
-		t.Fatalf("read migration: %v", err)
+	files, err := filepath.Glob(filepath.Join(repoRoot, "db", "migrations", "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list migrations: %v (%d)", err, len(files))
 	}
-	_, rest, okUp := strings.Cut(string(data), "-- +goose Up")
-	up, down, okDown := strings.Cut(rest, "-- +goose Down")
-	if !okUp || !okDown {
-		t.Fatalf("%s: missing goose Up or Down marker", migrationFile)
+	slices.Sort(files)
+	var ups, downs []string
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read migration: %v", err)
+		}
+		_, rest, okUp := strings.Cut(string(data), "-- +goose Up")
+		u, d, okDown := strings.Cut(rest, "-- +goose Down")
+		if !okUp || !okDown {
+			t.Fatalf("%s: missing goose Up or Down marker", filepath.Base(file))
+		}
+		ups, downs = append(ups, stripSQLComments(u)), append(downs, stripSQLComments(d))
 	}
-	return stripSQLComments(up), stripSQLComments(down)
+	return strings.Join(ups, "\n"), strings.Join(downs, "\n")
 }
 
 func stripSQLComments(sql string) string {
@@ -345,10 +355,10 @@ func stripSQLComments(sql string) string {
 	return strings.Join(lines, "\n")
 }
 
-// createTable returns the CREATE TABLE statement of a table, on one line.
+// createTable returns the last CREATE TABLE statement of a table, on one line.
 func createTable(t *testing.T, up, table string) string {
 	t.Helper()
-	start := strings.Index(up, "CREATE TABLE "+table+" (")
+	start := strings.LastIndex(up, "CREATE TABLE "+table+" (")
 	if start < 0 {
 		t.Fatalf("%s: no CREATE TABLE %s", migrationFile, table)
 	}

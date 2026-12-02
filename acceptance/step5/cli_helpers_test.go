@@ -62,8 +62,10 @@ type controlServer struct {
 	live     []*liveUnit // every unit placed, ended ones included
 	calls    [][]string  // systemctl invocations
 	problems []string
-	onRun    func(ctlMsg) // runs before the unit is started
-	onPlace  func(ctlMsg) // runs once the unit's first process is placed, before it may exec its command
+	// daemonStops are the units the daemon stopped over the fake D-Bus (S-16).
+	daemonStops []string
+	onRun       func(ctlMsg) // runs before the unit is started
+	onPlace     func(ctlMsg) // runs once the unit's first process is placed, before it may exec its command
 }
 
 func newControlServer(t *testing.T, h *harness) *controlServer {
@@ -80,6 +82,10 @@ func newControlServer(t *testing.T, h *harness) *controlServer {
 	}
 	ln, err := net.Listen("unix", c.sock)
 	must(t, err)
+	h.host.mu.Lock()
+	h.host.stopClient = c.stopForDaemon
+	h.host.clientState = c.stateForDaemon
+	h.host.mu.Unlock()
 	var closed atomic.Bool
 	t.Cleanup(func() {
 		closed.Store(true)

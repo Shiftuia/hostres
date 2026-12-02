@@ -389,6 +389,7 @@ func TestDaemonRejectsInvalidConfig(t *testing.T) {
 		"gpu_lock_delay_s":           {-1, 86401},
 		"drain_alert_s":              {-1, 86401},
 		"wait_alert_s":               {59, 604801},
+		"stray_grace_s":              {0, 86401},
 	} {
 		for _, v := range bad {
 			cases[key+" = "+strconv.Itoa(v)] = with(key + " = " + strconv.Itoa(v))

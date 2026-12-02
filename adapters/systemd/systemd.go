@@ -172,6 +172,14 @@ func (c *Conn) GetUnitProperties(ctx context.Context, name string) (map[string]a
 	return out, nil
 }
 
+// ResetFailedUnit clears a unit's failed state so systemd can unload or restart it under the same name.
+func (c *Conn) ResetFailedUnit(ctx context.Context, name string) error {
+	if err := c.checkReady(ctx); err != nil {
+		return err
+	}
+	return c.wrapCallErr(c.conn.ResetFailedUnitContext(ctx, name))
+}
+
 // ListUnits lists all loaded units on the user manager.
 func (c *Conn) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error) {
 	if err := c.checkReady(ctx); err != nil {

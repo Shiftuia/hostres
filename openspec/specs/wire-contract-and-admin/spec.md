@@ -40,7 +40,7 @@ The content version (`contract_version` in `health`, `status` and `daemon_starte
 
 #### Scenario: Manifest gate and versions (TestContractManifestGate, TestContractManifestGateRequiresVersionBump, TestHealthAcceptsWireVersionOneWithContentVersionTwo)
 - **WHEN** the unchanged contract, then a changed schema at no higher version than the merge base with `origin/main` (else the last tag), run through the gate; health is read with header `1.0`
-- **THEN** pass, then fail; `contract_version` 2.3.0
+- **THEN** pass, then fail; `contract_version` 2.4.0
 - **AND** patch is descriptions or examples, minor anything additive (an optional field, endpoint, event kind, opt-in state, wider input, a value of an enum the lenient decoder opens, a field the envelope already allowed now required on one outbound kind), major anything a strict client could reject or misread, shipped with clients drained
 - **AND** clients pin the schemas, validate outbound bodies and decode replies leniently; a client pinning another content major takes no new leases
 

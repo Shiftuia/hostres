@@ -60,10 +60,10 @@ A payload SHALL start only after a bearer-less confirm from inside its placement
 - **AND** slice identity and effective limits are read live in the answering writer turn; each denial emits `lease_confirm_denied`; an unverified slice answers `503 daemon_recovering` with no denial
 
 ### Requirement: hostres exec (INV-8, FR-21, NFR-10)
-The daemon SHALL never preempt, kill, freeze or signal a client process or run sudo, the CLI stops only what it launched, and `hostres exec -- cmd` SHALL start cmd only after its confirm passes.
+The daemon SHALL never preempt, kill, freeze or signal a client process or run sudo, apart from stopping a draining lease's strays (S-16), the CLI stops only what it launched, and `hostres exec -- cmd` SHALL start cmd only after its confirm passes.
 
 #### Scenario: exec (TestExecArgvAndEnv, TestExecSupervisesItsCommand, TestExecKeepsIgnoredSignalsIgnored, TestDrainAndHoldAlerts)
-- **WHEN** bad argv, lease env or start; an unknown lease; a 503; cmd exits, dies by signal or gets SIGTERM; a signal ignored at start; a lease drains long
+- **WHEN** bad argv, lease env or start; an unknown lease; a 503; cmd exits, dies by signal or gets SIGTERM; a signal ignored at start; a lease holds long
 - **THEN** 2; 77; retries for 30 s then 69; its code or 128 plus the signal, SIGTERM forwarded (a unit stop sends it twice); still ignored; nothing signalled
 - **AND** SIGHUP and SIGINT sent only to `hostres exec` are not forwarded, so a caller sends them to the whole unit or process group
 - **AND** `confirmed_at` proves the fence passed, not that the payload ran

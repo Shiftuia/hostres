@@ -66,6 +66,7 @@ type readSnapshot struct {
 	sessionDeadlines        map[string]int64
 	hasPendingInvalidations bool
 	nextGPUScanBootMs       int64
+	strayOrigins            map[string]int64
 
 	cpuCapacity    int
 	paused         map[enum.Class]bool
@@ -196,7 +197,7 @@ func eventSeverity(kind contractv1.Kind) contractv1.Severity {
 		return contractv1.SeverityAlert
 	case contractv1.KindLeaseZombie, contractv1.KindHoldOverdue, contractv1.KindLeaseWaitLong,
 		contractv1.KindLeaseMemThrottled, contractv1.KindLeaseConfirmDenied, contractv1.KindOrphanSlice,
-		contractv1.KindWriterStall:
+		contractv1.KindWriterStall, contractv1.KindStraysKilled:
 		return contractv1.SeverityWarning
 	default:
 		return contractv1.SeverityInfo

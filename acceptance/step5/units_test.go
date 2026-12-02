@@ -105,12 +105,17 @@ func (c *controlServer) place(h *harness, msg ctlMsg) {
 	go func() {
 		defer c.wg.Done()
 		defer close(u.done)
+		var listed []int
 		for {
 			select {
 			case <-c.closing:
 				u.signal(syscall.SIGKILL, false)
 				return
 			case <-time.After(10 * time.Millisecond):
+			}
+			if pids := u.members(); u.slice != "" && !slices.Equal(pids, listed) {
+				listed = pids
+				h.host.setProcs(u.slice, u.name, pids)
 			}
 			if u.mainAlive() {
 				continue
@@ -126,6 +131,43 @@ func (c *controlServer) place(h *harness, msg ctlMsg) {
 			}
 		}
 	}()
+}
+
+// stopForDaemon is the user manager stopping a unit for StopUnit over D-Bus: SIGTERM to every process, SIGKILL
+// after the stop timeout. done closes once the unit has no process left.
+func (c *controlServer) stopForDaemon(name string) (<-chan struct{}, bool) {
+	u := c.unit(name)
+	if u == nil || len(u.members()) == 0 {
+		return nil, false
+	}
+	c.mu.Lock()
+	c.daemonStops = append(c.daemonStops, name)
+	c.mu.Unlock()
+	u.signal(syscall.SIGTERM, false)
+	go func() { // not in c.wg: the daemon may stop a unit while the test's cleanup already waits
+		select {
+		case <-u.done:
+		case <-c.closing:
+		case <-time.After(stopTimeout):
+			u.signal(syscall.SIGKILL, false)
+		}
+	}()
+	return u.done, true
+}
+
+// stateForDaemon is a running unit's ActiveState over D-Bus: deactivating once the daemon stopped it while
+// processes remain, active otherwise; no unit once it has no process left.
+func (c *controlServer) stateForDaemon(name string) (string, bool) {
+	u := c.unit(name)
+	if u == nil || len(u.members()) == 0 {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slices.Contains(c.daemonStops, name) {
+		return "deactivating", true
+	}
+	return "active", true
 }
 
 // unit returns the latest unit of that name, or nil.

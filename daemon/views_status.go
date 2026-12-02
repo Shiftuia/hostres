@@ -403,6 +403,8 @@ func buildMetricsAlerts(counts map[contractv1.Kind]int) contractv1.MetricsAlerts
 			alerts.OrphanSlice = &c
 		case contractv1.KindEnforcementError:
 			alerts.EnforcementError = &c
+		case contractv1.KindStraysKilled:
+			alerts.StraysKilled = &c
 		case contractv1.KindWriterStall:
 			alerts.WriterStall = &c
 		default:

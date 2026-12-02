@@ -455,6 +455,7 @@ func (d *Daemon) transitionToDrainingTx(
 		alertOriginBootMs: nowBootMs,
 		drainStartWallMs:  nowWallMs,
 	}
+	ws.strayOrigins[l.ID] = nowBootMs
 
 	waits, err := loadLeaseWaits(ctx, tx, l.ID)
 	if err != nil {

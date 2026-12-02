@@ -175,6 +175,13 @@ func (g gatedSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error
 	return g.real.ListUnits(ctx)
 }
 
+func (g gatedSystemd) ResetFailedUnit(ctx context.Context, name string) error {
+	if g.down.Load() {
+		return errRefused
+	}
+	return g.real.ResetFailedUnit(ctx, name)
+}
+
 type harness struct {
 	t     *testing.T
 	cfg   daemon.Config

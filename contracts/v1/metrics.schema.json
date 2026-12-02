@@ -46,6 +46,7 @@
         "lease_wait_long": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "lease_mem_throttled": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "lease_confirm_denied": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "strays_killed": { "description": "Leases whose stray units hostres stopped.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "gpu_unleased_detected": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "orphan_slice": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "enforcement_error": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },

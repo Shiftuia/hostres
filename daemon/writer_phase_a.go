@@ -37,6 +37,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 	ws.instanceID = instanceID
 	ws.bootID = facts.bootID
 	ws.startedAtMs = nowWallMs
+	ws.startedAtBootMs = nowBootMs
 	ws.hasGPU = facts.hasGPU
 	if facts.renderMinor != nil {
 		v := *facts.renderMinor

@@ -12,10 +12,13 @@ import (
 // package, its host adapters, the store, the policy core and the binary's
 // entry point) has no call that could kill, signal or freeze a client
 // process, never names CPUQuota and never runs sudo. The CLI package may
-// signal the workload it launched, so it is not scanned. Behaviour tests show
-// a populated drain is never stopped; this check covers the rest of the rule
-// at its source.
+// signal the workload it launched, so it is not scanned. The one way the
+// daemon ends client processes is the user manager's StopUnit of a draining
+// lease's units after stray_grace_s; behaviour tests show a granted lease is
+// never stopped and a drain only after its grace, and this check covers the
+// rest of the rule at its source.
 // INV-8
+// S-16
 func TestDaemonSourceNeverSignalsFreezesOrSetsQuota(t *testing.T) {
 	forbidden := []string{
 		"CPUQuota", ".Kill(", ".Signal(", "Tgkill", "PidfdSendSignal", "KillUnit", "FreezeUnit",

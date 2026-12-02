@@ -1,0 +1,17 @@
+{
+  "seq": 1271,
+  "event_id": "0193a6f6-aaaa-7bbb-8ccc-dddddddd1271",
+  "at": "2026-11-26T10:05:20.000Z",
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+  "host_id": "homeserver",
+  "kind": "strays_killed",
+  "severity": "warning",
+  "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
+  "payload": {
+    "holder_label": null,
+    "class": "work",
+    "units": [],
+    "process_count": 0,
+    "processes": []
+  }
+}

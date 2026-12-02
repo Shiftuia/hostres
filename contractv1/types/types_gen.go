@@ -454,6 +454,7 @@ const KindReclaimDone Kind = "reclaim_done"
 const KindSessionClosed Kind = "session_closed"
 const KindSessionExpired Kind = "session_expired"
 const KindSessionOpened Kind = "session_opened"
+const KindStraysKilled Kind = "strays_killed"
 const KindSwitchChanged Kind = "switch_changed"
 const KindWriterStall Kind = "writer_stall"
 
@@ -682,6 +683,9 @@ type MetricsAlerts struct {
 
 	// OrphanSlice corresponds to the JSON schema field "orphan_slice".
 	OrphanSlice *int `json:"orphan_slice,omitzero"`
+
+	// Leases whose stray units hostres stopped.
+	StraysKilled *int `json:"strays_killed,omitzero"`
 
 	// WriterStall corresponds to the JSON schema field "writer_stall".
 	WriterStall *int `json:"writer_stall,omitzero"`
@@ -1113,6 +1117,34 @@ type StatusCapacityMem struct {
 
 	// TotalMiB corresponds to the JSON schema field "total_mib".
 	TotalMiB int `json:"total_mib"`
+}
+
+// The lease was still draining stray_grace_s after its release or session end:
+// hostres committed this event, then stopped every unit in its slice. The lists
+// are what the daemon saw just before; the lease's client left them running.
+type StraysPayload struct {
+	// Class corresponds to the JSON schema field "class".
+	Class Class `json:"class"`
+
+	// HolderLabel corresponds to the JSON schema field "holder_label".
+	HolderLabel interface{} `json:"holder_label"`
+
+	// Every process in the slice, also those not listed.
+	ProcessCount int `json:"process_count"`
+
+	// At most 16, by ascending pid. Evidence only.
+	Processes []StraysPayloadProcessesElem `json:"processes"`
+
+	// Units in the lease slice, sorted, at most 16.
+	Units []UnitName `json:"units"`
+}
+
+type StraysPayloadProcessesElem struct {
+	// /proc/<pid>/comm, empty when unreadable.
+	Comm string `json:"comm"`
+
+	// Pid corresponds to the JSON schema field "pid".
+	Pid int `json:"pid"`
 }
 
 // Read-time period summary over [now - period, now] inclusive on the wall clock

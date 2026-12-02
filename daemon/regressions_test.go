@@ -84,6 +84,7 @@ func newRegHarness(t *testing.T, mut ...func(*regHarness)) *regHarness {
 	}
 
 	h.cfg = DefaultConfig()
+	h.cfg.StrayGraceS = 86400 // these cases pin drains, not the stray stop (S-16)
 	h.cfg.Mode = contractv1.ModeSlots
 	h.cfg.HostID = "reghost"
 	h.cfg.StateDir = h.stateDir

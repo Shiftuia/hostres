@@ -5,6 +5,6 @@ package enum
 // The version of the schema content, as health, status and daemon_started report it.
 const (
 	ContractMajor = 2
-	ContractMinor = 3
+	ContractMinor = 4
 	ContractPatch = 0
 )

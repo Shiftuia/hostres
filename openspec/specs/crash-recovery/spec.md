@@ -84,7 +84,7 @@ The mode SHALL come only from the config (`cgroup` or `slots`), stay fixed for t
 #### Scenario: Key ranges (TestDaemonRejectsInvalidConfig)
 - **WHEN** a key is set outside its range
 - **THEN** the load fails before the daemon is ready
-- **AND** defaults and ranges: `mode` required (`cgroup` or `slots`), `host_id` the lowercased hostname (lowercase DNS labels, at most 63 bytes), `mem_reserve_mib` 8192 (0–1048576), `mem_live_floor_mib` 2048 (0–1048576), `mem_max_pct` 150 (100–400), `interactive_max_per_tenant` 1 (1–256), `gpu_lock_delay_s` 15 (0–86400), `drain_alert_s` 300 (0–86400), `wait_alert_s` 14400 (60–604800)
+- **AND** defaults and ranges: `mode` required (`cgroup` or `slots`), `host_id` the lowercased hostname (lowercase DNS labels, at most 63 bytes), `mem_reserve_mib` 8192 (0–1048576), `mem_live_floor_mib` 2048 (0–1048576), `mem_max_pct` 150 (100–400), `interactive_max_per_tenant` 1 (1–256), `gpu_lock_delay_s` 15 (0–86400), `drain_alert_s` 300 (0–86400), `wait_alert_s` 14400 (60–604800), `stray_grace_s` 10 (1–86400)
 
 ### Requirement: Supervision (NFR-13)
 The unit SHALL run `hostres daemon` with `Type=notify` and `WatchdogSec=30`, `READY=1` after phase A and `WATCHDOG=1` every half interval while the writer responds.
@@ -104,3 +104,10 @@ The schema SHALL change only by numbered forward goose migrations after the froz
 #### Scenario: Legacy enforcement alerts (TestMigration0003BackfillsEnforcementErrorLeaseID, TestMigration0003KeepsEventsAppendOnly)
 - **WHEN** the daemon starts on a database holding `enforcement_error` rows without `lease_id`, one whose `payload.unit` names a stored lease's slice and one whose lease is gone
 - **THEN** the first gains that lease's `lease_id` and streams valid against `event.schema.json`; the second is deleted
+
+### Requirement: Failed run units
+The daemon SHALL reset every `failed` unit named `hostres-L…` after phase B lists the units and in each steady-state reconcile (the 10 min pass among them), logging each reset.
+
+#### Scenario: Reset (TestFailedRunUnitsAreReset)
+- **WHEN** a start, then a 10 min pass, lists a failed `hostres-L<32 hex>` scope beside an active one and a failed unit of another name
+- **THEN** only the failed `hostres-L` unit gets `ResetFailedUnit`, once per listing, outside the writer

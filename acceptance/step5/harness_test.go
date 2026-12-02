@@ -54,6 +54,7 @@ type harness struct {
 type opts struct {
 	mode      contractv1.Mode
 	realPeers bool
+	strays    bool // the default stray_grace_s; otherwise a day, as the step-5 cases pin drains, not S-16
 }
 
 func cgroupMode() opts { return opts{mode: contractv1.ModeCgroup} }
@@ -80,6 +81,9 @@ func newHarness(t *testing.T, o opts) *harness {
 		must(t, os.WriteFile(filepath.Join(state, "tokens", tenant), []byte(tok+"\n"), 0o600))
 	}
 	h.cfg = daemon.DefaultConfig()
+	if !o.strays {
+		h.cfg.StrayGraceS = 86400
+	}
 	h.cfg.Mode = o.mode
 	h.cfg.HostID = testHostID
 	h.cfg.StateDir = state

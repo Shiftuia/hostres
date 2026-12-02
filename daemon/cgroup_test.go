@@ -297,6 +297,10 @@ func (m *miniCgroupHost) GetUnitProperties(_ context.Context, name string) (map[
 	return cp, nil
 }
 
+func (m *miniCgroupHost) ResetFailedUnit(_ context.Context, name string) error {
+	return fmt.Errorf("org.freedesktop.systemd1.NoSuchUnit: %s", name)
+}
+
 func (m *miniCgroupHost) ListUnits(_ context.Context) ([]UnitStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -389,6 +393,7 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	clk := newTestClock()
 	host := newMiniCgroupHost()
 	cfg := DefaultConfig()
+	cfg.StrayGraceS = 86400 // these cases pin drains, not the stray stop (S-16)
 	cfg.Mode = contractv1.ModeCgroup
 	cfg.HostID = "cghost"
 	cfg.StateDir = stateDir

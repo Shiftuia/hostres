@@ -382,6 +382,10 @@ func (h *r6FakeHost) GetUnitProperties(ctx context.Context, name string) (map[st
 	return out, nil
 }
 
+func (h *r6FakeHost) ResetFailedUnit(_ context.Context, name string) error {
+	return errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
+}
+
 func (h *r6FakeHost) ListUnits(_ context.Context) ([]UnitStatus, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

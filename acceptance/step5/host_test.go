@@ -54,6 +54,12 @@ type fakeHost struct {
 	proc     map[string][]byte
 	realProc bool // fall back to the real /proc for <pid>/{stat,status,comm,cmdline}
 	memGate  *readGate
+	// stopClient stops a running client unit the way the user manager does (units_test.go); done closes once
+	// its processes are gone. ok is false when no such unit runs.
+	stopClient func(unit string) (done <-chan struct{}, ok bool)
+	// clientState is a running client unit's ActiveState as the user manager reports it (active, or deactivating
+	// once stopped while processes remain); ok is false when no such unit runs.
+	clientState func(unit string) (state string, ok bool)
 }
 
 type readGate struct {
@@ -271,6 +277,21 @@ func (f *fakeHost) placeUnit(slice, unit string, pid int) {
 	f.setPopulatedLocked(dir)
 }
 
+// setProcs rewrites a placed unit's cgroup.procs with its processes, as the kernel lists them.
+func (f *fakeHost) setProcs(slice, unit string, pids []int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rel := slicePath(slice) + "/" + unit
+	if _, err := os.Stat(filepath.Join(f.root, rel)); err != nil {
+		return
+	}
+	var b strings.Builder
+	for _, pid := range pids {
+		b.WriteString(strconv.Itoa(pid) + "\n")
+	}
+	f.write(rel+"/cgroup.procs", b.String())
+}
+
 // unitExits is the unit ending: its cgroup goes, and the slice is empty once no unit is left.
 func (f *fakeHost) unitExits(slice, unit string) {
 	f.mu.Lock()
@@ -476,6 +497,31 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, _ string, ch chan<- str
 	}
 	f := s.f
 	f.mu.Lock()
+	_, known := f.units[name]
+	stopClient := f.stopClient
+	f.mu.Unlock()
+	if !known && stopClient != nil {
+		// A client's unit: the user manager stops it, and the job ends once its processes are gone.
+		done, ok := stopClient(name)
+		if !ok {
+			return 0, errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
+		}
+		if ch != nil {
+			go func() {
+				select {
+				case <-done:
+				case <-f.dead:
+					return
+				}
+				select {
+				case ch <- "done":
+				case <-f.dead:
+				}
+			}()
+		}
+		return 3, nil
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.units[name]; !ok {
 		return 0, errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
@@ -483,7 +529,7 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, _ string, ch chan<- str
 	if dir := slicePath(name); dir != "" {
 		if f.populatedLocked(dir) {
 			if !f.finished {
-				f.t.Errorf("StopUnit(%s) on a populated slice: hostres never kills a payload (NFR-10)", name)
+				f.t.Errorf("StopUnit(%s) on a populated slice: hostres stops only a draining lease's units, never a populated slice (INV-8, S-16)", name)
 			}
 			return 0, errors.New("refused by the test: populated slice")
 		}
@@ -523,6 +569,15 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 	}
 	f := s.f
 	f.mu.Lock()
+	_, known := f.units[name]
+	clientState := f.clientState
+	f.mu.Unlock()
+	if !known && clientState != nil {
+		if state, ok := clientState(name); ok {
+			return map[string]any{"Id": name, "LoadState": "loaded", "ActiveState": state, "SubState": state}, nil
+		}
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, ok := f.units[name]
 	if !ok {
@@ -534,6 +589,13 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 		out["ControlGroup"] = cgRoot + "/" + p
 	}
 	return out, nil
+}
+
+func (s fakeSystemd) ResetFailedUnit(ctx context.Context, name string) error {
+	if err := s.begin(ctx); err != nil {
+		return err
+	}
+	return errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
 }
 
 func (s fakeSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error) {

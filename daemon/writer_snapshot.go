@@ -115,6 +115,10 @@ func (d *Daemon) captureSnapshotFromDataTx(
 	for k, v := range ws.sessionDeadlines {
 		sessDeadlines[k] = v
 	}
+	strayOrigins := make(map[string]int64, len(ws.strayOrigins))
+	for k, v := range ws.strayOrigins {
+		strayOrigins[k] = v
+	}
 	nextDue, _ := d.nextTimerDeadlineMsFor(ws)
 
 	return &readSnapshot{
@@ -151,5 +155,6 @@ func (d *Daemon) captureSnapshotFromDataTx(
 		metricsAlerts:           metricsAlerts,
 		lastEventSeq:            lastEventSeq,
 		nextDueBootMs:           nextDue,
+		strayOrigins:            strayOrigins,
 	}, nil
 }

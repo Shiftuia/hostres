@@ -35,6 +35,26 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 		}
 	}
 
+	// S-16 stray-stop grace: the first lease whose grace just elapsed gets one early reinspect trigger
+	// (so the stop happens at the grace, not one 10 s pass later); strayTriggered then self-clears this
+	// due reason. No DB write needed here: the cgroup worker reads cgroupfs/procfs and commits the event.
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		strayGraceMs := int64(d.cfg.StrayGraceS) * 1000
+		strayDue := false
+		for lid, origin := range d.ws.strayOrigins {
+			if !d.ws.strayTriggered[lid] && nowBootMs >= origin+strayGraceMs {
+				d.ws.strayTriggered[lid] = true
+				strayDue = true
+			}
+		}
+		if strayDue {
+			d.triggerPeriodicReinspect()
+			if !d.hasDueWork(nowBootMs) {
+				return nil
+			}
+		}
+	}
+
 	periodicDue := d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering && d.ws.hasChargedLeases &&
 		nowBootMs-d.ws.lastPeriodicReinspectBootMs >= periodicReinspectIntervalMs
 
@@ -336,6 +356,14 @@ func (d *Daemon) hasNonPeriodicDueWork(nowBootMs int64) bool {
 	for _, da := range d.ws.drainingAlerts {
 		if max(int64(0), nowBootMs-da.alertOriginBootMs) >= drainAlertMs {
 			return true
+		}
+	}
+	if d.cfg.Mode == contractv1.ModeCgroup {
+		strayGraceMs := int64(d.cfg.StrayGraceS) * 1000
+		for lid, origin := range d.ws.strayOrigins {
+			if !d.ws.strayTriggered[lid] && nowBootMs >= origin+strayGraceMs {
+				return true
+			}
 		}
 	}
 	return nowBootMs-d.ws.lastGCBootMs >= gcIntervalMs

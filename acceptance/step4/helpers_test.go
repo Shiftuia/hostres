@@ -115,6 +115,7 @@ func newStoppedHarness(t *testing.T, mut ...func(*daemon.Config)) *harness {
 		}
 	}
 	h.cfg = daemon.DefaultConfig()
+	h.cfg.StrayGraceS = 86400 // step 4 pins drains; the S-16 cases restore the default (strayGrace)
 	h.cfg.Mode = contractv1.ModeCgroup
 	h.cfg.HostID = testHostID
 	h.cfg.StateDir = h.stateDir

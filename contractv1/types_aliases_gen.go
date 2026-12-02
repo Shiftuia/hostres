@@ -84,6 +84,8 @@ type (
 	StatusCapacityGPUScan           = types.StatusCapacityGPUScan
 	StatusCapacityGPUScanScanScope  = types.StatusCapacityGPUScanScanScope
 	StatusCapacityMem               = types.StatusCapacityMem
+	StraysPayload                   = types.StraysPayload
+	StraysPayloadProcessesElem      = types.StraysPayloadProcessesElem
 	Summary                         = types.Summary
 	SummaryHost                     = types.SummaryHost
 	SummaryNotableLeaseSources      = types.SummaryNotableLeaseSources
@@ -174,6 +176,7 @@ const (
 	KindSessionClosed                         = types.KindSessionClosed
 	KindSessionExpired                        = types.KindSessionExpired
 	KindSessionOpened                         = types.KindSessionOpened
+	KindStraysKilled                          = types.KindStraysKilled
 	KindSwitchChanged                         = types.KindSwitchChanged
 	KindWriterStall                           = types.KindWriterStall
 	LeaseStateCancelled                       = types.LeaseStateCancelled

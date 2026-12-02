@@ -30,6 +30,7 @@ type Config struct {
 	GPULockDelayS           int             `toml:"gpu_lock_delay_s"`
 	DrainAlertS             int             `toml:"drain_alert_s"`
 	WaitAlertS              int             `toml:"wait_alert_s"`
+	StrayGraceS             int             `toml:"stray_grace_s"`
 }
 
 // LoadConfig validates the startup TOML file. Directory paths come from the launcher.
@@ -71,6 +72,7 @@ func DefaultConfig() Config {
 		GPULockDelayS:           15,
 		DrainAlertS:             300,
 		WaitAlertS:              14400,
+		StrayGraceS:             10,
 	}
 }
 
@@ -134,6 +136,9 @@ func validateConfig(cfg Config) error {
 	}
 	if cfg.WaitAlertS < 60 || cfg.WaitAlertS > 604800 {
 		return fmt.Errorf("daemon: wait_alert_s %d out of range [60, 604800]", cfg.WaitAlertS)
+	}
+	if cfg.StrayGraceS < 1 || cfg.StrayGraceS > 86400 {
+		return fmt.Errorf("daemon: stray_grace_s %d out of range [1, 86400]", cfg.StrayGraceS)
 	}
 	return nil
 }

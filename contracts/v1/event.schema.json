@@ -31,6 +31,8 @@
       "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/confirm_denied_payload" } } } },
     { "if": { "properties": { "kind": { "const": "lease_mem_throttled" } } },
       "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/throttle_payload" } } } },
+    { "if": { "properties": { "kind": { "const": "strays_killed" } } },
+      "then": { "required": ["lease_id", "session_id"], "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/strays_payload" } } } },
     { "if": { "properties": { "kind": { "enum": ["gpu_unleased_detected", "gpu_unleased_cleared"] } } },
       "then": { "properties": { "payload": { "$ref": "#/$defs/gpu_unleased_payload" } } } },
     { "if": { "properties": { "kind": { "const": "gpu_unleased_detected" } } },
@@ -57,7 +59,7 @@
         "session_opened", "session_closed", "session_expired",
         "lease_queued", "lease_rejected", "lease_granted", "lease_wait_changed", "lease_released", "lease_cancelled",
         "lease_timed_out", "lease_expired", "lease_draining", "lease_revoked",
-        "lease_zombie", "hold_overdue", "lease_wait_long", "lease_mem_throttled", "lease_confirm_denied",
+        "lease_zombie", "hold_overdue", "lease_wait_long", "lease_mem_throttled", "lease_confirm_denied", "strays_killed",
         "gpu_unleased_detected", "gpu_unleased_cleared", "orphan_slice", "switch_changed",
         "daemon_started", "reclaim_done", "enforcement_error", "writer_stall"
       ]
@@ -126,6 +128,32 @@
         "mem_oom_kills": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
         "mem_high_mib": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
         "mem_current_bytes": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+      }
+    },
+    "strays_payload": {
+      "description": "The lease was still draining stray_grace_s after its release or session end: hostres committed this event, then stopped every unit in its slice. The lists are what the daemon saw just before; the lease's client left them running.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["holder_label", "class", "units", "process_count", "processes"],
+      "properties": {
+        "holder_label": { "oneOf": [ { "$ref": "common.schema.json#/$defs/label" }, { "type": "null" } ] },
+        "class": { "$ref": "common.schema.json#/$defs/class" },
+        "units": { "description": "Units in the lease slice, sorted, at most 16.", "type": "array", "maxItems": 16, "items": { "$ref": "common.schema.json#/$defs/unit_name" } },
+        "process_count": { "description": "Every process in the slice, also those not listed.", "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "processes": {
+          "description": "At most 16, by ascending pid. Evidence only.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pid", "comm"],
+            "properties": {
+              "pid": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
+              "comm": { "description": "/proc/<pid>/comm, empty when unreadable.", "type": "string", "maxLength": 64 }
+            }
+          }
+        }
       }
     },
     "gpu_unleased_payload": {

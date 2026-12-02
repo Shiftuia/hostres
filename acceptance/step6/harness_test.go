@@ -169,6 +169,7 @@ func newHarness(t *testing.T, mut ...func(*harnessOpts)) *harness {
 		opts:     o,
 	}
 	h.cfg = daemon.DefaultConfig()
+	h.cfg.StrayGraceS = 86400 // step 6 pins drains, not the stray stop (S-16)
 	h.cfg.Mode = o.mode
 	h.cfg.HostID = testHostID
 	h.cfg.StateDir = stateDir

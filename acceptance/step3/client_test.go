@@ -553,7 +553,10 @@ func TestClientProjectionReadsTheViewOnATrigger(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	evs, errs := c.Events(ctx, client.Cursor{Instance: inst, Seq: seq})
+	// Resume one event early and read it before the clock moves: the stream is then established, so the 61 s
+	// advance cannot fire the client's own 30 s attempt deadline while it still waits for the headers.
+	evs, errs := c.Events(ctx, client.Cursor{Instance: inst, Seq: seq - 1})
+	collect(t, evs, errs, seq)
 	h.clk.Advance(61 * time.Second)
 	_ = h.status()
 	var got *contractv1.EventRecord

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -64,6 +65,10 @@ type jobPlan struct {
 	// stopGate (by name, or from a queued plan): StopUnit of the unit blocks until it is closed or its ctx ends.
 	stopGate    chan struct{}
 	stopJobGate chan struct{} // delay the job result after the stop took effect
+	// stopPending (client units, S-16): StopUnit queues a stop job that ends "done" only when the unit exits
+	// (unitExits), and until then the unit reports this ActiveState: "deactivating" (systemd is still stopping a
+	// process slow to exit, and kills it at its stop timeout) or "active" (a stop systemd does not carry out).
+	stopPending string
 }
 
 type inspectionReplyGate struct {
@@ -134,6 +139,10 @@ type fakeHost struct {
 	next         []jobPlan          // for the next lease-slice starts that have no plan by name, in order
 	jobSeq       int
 	calls        []*sdCall
+	clientUnits  map[string]string // unit a client placed with Slice= → that slice; StopUnit ends it (S-16)
+	listedOnly   map[string]string // units that only ListUnits shows, by ActiveState (failed run units)
+	stopping     map[string]string // client unit → its ActiveState while a stopPending job runs
+	stopJobs     map[string][]chan<- string
 
 	// CgroupFS (paths relative to the user manager's cgroup directory)
 	cg         map[string][]byte
@@ -188,6 +197,8 @@ func newFakeHost(t *testing.T, clk *fakeClock) *fakeHost {
 // test process as the caller in app.slice.
 func (f *fakeHost) bootLocked(bootID string) {
 	f.units = map[string]*fakeUnit{}
+	f.clientUnits, f.listedOnly = map[string]string{}, map[string]string{}
+	f.stopping, f.stopJobs = map[string]string{}, map[string][]chan<- string{}
 	f.omitFromList = map[string]bool{}
 	f.cg, f.dirs = map[string][]byte{}, map[string]bool{}
 	f.dirInodes = map[string]uint64{}
@@ -505,7 +516,41 @@ func (f *fakeHost) placeUnitWithNotification(slice, unit string, notify bool) {
 	dir := f.mkSliceLocked(slice)
 	f.dirs[dir+"/"+unit] = true
 	f.cg[dir+"/"+unit+"/cgroup.events"] = []byte("populated 1\nfrozen 0\n")
+	f.cg[dir+"/"+unit+"/cgroup.procs"] = []byte{}
+	f.clientUnits[unit] = slice
 	f.setPopulatedLocked(dir, notify)
+	f.notifyLocked()
+}
+
+// runProcs puts processes (pid → comm) in a placed unit: its cgroup.procs lists them and /proc has their comm.
+func (f *fakeHost) runProcs(slice, unit string, procs map[int]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var b strings.Builder
+	for _, pid := range slices.Sorted(maps.Keys(procs)) {
+		p := strconv.Itoa(pid)
+		b.WriteString(p + "\n")
+		f.proc[p+"/comm"] = []byte(procs[pid] + "\n")
+		f.proc[p+"/cgroup"] = []byte("0::" + sliceCgroup(slice) + "/" + unit + "\n")
+		f.proc[p+"/stat"] = []byte(statLine(pid, procs[pid], 7000+int64(pid)))
+	}
+	f.cg[slicePath(slice)+"/"+unit+"/cgroup.procs"] = []byte(b.String())
+	f.notifyLocked()
+}
+
+// clientStateLocked is a placed client unit's ActiveState: active, or its state while a stopPending job runs.
+func (f *fakeHost) clientStateLocked(unit string) string {
+	if s, ok := f.stopping[unit]; ok {
+		return s
+	}
+	return "active"
+}
+
+// listUnit makes ListUnits show a unit with no cgroup in this tree, in state active or failed (a run unit).
+func (f *fakeHost) listUnit(name, activeState string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listedOnly[name] = activeState
 	f.notifyLocked()
 }
 
@@ -518,6 +563,17 @@ func (f *fakeHost) unitExits(slice, unit string) {
 	if f.dirs[dir] {
 		f.setPopulatedLocked(dir, true)
 	}
+	// A pending stop job of the unit ends with it.
+	for _, ch := range f.stopJobs[unit] {
+		go func() {
+			select {
+			case ch <- "done":
+			case <-f.dead:
+			}
+		}()
+	}
+	delete(f.stopJobs, unit)
+	delete(f.stopping, unit)
 	f.notifyLocked()
 }
 
@@ -1061,6 +1117,35 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- 
 		s.end(c, err)
 		return 0, err
 	}
+	if slice, ok := f.clientUnits[name]; ok && f.dirs[slicePath(slice)+"/"+name] && plan.stopPending != "" {
+		// A stop job that outlives the call: the unit keeps its processes until unitExits ends the job.
+		f.stopping[name] = plan.stopPending
+		if ch != nil {
+			f.stopJobs[name] = append(f.stopJobs[name], ch)
+		}
+		f.jobSeq++
+		job := f.jobSeq
+		f.notifyLocked()
+		f.mu.Unlock()
+		s.end(c, nil)
+		return job, nil
+	}
+	if slice, ok := f.clientUnits[name]; ok && f.dirs[slicePath(slice)+"/"+name] {
+		// Stopping a client's unit ends its processes: its cgroup goes, as with unitExits.
+		dir := slicePath(slice)
+		delete(f.clientUnits, name)
+		f.removeDirLocked(dir + "/" + name)
+		if f.dirs[dir] {
+			f.setPopulatedLocked(dir, true)
+		}
+		f.jobSeq++
+		job := f.jobSeq
+		f.notifyLocked()
+		f.mu.Unlock()
+		s.deliver(ch, "done", 0)
+		s.end(c, nil)
+		return job, nil
+	}
 	if _, ok := f.units[name]; !ok {
 		f.mu.Unlock()
 		err := errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
@@ -1071,7 +1156,7 @@ func (s fakeSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<- 
 	if dir != "" && f.populatedLocked(dir) {
 		f.mu.Unlock()
 		if !f.finished.Load() {
-			f.t.Errorf("StopUnit(%s) on a populated slice: hostres never kills a payload (NFR-10)", name)
+			f.t.Errorf("StopUnit(%s) on a populated slice: hostres stops only a draining lease's units, never a populated slice (INV-8, S-16)", name)
 		}
 		err := errors.New("refused by the test: populated slice")
 		s.end(c, err)
@@ -1157,6 +1242,10 @@ func (s fakeSystemd) GetUnitProperties(ctx context.Context, name string) (map[st
 		if p := slicePath(name); p != "" {
 			out["ControlGroup"] = cgRoot + "/" + p
 		}
+	} else if slice, placed := f.clientUnits[name]; placed && f.dirs[slicePath(slice)+"/"+name] {
+		state := f.clientStateLocked(name)
+		out = map[string]any{"Id": name, "LoadState": "loaded", "ActiveState": state, "SubState": state,
+			"Slice": slice, "ControlGroup": cgRoot + "/" + slicePath(slice) + "/" + name}
 	}
 	plan := f.plans[name]
 	gate := plan.inspectReply
@@ -1189,20 +1278,43 @@ func (s fakeSystemd) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error)
 		return nil, err
 	}
 	f.mu.Lock()
-	names := make([]string, 0, len(f.units))
+	state := map[string]string{}
 	for n := range f.units {
 		if !f.omitFromList[n] {
-			names = append(names, n)
+			state[n] = "active"
 		}
 	}
+	for n := range f.clientUnits {
+		state[n] = f.clientStateLocked(n)
+	}
+	maps.Copy(state, f.listedOnly)
 	f.mu.Unlock()
-	slices.Sort(names)
-	out := make([]daemon.UnitStatus, 0, len(names))
-	for _, n := range names {
-		out = append(out, daemon.UnitStatus{Name: n, LoadState: "loaded", ActiveState: "active"})
+	out := make([]daemon.UnitStatus, 0, len(state))
+	for _, n := range slices.Sorted(maps.Keys(state)) {
+		out = append(out, daemon.UnitStatus{Name: n, LoadState: "loaded", ActiveState: state[n]})
 	}
 	s.end(c, nil)
 	return out, nil
+}
+
+// ResetFailedUnit forgets a failed unit; for any other unit it fails as systemd does.
+func (s fakeSystemd) ResetFailedUnit(ctx context.Context, name string) error {
+	c, err := s.begin(ctx, "ResetFailedUnit", name, nil)
+	if err != nil {
+		s.end(c, err)
+		return err
+	}
+	f := s.f
+	f.mu.Lock()
+	if f.listedOnly[name] == "failed" {
+		delete(f.listedOnly, name)
+	} else {
+		err = errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
+	}
+	f.notifyLocked()
+	f.mu.Unlock()
+	s.end(c, err)
+	return err
 }
 
 // ---- CgroupFS and its notifier ----

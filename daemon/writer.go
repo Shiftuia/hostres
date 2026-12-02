@@ -63,6 +63,7 @@ type writerState struct {
 	instanceID              string
 	bootID                  string
 	startedAtMs             int64
+	startedAtBootMs         int64
 	hasGPU                  bool
 	renderMinor             *int
 	lastValidMem            memSnapshot
@@ -74,18 +75,30 @@ type writerState struct {
 	grantedAlerts           map[string]grantedAlertInfo
 	drainingAlerts          map[string]drainingAlertInfo
 	recentMemGrantDeadlines map[string]int64
-	hasQueuedLeases         bool
-	lastPassNextMs          int64
-	gpuLockDelayUntilBoot   int64
-	lastGCBootMs            int64
-	metricsClasses          contractv1.MetricsClasses
-	metricsAlerts           map[contractv1.Kind]int
-	hasLastEventSeq         bool
-	lastEventSeq            int64
-	cpuCapacity             int
-	paused                  map[enum.Class]bool
-	switches                []contractv1.SwitchRecord
-	sessionHolders          map[string]string
+	// strayOrigins is the boot ms a draining lease's S-16 grace is measured from: the moment this start
+	// saw it begin draining, or (a lease that survived into this start already draining) this start's
+	// own boot ms. strayTriggered marks that the due timer already forced one early reinspect for a
+	// lease (never reset within a start, so the timer fires once; the 10 s periodic pass retries after
+	// a failed stop). strayStopAlerted marks that enforcement_error(stop_unit) was already raised for a
+	// lease this start. straysKilled mirrors the durable strays_killed event row (true once it exists,
+	// derived from the table the first time a start sees the lease draining) so a retry never re-queries
+	// or re-writes it.
+	strayOrigins          map[string]int64
+	strayTriggered        map[string]bool
+	strayStopAlerted      map[string]bool
+	straysKilled          map[string]bool
+	hasQueuedLeases       bool
+	lastPassNextMs        int64
+	gpuLockDelayUntilBoot int64
+	lastGCBootMs          int64
+	metricsClasses        contractv1.MetricsClasses
+	metricsAlerts         map[contractv1.Kind]int
+	hasLastEventSeq       bool
+	lastEventSeq          int64
+	cpuCapacity           int
+	paused                map[enum.Class]bool
+	switches              []contractv1.SwitchRecord
+	sessionHolders        map[string]string
 
 	// Cgroup-mode state owned by the writer goroutine.
 	recovering                  bool
@@ -127,6 +140,10 @@ func newWriterState() writerState {
 		grantedAlerts:           make(map[string]grantedAlertInfo),
 		drainingAlerts:          make(map[string]drainingAlertInfo),
 		recentMemGrantDeadlines: make(map[string]int64),
+		strayOrigins:            make(map[string]int64),
+		strayTriggered:          make(map[string]bool),
+		strayStopAlerted:        make(map[string]bool),
+		straysKilled:            make(map[string]bool),
 		metricsAlerts:           make(map[contractv1.Kind]int),
 		cpuCapacity:             defaultCPUCapacity,
 		paused:                  make(map[enum.Class]bool),
@@ -197,6 +214,22 @@ func (ws writerState) clone() writerState {
 	cp.recentMemGrantDeadlines = make(map[string]int64, len(ws.recentMemGrantDeadlines))
 	for k, v := range ws.recentMemGrantDeadlines {
 		cp.recentMemGrantDeadlines[k] = v
+	}
+	cp.strayOrigins = make(map[string]int64, len(ws.strayOrigins))
+	for k, v := range ws.strayOrigins {
+		cp.strayOrigins[k] = v
+	}
+	cp.strayTriggered = make(map[string]bool, len(ws.strayTriggered))
+	for k, v := range ws.strayTriggered {
+		cp.strayTriggered[k] = v
+	}
+	cp.strayStopAlerted = make(map[string]bool, len(ws.strayStopAlerted))
+	for k, v := range ws.strayStopAlerted {
+		cp.strayStopAlerted[k] = v
+	}
+	cp.straysKilled = make(map[string]bool, len(ws.straysKilled))
+	for k, v := range ws.straysKilled {
+		cp.straysKilled[k] = v
 	}
 	cp.metricsAlerts = make(map[contractv1.Kind]int, len(ws.metricsAlerts))
 	for k, v := range ws.metricsAlerts {
@@ -355,6 +388,8 @@ const (
 	cmdCgroupEventsHint
 	cmdMemoryEventsHint
 	cmdPeerExit
+	cmdCommitStrays
+	cmdStrayStopFailed
 )
 
 type writerReq struct {
@@ -389,6 +424,8 @@ type writerReq struct {
 	watcherRescanGen uint64
 	cgroupEventsEv   cgroupEventsHint
 	memoryEventsEv   memoryEventsHint
+	strayCommit      strayCommitReq
+	strayFail        strayFailReq
 
 	resp chan writerResp
 }
@@ -636,7 +673,8 @@ func (d *Daemon) writerLoop() {
 			switch req.kind {
 			case cmdSyncDueWork, cmdGPUScanResult, cmdCgroupEventsHint, cmdMemoryEventsHint,
 				cmdSliceRemoved, cmdWatcherRescan, cmdSteadyLease, cmdSteadyUnleased,
-				cmdFinalizeLiveRescan, cmdFinishPrep, cmdFinishPrepCleanup, cmdPrepCleanupAlert:
+				cmdFinalizeLiveRescan, cmdFinishPrep, cmdFinishPrepCleanup, cmdPrepCleanupAlert,
+				cmdCommitStrays, cmdStrayStopFailed:
 				if isInternalErr {
 					if !ctxCanceled {
 						bumpBackoff()
@@ -711,6 +749,12 @@ func (d *Daemon) nextTimerDeadlineMsForLoop(ws *writerState, skipGPUScan bool) (
 		setMin(da.alertOriginBootMs + drainAlertMs)
 	}
 	if d.cfg.Mode == contractv1.ModeCgroup {
+		strayGraceMs := int64(d.cfg.StrayGraceS) * 1000
+		for lid, origin := range ws.strayOrigins {
+			if !ws.strayTriggered[lid] {
+				setMin(origin + strayGraceMs)
+			}
+		}
 		if !skipGPUScan && ws.hasGPU && ws.nextGPUScanBootMs > 0 {
 			setMin(ws.nextGPUScanBootMs)
 		}
@@ -791,6 +835,10 @@ func (d *Daemon) handleWriterCmd(req writerReq) (resp writerResp) {
 		return d.handleSteadyUnleased(req)
 	case cmdFinalizeLiveRescan:
 		return d.handleFinalizeLiveRescan(req)
+	case cmdCommitStrays:
+		return d.handleCommitStrays(req)
+	case cmdStrayStopFailed:
+		return d.handleStrayStopFailed(req)
 	default:
 	}
 

@@ -5,6 +5,7 @@ package daemon
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
@@ -254,7 +255,30 @@ func (d *Daemon) listLeaseSlices() (listed []string, active map[string]bool, err
 		}
 	}
 	slices.Sort(listed)
+	d.resetFailedRunUnits(units)
 	return slices.Compact(listed), active, nil
+}
+
+// resetFailedRunUnits resets every failed hostres-L* unit this listing saw: a run unit (its own service
+// or scope, not a lease slice) that systemd reports failed, logging each reset attempt. Runs after phase
+// B's own listing and in each 10 min pass (both call listLeaseSlices).
+func (d *Daemon) resetFailedRunUnits(units []UnitStatus) {
+	for _, u := range units {
+		if u.ActiveState != "failed" || !strings.HasPrefix(u.Name, "hostres-L") {
+			continue
+		}
+		resetCtx, _, release := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
+		err := d.opts.Systemd.ResetFailedUnit(resetCtx, u.Name)
+		release()
+		if err != nil {
+			if errors.Is(err, ErrManagerDisconnected) {
+				d.triggerFatal(err)
+			}
+			d.opts.Logger.Warn("reset failed run unit", "unit", u.Name, "err", err.Error())
+		} else {
+			d.opts.Logger.Info("reset failed run unit", "unit", u.Name)
+		}
+	}
 }
 
 // runPhaseBOnce recovers: it verifies or marks every charged lease, accounts for newly found slices
@@ -348,6 +372,12 @@ func (d *Daemon) runPeriodicReinspectOnce(orphans ...string) {
 	for _, l := range leases {
 		if d.lifeCtx.Err() != nil {
 			return
+		}
+		if contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining {
+			d.maybeStopStrays(l)
+			if d.lifeCtx.Err() != nil {
+				return
+			}
 		}
 		resp := d.sendWriter(d.lifeCtx, writerReq{kind: cmdSteadyLease, lease: d.inspectLeasePropsDBus(l)})
 		if r, ok := resp.body.(leaseReply); ok && r.needReconcile {
