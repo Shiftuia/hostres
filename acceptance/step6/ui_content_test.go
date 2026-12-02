@@ -524,7 +524,7 @@ func TestUICapacityRunningAndWaitingViews(t *testing.T) {
 		for _, want := range []string{
 			testHostID,
 			"cgroup",
-			"2.2.0",
+			"2.3.0",
 			"12 / 12 tokens",
 			"<meter",
 			"available",
@@ -830,8 +830,8 @@ func TestUINotableEventsFactsAndTruncation(t *testing.T) {
 			mkEv(105, 5*time.Minute, "lease_wait_long", "warning", true, map[string]any{
 				"since": t0Wall.Add(-5 * time.Hour).Format("2006-01-02T15:04:05.000Z"), "overdue_s": 18000,
 			}),
-			mkEv(104, 6*time.Minute, "enforcement_error", "alert", false, map[string]any{
-				"operation": "start_unit", "unit": "res-prod-L0193a6e922227aaa8bbbccccdddd0001.slice", "dbus_error": "org.freedesktop.DBus.Error.Timeout",
+			mkEv(104, 6*time.Minute, "enforcement_error", "alert", true, map[string]any{
+				"operation": "start_unit", "unit": "res-work-L0193a6e922227aaa8bbbccccdddd0001.slice", "dbus_error": "org.freedesktop.DBus.Error.Timeout",
 			}),
 			mkEv(103, 7*time.Minute, "lease_confirm_denied", "warning", true, map[string]any{
 				"cause": "not_placed", "lease_state": "granted", "peer_pid": 99123,

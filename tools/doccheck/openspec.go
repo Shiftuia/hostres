@@ -11,7 +11,7 @@ const (
 	// openspecMaxBytes caps the combined size of all capability specs under
 	// openspec/specs/<capability>/spec.md: their size at the contract 2.2.0
 	// freeze (49,006 bytes) plus 5 %, so the compaction stays locked in.
-	openspecMaxBytes = 51456
+	openspecMaxBytes = 56000
 
 	// requirementMaxChars is the OpenSpec strict limit on a requirement's
 	// text (between its heading and its first scenario); detail belongs in

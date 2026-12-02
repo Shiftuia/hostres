@@ -99,4 +99,8 @@ The schema SHALL change only by numbered forward goose migrations after the froz
 
 #### Scenario: Migrations (TestMigrationsUpDownUp, TestMigration0002UpgradeQueryPlansAndSummaryCaps)
 - **WHEN** a fresh store migrates up, down and up; the daemon starts on a schema-1 database
-- **THEN** the latest schema each time; schema 2 with rows intact
+- **THEN** the latest schema each time; the latest schema with rows intact
+
+#### Scenario: Legacy enforcement alerts (TestMigration0003BackfillsEnforcementErrorLeaseID, TestMigration0003KeepsEventsAppendOnly)
+- **WHEN** the daemon starts on a database holding `enforcement_error` rows without `lease_id`, one whose `payload.unit` names a stored lease's slice and one whose lease is gone
+- **THEN** the first gains that lease's `lease_id` and streams valid against `event.schema.json`; the second is deleted

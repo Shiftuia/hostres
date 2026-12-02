@@ -119,6 +119,7 @@ type EndedByReason struct {
 // unix:///abs/path/to/socket or http://host:port (Ф6).
 type Endpoint string
 
+// The event's lease_id names the lease whose slice (unit) failed enforcement.
 type EnforcementPayload struct {
 	// D-Bus error name or job result, evidence only.
 	DbusError string `json:"dbus_error"`

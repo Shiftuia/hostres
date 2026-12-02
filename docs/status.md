@@ -1,11 +1,12 @@
 # hostres status
 
 ## Next
-1. **Feature and contract freeze.** hostres is frozen at contract 2.2.0 (`v0.10.0`): no new features. The OpenSpec migration is done; desired behaviour is `openspec/specs/`, and a change starts as a delta spec. Remaining work is the known defects below and the host verification rows, each only when the owner schedules it.
-2. **Open owner decision.** A client asked for an explicit `lease_id` on lease-specific `enforcement_error` events; that is a contract change and conflicts with the freeze. Until the owner decides, the event stays as `contracts/v1/event.schema.json` defines it and clients infer the lease from the slice name.
+1. **Feature and contract freeze.** hostres is frozen at contract 2.3.0 (`v0.10.0` shipped 2.2.0; 2.3.0 is the one approved exception below): no new features. The OpenSpec migration is done; desired behaviour is `openspec/specs/`, and a change starts as a delta spec. Remaining work is the known defects below and the host verification rows, each only when the owner schedules it.
+2. **Approved freeze exception landed.** Every `enforcement_error` carries the top-level `lease_id` (contract 2.3.0); migration `0003_enforcement_error_lease_id` backfills stored rows and deletes legacy rows whose lease is gone (K-29). Ships with the next release.
 3. **Deferred until justified.** Nightly idle-priority native Go fuzzing of decoding, config and the core; `profile_key` grouping; measured admission; IO limits (needs IO delegation); GPU device enforcement; interactive borrow or GPU yield. Each needs a measured need and the owner's approval.
 
 ## Known defects
+- **K-29** (minor, upgrade). Migration 0003 deletes, and never restores, every legacy `enforcement_error` whose `payload.unit` names no stored lease slice (alerts of leases retention already deleted, up to 180 days). Specified behaviour, owner-approved; a rollback does not restore them.
 - **K-19** (minor, tooling). The doccheck path check catches an extensionless path only when its file name matches a tracked file. `isTest` accepts `*x.T` from any package alias.
 - **K-23** (medium, upgrade). A surviving lease already flagged `enforcement_failed` is not re-corrected by phase B or live reconcile, so it can stay unverified after recovery, keep its charge and answer confirm `503` after `reclaim_done`. Drain leases before an upgrade while this defect remains.
 - **K-26** (minor, UI history). Two ended leases of one tenant can show the same history name when one has no label and the other is literally labeled `unlabeled`. The owner deferred it as near-zero probability on this host.

@@ -6,6 +6,7 @@
   "host_id": "homeserver",
   "kind": "enforcement_error",
   "severity": "info",
+  "lease_id": "0193a6e9-2222-7aaa-8bbb-ccccdddd0002",
   "payload": {
     "operation": "start_unit",
     "unit": "res-work-L0193a6e922227aaa8bbbccccdddd0002.slice",

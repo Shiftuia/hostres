@@ -96,3 +96,18 @@ Slots mode SHALL serve the same contract with null slice, weight and memory-limi
 #### Scenario: Slots (TestSlotsGrant, TestRunSlots, TestRunSlotsConfirmDenied)
 - **WHEN** a slots lease is granted and run; its self-confirm gets a 4xx or 5xx
 - **THEN** null placement fields, grant env, cmd run directly without `systemd-run`; 77 or 69
+
+### Requirement: Enforcement alerts name their lease
+Every `enforcement_error` SHALL carry the top-level `lease_id` of the lease whose slice preparation, limit correction or cleanup failed, so a client never infers the lease from `payload.unit`.
+
+#### Scenario: Failed preparation (TestS3LostDBusReply)
+- **WHEN** 3c a preparation loses its start reply and `JobRemoved` and the inspection finds no slice
+- **THEN** the one `enforcement_error {operation: job_wait}` carries the queued lease's `lease_id`
+
+#### Scenario: Failed limit correction (TestFailedLimitCorrectionRefusesOnlyAffectedLease)
+- **WHEN** phase B corrects a skewed granted slice and the correction fails or does not take effect
+- **THEN** the one `enforcement_error {operation: set_property}` for that slice carries that lease's `lease_id`
+
+#### Scenario: Unstoppable cleanup (TestUnstoppableCleanup)
+- **WHEN** a failed preparation's cleanup finds `cgroup.events` unreadable; its `StopUnit` keeps failing
+- **THEN** the `enforcement_error` raised for the slice, `read_cgroup` or `stop_unit`, carries the failed lease's `lease_id`

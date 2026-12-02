@@ -17,7 +17,7 @@ go test -race ./acceptance/step6/ -v
 - AC-4: `TestUIRendersPerformNoWrites` (20 renders per page leave counts, max seqs, `PRAGMA data_version` unchanged; UI issues only the 4 GETs).
 - AC-5: `TestUIHeadlineRulesAndPrecedence` (all 7 headline rules, tone classes, pairwise precedence, all failed checks, draining count, populated unleased slices, waiting longest/reason, summary suffix over `host`+`groups`+`other`).
 - AC-6: `TestUICapacityRunningAndWaitingViews` (header clock/instance `title`, capacity/PSI/GPU/memory details, running/waiting columns and escaping, 48-char truncation + `title`, >50 queued truncation).
-- AC-7: `TestSummaryEndpointValidationAndContract` (strict `?period=` 400 with `field_errors`, valid 200 against `summary.schema.json`, manifest 2.2.0).
+- AC-7: `TestSummaryEndpointValidationAndContract` (strict `?period=` 400 with `field_errors`, valid 200 against `summary.schema.json`, manifest 2.x from 2.2.0 on).
 - AC-8: `TestSummaryMathWindowsPercentilesAndGrouping` (wall windows inclusive, nearest-rank percentiles, rejected exclusion, `(tenant, label)` grouping, 50 + `other`, host warnings).
 - AC-9: `TestUINotableEventsFactsAndTruncation` (per-kind facts, Severity and lease/host columns, open-now items, newest first, 50 + overflow, history table `Ended as`/p95/other/host/total rows).
 - AC-10: `TestMigration0002UpgradeQueryPlansAndSummaryCaps` (v1→v2 upgrade, `EXPLAIN QUERY PLAN`, lowered caps).

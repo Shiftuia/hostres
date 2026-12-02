@@ -5,7 +5,7 @@ context: |
   slices) that leases CPU tokens, memory and the one exclusive GPU to
   independent clients it knows nothing about. The wire contract in
   contracts/v1 is the only coupling. The project is feature-frozen at
-  contract 2.2.0: changes are defect fixes unless the owner approves more.
+  contract 2.3.0: changes are defect fixes unless the owner approves more.
   Acceptance tests under acceptance/ are the truth; a scenario names the test
   that pins it. Out of scope: borrowing, GPU yield, preemption, an interactive
   latency guarantee, measured admission, IO limits, GPU device enforcement and

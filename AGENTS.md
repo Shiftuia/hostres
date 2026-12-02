@@ -1,6 +1,6 @@
 # Working on hostres
 
-hostres is a host resource broker: one Linux daemon that leases CPU tokens, memory and the exclusive GPU to independent clients it knows nothing about. Behaviour is `openspec/specs/` (the only source of truth); decisions in force are `openspec/decisions.md`; next work, known defects and unverified behaviour are `docs/status.md`. hostres is feature-frozen at contract 2.2.0: only defect fixes unless the owner approves more.
+hostres is a host resource broker: one Linux daemon that leases CPU tokens, memory and the exclusive GPU to independent clients it knows nothing about. Behaviour is `openspec/specs/` (the only source of truth); decisions in force are `openspec/decisions.md`; next work, known defects and unverified behaviour are `docs/status.md`. hostres is feature-frozen at contract 2.3.0: only defect fixes unless the owner approves more.
 
 ## Commands
 - `make check` is the merge gate (generation drift, doccheck, vet, golangci-lint, the fake-systemd latency gate, `go test -race ./...`, the contract checker). Run it with `GOFLAGS=-count=1` and a short `TMPDIR`; it is green only after three passing runs. Record its wall time in the step report.

@@ -46,7 +46,7 @@
     { "if": { "properties": { "kind": { "const": "reclaim_done" } } },
       "then": { "properties": { "severity": { "const": "info" }, "payload": { "$ref": "#/$defs/reclaim_payload" } } } },
     { "if": { "properties": { "kind": { "const": "enforcement_error" } } },
-      "then": { "properties": { "severity": { "const": "alert" }, "payload": { "$ref": "#/$defs/enforcement_payload" } } } },
+      "then": { "required": ["lease_id"], "properties": { "severity": { "const": "alert" }, "payload": { "$ref": "#/$defs/enforcement_payload" } } } },
     { "if": { "properties": { "kind": { "const": "writer_stall" } } },
       "then": { "properties": { "severity": { "const": "warning" }, "payload": { "$ref": "#/$defs/stall_payload" } } } }
   ],
@@ -159,6 +159,7 @@
       }
     },
     "enforcement_payload": {
+      "description": "The event's lease_id names the lease whose slice (unit) failed enforcement.",
       "type": "object",
       "additionalProperties": false,
       "required": ["operation", "unit", "dbus_error"],

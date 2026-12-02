@@ -1,13 +1,13 @@
 {
   "version": {
     "major": 2,
-    "minor": 2,
+    "minor": 3,
     "patch": 0
   },
   "schemas": {
     "v1/common.schema.json": "8a0a0b900b80860be942e4caa9eb3a372b3771ffc3746098851896abff006368",
     "v1/error.schema.json": "1379e188ac2347381e440d448c2b26d213f75490bcf56b6557c5dd0b5239f722",
-    "v1/event.schema.json": "8b985ae19a22fb6e8d189b48ddebef0cd9ce87e28793315788384cb09dcf13a3",
+    "v1/event.schema.json": "6e648287bc869379038a57c798ad784178d2a7846a7d515b3af72ae6144a2bf5",
     "v1/grant.schema.json": "508b8a16626aa4cfd22066e47c3c97d9c6460cb8adab755a5d138b177172e0b4",
     "v1/health.schema.json": "05d573679220571069e132fa68c91d727f2ce2b5bcda6fe7b2a49253155577a2",
     "v1/heartbeat-request.schema.json": "11c4a3a77a7c219a177d1c50a4da004ce1fe3a1efe26bfdfd97bb024f89b38ae",

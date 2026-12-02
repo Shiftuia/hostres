@@ -131,6 +131,9 @@ func TestS3LostDBusReply(t *testing.T) {
 		if p := obj(t, ee, "payload"); p["operation"] != "job_wait" || p["unit"] != first.unit {
 			t.Fatalf("enforcement_error payload %s, want {operation: job_wait, unit: L's slice}", dump(p))
 		}
+		if ee["lease_id"] != L {
+			t.Fatalf("enforcement_error lease_id %v, want L %s", ee["lease_id"], L)
+		}
 		if n := len(h.host.callsSince(mark, "StartTransientUnit", first.unit)); n != 1 {
 			t.Fatalf("%d starts of L's slice before the 5 s retry, want 1", n)
 		}

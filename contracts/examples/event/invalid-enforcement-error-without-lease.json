@@ -1,0 +1,14 @@
+{
+  "seq": 1264,
+  "event_id": "0193a6f6-aaaa-7bbb-8ccc-dddddddd1264",
+  "at": "2026-11-26T10:03:10.000Z",
+  "instance_id": "0193a5c0-0000-7000-8000-000000000003",
+  "host_id": "homeserver",
+  "kind": "enforcement_error",
+  "severity": "alert",
+  "payload": {
+    "operation": "job_wait",
+    "unit": "res-work-L0193a6e922227aaa8bbbccccdddd0002.slice",
+    "dbus_error": "timeout"
+  }
+}

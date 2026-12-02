@@ -339,7 +339,7 @@ func (d *Daemon) handleFinishPrep(req writerReq) writerResp {
 				if failErr == "" {
 					failErr = "slice preparation failed"
 				}
-				if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, nil, nil, contractv1.EnforcementPayload{
+				if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, &l.ID, nil, contractv1.EnforcementPayload{
 					Operation: failOp,
 					Unit:      contractv1.UnitName(pf.sliceName),
 					DbusError: truncateDBusErr(failErr),
@@ -491,7 +491,7 @@ func (d *Daemon) handleFinishPrepCleanup(req writerReq) writerResp {
 				} else if errMsg == "" {
 					errMsg = "cgroup.events unreadable during cleanup"
 				}
-				if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, nil, nil, contractv1.EnforcementPayload{
+				if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, &hold.leaseID, nil, contractv1.EnforcementPayload{
 					Operation: contractv1.EnforcementPayloadOperationReadCgroup,
 					Unit:      contractv1.UnitName(hold.sliceName),
 					DbusError: truncateDBusErr(errMsg),
@@ -527,6 +527,7 @@ func (d *Daemon) handlePrepCleanupAlert(req writerReq) writerResp {
 	if d.ws.prepCleanup == nil || d.ws.prepCleanup.sliceName != ap.sliceName || d.ws.prepCleanup.opID != ap.opID {
 		return writerResp{status: http.StatusOK}
 	}
+	leaseID := d.ws.prepCleanup.leaseID
 	idSrc, err := d.newEventIDSource()
 	if err != nil {
 		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "failed to generate entropy"}}
@@ -540,7 +541,7 @@ func (d *Daemon) handlePrepCleanupAlert(req writerReq) writerResp {
 		errMsg = "cleanup StopUnit keeps failing"
 	}
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
-		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, nil, nil, contractv1.EnforcementPayload{
+		if err := insertEventTx(req.ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, &leaseID, nil, contractv1.EnforcementPayload{
 			Operation: contractv1.EnforcementPayloadOperationStopUnit,
 			Unit:      contractv1.UnitName(ap.sliceName),
 			DbusError: truncateDBusErr(errMsg),

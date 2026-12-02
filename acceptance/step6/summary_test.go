@@ -35,8 +35,8 @@ func TestSummaryEndpointValidationAndContract(t *testing.T) {
 		Version struct{ Major, Minor, Patch int } `json:"version"`
 	}
 	must(t, json.Unmarshal(rawManifest, &manifest))
-	if manifest.Version.Major != 2 || manifest.Version.Minor != 2 || manifest.Version.Patch != 0 {
-		t.Errorf("contracts/manifest.json version = %d.%d.%d, want 2.2.0",
+	if manifest.Version.Major != 2 || manifest.Version.Minor < 2 {
+		t.Errorf("contracts/manifest.json version = %d.%d.%d, want 2.x from 2.2.0 on (the summary contract)",
 			manifest.Version.Major, manifest.Version.Minor, manifest.Version.Patch)
 	}
 
@@ -436,8 +436,8 @@ func TestMigration0002UpgradeQueryPlansAndSummaryCaps(t *testing.T) {
 		})
 		v, err := h.st.SchemaVersion(context.Background())
 		must(t, err)
-		if v != 2 {
-			t.Fatalf("SchemaVersion after upgrade = %d, want 2", v)
+		if v < 2 {
+			t.Fatalf("SchemaVersion after upgrade = %d, want at least 2", v)
 		}
 		if got := h.dbInt("SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = 'events_notable_time'"); got != 1 {
 			t.Fatalf("missing index events_notable_time after migration 0002")

@@ -757,7 +757,7 @@ func (d *Daemon) recordEnforcementFailed(
 				return err
 			}
 			if needAlert {
-				if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, nil, nil, contractv1.EnforcementPayload{
+				if err := insertEventTx(ctx, tx, idSrc, &next, nowWallMs, contractv1.KindEnforcementError, &l.ID, nil, contractv1.EnforcementPayload{
 					Operation: contractv1.EnforcementPayloadOperationSetProperty,
 					Unit:      contractv1.UnitName(sliceName),
 					DbusError: truncateDBusErr(errMsg),

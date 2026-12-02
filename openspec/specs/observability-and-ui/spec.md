@@ -6,11 +6,16 @@ What hostres reports: events, receipts, reads, logs, retention, summaries and th
 ## Requirements
 
 ### Requirement: Event stream (INV-21, FR-86)
-Events SHALL be immutable, identified by `(host_id, event_id)` and streamed in `seq` order from an `(instance_id, seq)` cursor, each kind with the fixed severity its schema gives.
+Events SHALL be immutable apart from the one-time `lease_id` backfill of migration 0003, identified by `(host_id, event_id)` and streamed in `seq` order from an `(instance_id, seq)` cursor, each kind with the fixed severity its schema gives.
 
 #### Scenario: Cursors and severities (TestEventStreamAndCursor, TestClientCursorUnknownAfterRestore, TestEventSeveritiesMatchArchitecture)
 - **WHEN** `GET /v1/events?since=N&instance=I` resumes across a restart; uses an unknown instance or a cursor newer than a restored backup; severities are compared with the schema
 - **THEN** every event after N in order (N = 0 streams all); `410 cursor_unknown` and a resync deduplicated by `(host_id, event_id)`; they match
+
+#### Scenario: Append-only across migration 0003 (TestMigration0003KeepsEventsAppendOnly)
+- **WHEN** migration 0003 runs up over a schema-2 store holding `enforcement_error` rows without `lease_id`, then down, then up again
+- **THEN** up sets only `lease_id` on the row whose `payload.unit` names a stored lease's slice, deletes the row whose lease is gone and leaves every other event unchanged; down leaves every event unchanged
+- **AND** after each step an `UPDATE` of a stored event still aborts with `events are append-only`
 
 ### Requirement: Terminal receipts (INV-16, FR-87, FR-88)
 A terminal receipt, the terminal state, the waits and the terminal event SHALL commit together, once per formerly granted lease.

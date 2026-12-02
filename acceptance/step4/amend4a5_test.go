@@ -147,7 +147,7 @@ func TestUnstoppableCleanup(t *testing.T) {
 		h := newHarness(t)
 		g, v := h.open("client-b", 600), h.open("client-c", 600)
 		before := h.maxEventSeq()
-		_, slice, mark := failClosed(t, h, g, v, jobPlan{}, func(slice string) {
+		L, slice, mark := failClosed(t, h, g, v, jobPlan{}, func(slice string) {
 			h.host.setUnreadable(slice, "cgroup.events")
 		})
 		orphanEvent(t, h, before, slice)
@@ -159,6 +159,9 @@ func TestUnstoppableCleanup(t *testing.T) {
 		})
 		if ee["severity"] != "alert" {
 			t.Fatalf("enforcement_error severity %v, want alert", ee["severity"])
+		}
+		if ee["lease_id"] != L {
+			t.Fatalf("enforcement_error lease_id %v, want L %s", ee["lease_id"], L)
 		}
 	})
 
@@ -178,6 +181,9 @@ func TestUnstoppableCleanup(t *testing.T) {
 		})
 		if ee["severity"] != "alert" {
 			t.Fatalf("enforcement_error severity %v, want alert", ee["severity"])
+		}
+		if ee["lease_id"] != L {
+			t.Fatalf("enforcement_error lease_id %v, want L %s", ee["lease_id"], L)
 		}
 		n2 := h.submitOK(g, leaseReq("N2", "prod", 1, 0, "none"))
 		N2 := str(t, n2, "lease_id")

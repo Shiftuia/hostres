@@ -218,8 +218,8 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 				return forSlice
 			}
 			alert := one(t, alerts(), "enforcement alert for the failed correction")
-			if alert["severity"] != "alert" || get(alert, "payload", "operation") != "set_property" {
-				t.Errorf("failed correction alert = %s, want set_property alert for %s", dump(alert), slice)
+			if alert["severity"] != "alert" || get(alert, "payload", "operation") != "set_property" || alert["lease_id"] != id {
+				t.Errorf("failed correction alert = %s, want set_property alert for %s with lease_id %s", dump(alert), slice, id)
 			}
 			if !phaseBCompleted(h, epoch) {
 				t.Fatal("a failed correction kept recovery open")
