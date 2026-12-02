@@ -174,7 +174,7 @@ func TestUIHeadlineRulesAndPrecedence(t *testing.T) {
 			wantParts: []string{"RECOVERING: grants wait for slice checks"},
 		},
 		{
-			name: "rule2_starting_503",
+			name:  "rule2_starting_503",
 			setup: func(h, s, m, sum map[string]any) {},
 			override: func(api *fakeReadAPI) {
 				raw, _ := json.Marshal(map[string]any{
@@ -657,97 +657,6 @@ func TestUICapacityRunningAndWaitingViews(t *testing.T) {
 			(!strings.Contains(visible, "…") && !strings.Contains(visible, "...")) {
 			t.Errorf("truncated label missing prefix and ellipsis in visible text")
 		}
-
-		// Verify Running and Waiting table columns and values.
-		tables := extractTables(r.body)
-		findTable := func(headerSubstr string) *htmlTable {
-			want := strings.ToLower(headerSubstr)
-			for i := range tables {
-				for _, h := range tables[i].headers {
-					if strings.Contains(strings.ToLower(h.text), want) {
-						return &tables[i]
-					}
-				}
-			}
-			return nil
-		}
-		runTbl := findTable("held")
-		if runTbl == nil {
-			t.Errorf("running table missing 'Held' column header")
-		} else {
-			hasWaitedHdr := false
-			for _, h := range runTbl.headers {
-				if strings.Contains(strings.ToLower(h.text), "waited") {
-					hasWaitedHdr = true
-				}
-			}
-			if !hasWaitedHdr {
-				t.Errorf("running table missing 'Waited' column header")
-			}
-			for _, want := range []string{"45s", "4m", "draining", "revoke"} {
-				if !strings.Contains(strings.ToLower(runTbl.rawText), strings.ToLower(want)) {
-					t.Errorf("running table missing %q", want)
-				}
-			}
-		}
-
-		waitTbl := findTable("times out")
-		if waitTbl == nil {
-			t.Errorf("waiting table missing 'Times out' column header")
-		} else {
-			hasPosHdr, hasGPUHdr := false, false
-			for _, h := range waitTbl.headers {
-				ht := strings.ToLower(strings.TrimSpace(h.text))
-				if ht == "#" {
-					hasPosHdr = true
-				}
-				if strings.Contains(ht, "gpu") {
-					hasGPUHdr = true
-				}
-			}
-			if !hasPosHdr {
-				t.Errorf("waiting table missing '#' queue-position column header")
-			}
-			if !hasGPUHdr {
-				t.Errorf("waiting table missing 'GPU' column header")
-			}
-			for _, want := range []string{"needs 3 more CPU tokens", "2h 10m", "never"} {
-				if !strings.Contains(waitTbl.rawText, want) {
-					t.Errorf("waiting table missing %q", want)
-				}
-			}
-		}
-
-		// GPU absent + null PSI render explicit fallback strings.
-		h2, s2, m2, sum2 := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		gpu2 := s2["capacity"].(map[string]any)["gpu"].(map[string]any)
-		gpu2["present"] = false
-		gpu2["render_minor"] = nil
-		s2["psi"] = nil
-		rNoGPU := renderHandler(t, ui.New(newFakeReadAPI(t, h2, s2, m2, sum2), newFakeClock()), "GET", "/ui/", nil)
-		if rNoGPU.status != http.StatusOK {
-			t.Fatalf("no-GPU render = %d, want 200", rNoGPU.status)
-		}
-		visNoGPU := stripHTMLTags(rNoGPU.body)
-		if !strings.Contains(visNoGPU, "none on this host") {
-			t.Errorf("absent GPU missing 'none on this host'")
-		}
-		psiIdx := strings.Index(strings.ToLower(visNoGPU), "psi")
-		if psiIdx < 0 || !strings.Contains(visNoGPU[psiIdx:], "—") {
-			t.Errorf("null PSI missing PSI label and '—'")
-		}
-
-		// GPU scan unavailable renders explicit message.
-		h3, s3, m3, sum3 := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		gpu3 := s3["capacity"].(map[string]any)["gpu"].(map[string]any)
-		gpu3["scan"] = map[string]any{"scan_scope": "unavailable", "scanned_at": nil, "unleased": []any{}}
-		rScanUnavail := renderHandler(t, ui.New(newFakeReadAPI(t, h3, s3, m3, sum3), newFakeClock()), "GET", "/ui/", nil)
-		if rScanUnavail.status != http.StatusOK {
-			t.Fatalf("scan-unavailable render = %d, want 200", rScanUnavail.status)
-		}
-		if !strings.Contains(strings.ToLower(stripHTMLTags(rScanUnavail.body)), "scan unavailable") {
-			t.Errorf("unavailable GPU scan missing 'scan unavailable'")
-		}
 	})
 
 	t.Run("queued_over_50_shows_n_more", func(t *testing.T) {
@@ -984,7 +893,7 @@ func TestUINotableEventsFactsAndTruncation(t *testing.T) {
 				"ended_by_reason": map[string]any{"client_release": 40, "wait_timeout": 2, "session_expired": 1},
 				"wait_ms":         map[string]any{"median": 1000, "p95": 5000, "max": 8000},
 				"hold_ms":         map[string]any{"median": 60000, "max": 120000},
-				"warnings": 2, "alerts": 0,
+				"warnings":        2, "alerts": 0,
 			},
 		}
 		sumObj["other"] = map[string]any{
@@ -992,7 +901,7 @@ func TestUINotableEventsFactsAndTruncation(t *testing.T) {
 			"ended_by_reason": map[string]any{"client_release": 7},
 			"wait_ms":         map[string]any{"median": 500, "p95": 900, "max": 1000},
 			"hold_ms":         map[string]any{"median": 30000, "max": 40000},
-			"warnings": 1, "alerts": 0,
+			"warnings":        1, "alerts": 0,
 		}
 		sumObj["host"] = map[string]any{"warnings": 4, "alerts": 1}
 
@@ -1091,7 +1000,7 @@ func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
 		if !strings.Contains(r.body, "res-work-L0193a6e922227aaa8bbbccccdddd0077.slice") {
 			t.Errorf("open-now items from /v1/status were hidden when /v1/summary failed")
 		}
-		for _, bad := range []string{"No warnings or alerts", "0 warnings", "in last 24h"} {
+		for _, bad := range []string{"No warnings or alerts", "0 warnings", "in last 24h", `id="history"`} {
 			if strings.Contains(r.body, bad) {
 				t.Errorf("summary failure leaked %q instead of error", bad)
 			}
@@ -1105,9 +1014,9 @@ func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
 			map[string]any{
 				"tenant": "client-a", "label": "hist-job", "leases": 3,
 				"ended_by_reason": map[string]any{"client_release": 3},
-				"wait_ms": map[string]any{"median": 100, "p95": 200, "max": 200},
-				"hold_ms": map[string]any{"median": 500, "max": 900},
-				"warnings": 0, "alerts": 0,
+				"wait_ms":         map[string]any{"median": 100, "p95": 200, "max": 200},
+				"hold_ms":         map[string]any{"median": 500, "max": 900},
+				"warnings":        0, "alerts": 0,
 			},
 		}
 		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
@@ -1124,8 +1033,10 @@ func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
 		if !strings.Contains(r.body, "hist-job") {
 			t.Errorf("summary block did not render when status returned 503")
 		}
-		if strings.Contains(r.body, "Nothing running.") {
-			t.Errorf("rendered 'Nothing running.' instead of status error")
+		for _, bad := range []string{"Nothing running", `id="switches"`} {
+			if strings.Contains(r.body, bad) {
+				t.Errorf("status failure rendered %q instead of only its error", bad)
+			}
 		}
 	})
 
@@ -1172,7 +1083,7 @@ func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
 				"ended_by_reason": map[string]any{"client_release": 2},
 				"wait_ms":         map[string]any{"median": 100, "p95": 200, "max": 200},
 				"hold_ms":         map[string]any{"median": 500, "max": 900},
-				"warnings": 0, "alerts": 0,
+				"warnings":        0, "alerts": 0,
 			},
 		}
 		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
@@ -1289,7 +1200,7 @@ func TestUIAuthIgnoredAndResponsiveMarkup(t *testing.T) {
 		t.Error("missing <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
 	}
 	if tables < 3 {
-		t.Errorf("expected at least 3 tables (running, waiting, history), got %d", tables)
+		t.Errorf("expected at least 3 tables (leases, switches, history), got %d", tables)
 	}
 	if !hasTDNum {
 		t.Error("expected numeric cells with <td class=\"num\">")

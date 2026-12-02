@@ -66,7 +66,7 @@ func (d *Daemon) uiServeHTTP(w http.ResponseWriter, r *http.Request) {
 // writeUISocketError renders a minimal, CSP-compliant HTML error page for ui.sock-level
 // gates (peer uid, phase/stop, concurrency) answered before Options.UIHandler ever runs.
 func writeUISocketError(w http.ResponseWriter, status int, message string, retryAfterS int) {
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'self'; frame-ancestors 'self'; form-action 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; form-action 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

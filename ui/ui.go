@@ -22,6 +22,9 @@ var pageTemplateSrc string
 //go:embed static/hostres.css
 var cssBytes []byte
 
+//go:embed static/hostres.js
+var jsBytes []byte
+
 var pageTemplate = sync.OnceValue(func() *template.Template {
 	return template.Must(template.New("page").Parse(pageTemplateSrc))
 })
@@ -39,7 +42,7 @@ func New(read http.Handler, clk clock.Clock) http.Handler {
 }
 
 func setSecurityHeaders(w http.ResponseWriter) {
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'self'; frame-ancestors 'self'; form-action 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; form-action 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 }
@@ -136,6 +139,22 @@ func (h *handler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(cssBytes)
+	case "/ui/static/hostres.js":
+		if r.Method != http.MethodGet {
+			writeErrorPage(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			writeErrorPage(w, http.StatusBadRequest, "invalid query")
+			return
+		}
+		if hasBody(r) {
+			writeErrorPage(w, http.StatusBadRequest, "unexpected request body")
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(jsBytes)
 	default:
 		writeErrorPage(w, http.StatusNotFound, "not found")
 	}
@@ -251,8 +270,8 @@ func (h *handler) serveIndex(w http.ResponseWriter, r *http.Request, period stri
 	})
 
 	instanceFull, startedAgo, startedAtRaw := buildHeaderMeta(health, now)
-	running, waiting, waitingMoreN := buildRunningWaiting(st.val, now)
-	notable, notableMoreN := buildNotable(summary, st.val)
+	leases, leasesMoreN := buildLeases(st.val, now)
+	notable, notableRest, notableMoreN := buildNotable(summary, st.val)
 	groups, otherGroup := buildGroups(summary)
 
 	data := pageData{
@@ -267,14 +286,13 @@ func (h *handler) serveIndex(w http.ResponseWriter, r *http.Request, period stri
 		StartedAgo:       startedAgo,
 		StartedAtRaw:     startedAtRaw,
 		Capacity:         buildCapacity(st.val),
-		HasRunning:       len(running) > 0,
-		Running:          running,
-		HasWaiting:       len(waiting) > 0,
-		Waiting:          waiting,
-		WaitingMoreN:     waitingMoreN,
+		Leases:           leases,
+		LeasesMoreN:      leasesMoreN,
 		Switches:         buildSwitches(st.val),
 		OpenNow:          buildOpenNow(st.val),
 		Notable:          notable,
+		NotableRest:      notableRest,
+		NotableRestN:     len(notableRest),
 		NotableMoreN:     notableMoreN,
 		IncompleteNotice: buildIncompleteNotice(summary),
 		Groups:           groups,

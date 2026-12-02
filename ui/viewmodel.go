@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -32,14 +33,13 @@ type pageData struct {
 	MetricsError        string
 	SummaryError        string
 	Capacity            capacityView
-	HasRunning          bool
-	Running             []leaseRow
-	HasWaiting          bool
-	Waiting             []leaseRow
-	WaitingMoreN        int
+	Leases              []leaseRow
+	LeasesMoreN         int
 	Switches            []switchRow
 	OpenNow             []string
 	Notable             []notableRow
+	NotableRest         []notableRow
+	NotableRestN        int
 	NotableMoreN        int
 	IncompleteNotice    string
 	Groups              []groupRow
@@ -63,13 +63,27 @@ type capacityView struct {
 	MemText            string
 	MemCharged         int
 	MemCap             int
+	GPUPresent         bool
+	GPUHeld            bool
 	GPUText            string
 	GPUScanUnavailable bool
+	PSIKnown           bool
+	PSICPUBp           int
+	PSIMemBp           int
 	PSICPUText         string
 	PSIMemText         string
 }
 
+// leaseRow is one row of the single merged leases table: granted and draining
+// leases in status order, then queued leases by wait.position. State names the
+// badge/CSS role ("running", "granted", "draining" or "waiting"); the *Sort
+// fields back the script's client-side column sort (data-sort), set only when
+// Has* is true (a cell without a value carries none).
 type leaseRow struct {
+	RowIndex      int
+	State         string
+	StatusText    string
+	Spinner       bool
 	Tenant        string
 	Label         string
 	FullLabel     string
@@ -77,15 +91,19 @@ type leaseRow struct {
 	CPUTokens     int
 	MemMiB        int
 	GPU           string
-	StatusText    string
+	HasWaited     bool
+	WaitedSort    int
 	WaitedText    string
+	HasHeld       bool
+	HeldSort      int
 	HeldText      string
-	Position      int
 	ReasonText    string
 	ReasonTitle   string
-	WaitText      string
+	HasTimesOut   bool
+	TimesOutSort  int
 	TimesOutText  string
 	TimesOutTitle string
+	Position      int
 }
 
 type switchRow struct {
@@ -553,14 +571,16 @@ func buildHeadline(health *contractv1.Health, status *contractv1.Status, statusE
 
 func gib(mib int) float64 { return float64(mib) / 1024 }
 
-func psiTexts(v interface{}) (cpuText, memText string) {
+// psiValues reports whether PSI is known and, when it is, the raw basis-point
+// meter values alongside their display percentages.
+func psiValues(v interface{}) (known bool, cpuBp, memBp int, cpuText, memText string) {
 	m, ok := v.(map[string]interface{})
 	if !ok {
-		return "—", "—"
+		return false, 0, 0, "—", "—"
 	}
-	cpuBP, _ := ifaceInt(m["cpu_some_avg10_bp"])
-	memBP, _ := ifaceInt(m["mem_some_avg10_bp"])
-	return fmt.Sprintf("%.1f%%", float64(cpuBP)/100), fmt.Sprintf("%.1f%%", float64(memBP)/100)
+	cpuBp, _ = ifaceInt(m["cpu_some_avg10_bp"])
+	memBp, _ = ifaceInt(m["mem_some_avg10_bp"])
+	return true, cpuBp, memBp, fmt.Sprintf("%.1f%%", float64(cpuBp)/100), fmt.Sprintf("%.1f%%", float64(memBp)/100)
 }
 
 func buildCapacity(status *contractv1.Status) capacityView {
@@ -578,108 +598,149 @@ func buildCapacity(status *contractv1.Status) capacityView {
 	cv.MemCharged, cv.MemCap = mem.ChargedMiB, mem.BudgetMiB
 	cv.MemText = fmt.Sprintf("%.1f / %.1f GiB charged, %.1f GiB available", gib(mem.ChargedMiB), gib(mem.BudgetMiB), gib(mem.AvailableMiB))
 	gpu := status.Capacity.GPU
+	cv.GPUPresent = gpu.Present
 	switch {
 	case !gpu.Present:
-		cv.GPUText = "GPU: none on this host"
+		cv.GPUText = "none on this host"
 	default:
 		if id, ok := gpu.HolderLeaseID.(string); ok && id != "" {
-			cv.GPUText = "GPU: held by " + leaseLabelByID(status.Leases, id)
+			cv.GPUText = "held by " + leaseLabelByID(status.Leases, id)
+			cv.GPUHeld = true
 		} else {
-			cv.GPUText = "GPU: free"
+			cv.GPUText = "free"
 		}
 	}
 	cv.GPUScanUnavailable = gpu.Scan.ScanScope == contractv1.StatusCapacityGPUScanScanScopeUnavailable
-	cv.PSICPUText, cv.PSIMemText = psiTexts(status.PSI)
+	cv.PSIKnown, cv.PSICPUBp, cv.PSIMemBp, cv.PSICPUText, cv.PSIMemText = psiValues(status.PSI)
 	return cv
 }
 
-func buildRunningWaiting(status *contractv1.Status, now time.Time) (running []leaseRow, waiting []leaseRow, waitingMoreN int) {
-	if status == nil {
-		return nil, nil, 0
+// queuedPosition reads a queued lease's queue-order position, used only to
+// stably sort the queued block of the merged leases table.
+func queuedPosition(l contractv1.LeaseView) int {
+	if l.Wait == nil {
+		return 0
 	}
+	return l.Wait.Position
+}
+
+// buildLeases renders the one merged leases table: granted and draining
+// leases in the order status.leases names them, then queued leases stably
+// sorted by wait.position, capped at 50 with a "N more" notice.
+func buildLeases(status *contractv1.Status, now time.Time) (rows []leaseRow, moreN int) {
+	if status == nil {
+		return nil, 0
+	}
+	var live, queued []contractv1.LeaseView
 	for _, l := range status.Leases {
 		switch l.State {
 		case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
-			full := labelOrUnlabeled(l.Request.HolderLabel)
-			statusText := "granted, not started"
-			switch {
-			case l.State == contractv1.LeaseStateDraining:
-				reason := "unknown"
-				if l.EndReason != nil {
-					reason = string(*l.EndReason)
-				}
-				statusText = fmt.Sprintf("draining (pending: %s)", reason)
-			case l.ConfirmedAt != nil:
-				statusText = "running"
-			}
-			heldText := "-"
-			if l.GrantedAt != nil {
-				if t, ok := parseTimestamp(string(*l.GrantedAt)); ok {
-					heldText = formatDurationMs(int(now.Sub(t).Milliseconds()))
-				}
-			}
-			waitedText := "-"
-			if l.WaitedMs != nil {
-				waitedText = formatDurationMs(*l.WaitedMs)
-			}
-			running = append(running, leaseRow{
-				Tenant:     string(l.Tenant),
-				Label:      truncateLabel(full, maxLabelDisplayLen),
-				FullLabel:  full,
-				Class:      string(l.Class),
-				CPUTokens:  l.Request.CPUTokens,
-				MemMiB:     l.Request.MemMiB,
-				GPU:        string(l.Request.GPU),
-				StatusText: statusText,
-				WaitedText: waitedText,
-				HeldText:   heldText,
-			})
+			live = append(live, l)
 		case contractv1.LeaseStateQueued:
-			full := labelOrUnlabeled(l.Request.HolderLabel)
-			reason, reasonTitle, waitText := "", "", ""
-			position := 0
-			timesOutText, timesOutTitle := "never", ""
-			if l.Wait != nil {
-				position = l.Wait.Position
-				waitText = formatDurationMs(l.Wait.EligibleWaitMs)
-				if len(l.Wait.Reasons) > 0 {
-					reason = reasonText(l.Wait.Reasons[0], status.Leases)
-					var all []string
-					for _, rsn := range l.Wait.Reasons {
-						all = append(all, reasonText(rsn, status.Leases))
-					}
-					reasonTitle = strings.Join(all, "; ")
-				}
-				if ts, ok := l.Wait.WaitDeadlineAt.(string); ok && ts != "" {
-					if t, ok2 := parseTimestamp(ts); ok2 {
-						timesOutText = formatRemaining(t.Sub(now))
-						timesOutTitle = ts
-					}
-				}
-			}
-			waiting = append(waiting, leaseRow{
-				Tenant:        string(l.Tenant),
-				Label:         truncateLabel(full, maxLabelDisplayLen),
-				FullLabel:     full,
-				Class:         string(l.Class),
-				CPUTokens:     l.Request.CPUTokens,
-				MemMiB:        l.Request.MemMiB,
-				GPU:           string(l.Request.GPU),
-				Position:      position,
-				ReasonText:    reason,
-				ReasonTitle:   reasonTitle,
-				WaitText:      waitText,
-				TimesOutText:  timesOutText,
-				TimesOutTitle: timesOutTitle,
-			})
+			queued = append(queued, l)
 		default:
 		}
 	}
-	if len(waiting) > 50 {
-		waitingMoreN = len(waiting) - 50
-		waiting = waiting[:50]
+	sort.SliceStable(queued, func(i, j int) bool {
+		return queuedPosition(queued[i]) < queuedPosition(queued[j])
+	})
+	if len(queued) > 50 {
+		moreN = len(queued) - 50
+		queued = queued[:50]
 	}
-	return running, waiting, waitingMoreN
+	all := make([]contractv1.LeaseView, 0, len(live)+len(queued))
+	all = append(all, live...)
+	all = append(all, queued...)
+	rows = make([]leaseRow, 0, len(all))
+	for i, l := range all {
+		rows = append(rows, buildLeaseRow(l, i+1, now, status.Leases))
+	}
+	return rows, moreN
+}
+
+// buildLeaseRow renders one lease into the merged table's row, all of whose
+// state-dependent cells use leaseRow's Has* flags to mark a cell with no
+// value ("-", "never") as carrying no data-sort key.
+func buildLeaseRow(l contractv1.LeaseView, idx int, now time.Time, allLeases []contractv1.LeaseView) leaseRow {
+	full := labelOrUnlabeled(l.Request.HolderLabel)
+	row := leaseRow{
+		RowIndex:     idx,
+		Tenant:       string(l.Tenant),
+		Label:        truncateLabel(full, maxLabelDisplayLen),
+		FullLabel:    full,
+		Class:        string(l.Class),
+		CPUTokens:    l.Request.CPUTokens,
+		MemMiB:       l.Request.MemMiB,
+		GPU:          string(l.Request.GPU),
+		WaitedText:   "-",
+		HeldText:     "-",
+		TimesOutText: "-",
+		ReasonText:   "-",
+	}
+	switch l.State {
+	case contractv1.LeaseStateGranted, contractv1.LeaseStateDraining:
+		switch {
+		case l.State == contractv1.LeaseStateDraining:
+			reason := "unknown"
+			if l.EndReason != nil {
+				reason = string(*l.EndReason)
+			}
+			row.State = "draining"
+			row.StatusText = fmt.Sprintf("draining (pending: %s)", reason)
+		case l.ConfirmedAt != nil:
+			row.State = "running"
+			row.StatusText = "running"
+			row.Spinner = true
+		default:
+			row.State = "granted"
+			row.StatusText = "granted, not started"
+		}
+		if l.WaitedMs != nil {
+			row.HasWaited = true
+			row.WaitedSort = *l.WaitedMs / 1000
+			row.WaitedText = formatDurationMs(*l.WaitedMs)
+		}
+		if l.GrantedAt != nil {
+			if t, ok := parseTimestamp(string(*l.GrantedAt)); ok {
+				heldMs := int(now.Sub(t).Milliseconds())
+				row.HasHeld = true
+				row.HeldSort = heldMs / 1000
+				row.HeldText = formatDurationMs(heldMs)
+			}
+		}
+	case contractv1.LeaseStateQueued:
+		row.State = "waiting"
+		row.TimesOutText = "never"
+		if l.Wait != nil {
+			row.Position = l.Wait.Position
+			row.StatusText = fmt.Sprintf("waiting #%d", row.Position)
+			row.HasWaited = true
+			row.WaitedSort = l.Wait.EligibleWaitMs / 1000
+			row.WaitedText = formatDurationMs(l.Wait.EligibleWaitMs)
+			if len(l.Wait.Reasons) > 0 {
+				row.ReasonText = reasonText(l.Wait.Reasons[0], allLeases)
+				var all []string
+				for _, rsn := range l.Wait.Reasons {
+					all = append(all, reasonText(rsn, allLeases))
+				}
+				row.ReasonTitle = strings.Join(all, "; ")
+			}
+			if ts, ok := l.Wait.WaitDeadlineAt.(string); ok && ts != "" {
+				if t, ok2 := parseTimestamp(ts); ok2 {
+					d := t.Sub(now)
+					if d < 0 {
+						d = 0
+					}
+					row.HasTimesOut = true
+					row.TimesOutSort = int(d.Seconds())
+					row.TimesOutText = formatRemaining(t.Sub(now))
+					row.TimesOutTitle = ts
+				}
+			}
+		}
+	default:
+	}
+	return row
 }
 
 func buildSwitches(status *contractv1.Status) []switchRow {
@@ -806,11 +867,17 @@ func eventFacts(ev contractv1.EventRecord) string {
 	}
 }
 
+// notableShownN is how many of the newest notable events render directly;
+// the rest sit in a closed <details>.
+const notableShownN = 5
+
 // buildNotable renders the summary's notable events, resolving each lease-tied event to its
-// lease's label (else "host"), independent of whether /v1/status succeeded.
-func buildNotable(summary *contractv1.Summary, status *contractv1.Status) ([]notableRow, int) {
+// lease's label (else "host"), independent of whether /v1/status succeeded. It splits the
+// newest notableShownN events (shown) from the rest (rest, collapsed); moreN is the
+// separate "N more in this period" overflow beyond what /v1/summary delivered at all.
+func buildNotable(summary *contractv1.Summary, status *contractv1.Status) (shown, rest []notableRow, moreN int) {
 	if summary == nil {
-		return nil, 0
+		return nil, nil, 0
 	}
 	var leases []contractv1.LeaseView
 	if status != nil {
@@ -830,11 +897,14 @@ func buildNotable(summary *contractv1.Summary, status *contractv1.Status) ([]not
 			Facts:    eventFacts(ev),
 		})
 	}
-	moreN := summary.NotableTotal - len(summary.Notable)
+	moreN = summary.NotableTotal - len(summary.Notable)
 	if moreN < 0 {
 		moreN = 0
 	}
-	return out, moreN
+	if len(out) > notableShownN {
+		return out[:notableShownN], out[notableShownN:], moreN
+	}
+	return out, nil, moreN
 }
 
 func buildIncompleteNotice(summary *contractv1.Summary) string {

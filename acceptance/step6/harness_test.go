@@ -990,8 +990,9 @@ func checkSecurityHeaders(t testing.TB, label string, hdr http.Header) {
 	}
 	for dir, want := range map[string]string{
 		"default-src":     "'none'",
-		"script-src":      "'none'",
+		"script-src":      "'self'",
 		"style-src":       "'self'",
+		"connect-src":     "'self'",
 		"frame-ancestors": "'self'",
 		"form-action":     "'none'",
 	} {
@@ -1007,13 +1008,27 @@ func checkSecurityHeaders(t testing.TB, label string, hdr http.Header) {
 	}
 }
 
-// checkHTMLHygiene asserts zero scripts, forms, inputs, buttons, method=, style=, or on*= attributes.
+// checkHTMLHygiene asserts no inline or foreign script (only one empty <script src="static/hostres.js">),
+// and zero forms, inputs, buttons, method=, style=, or on*= attributes.
 func checkHTMLHygiene(t testing.TB, label, html string) {
 	t.Helper()
-	for _, tag := range scanHTMLTags(html) {
+	tags := scanHTMLTags(html)
+	scripts := 0
+	for i, tag := range tags {
 		switch tag.name {
-		case "script", "form", "input", "button":
+		case "form", "input", "button":
 			t.Errorf("%s: forbidden <%s> element found", label, tag.name)
+		case "script":
+			if tag.closing {
+				break
+			}
+			scripts++
+			src, _ := tag.attr("src")
+			empty := i+1 < len(tags) && tags[i+1].name == "script" && tags[i+1].closing &&
+				strings.TrimSpace(html[tag.end:tags[i+1].start]) == ""
+			if src != "static/hostres.js" || !empty || scripts > 1 {
+				t.Errorf("%s: script #%d (src %q, empty %t); want one empty <script src=\"static/hostres.js\">", label, scripts, src, empty)
+			}
 		}
 		for _, a := range tag.attrs {
 			switch {

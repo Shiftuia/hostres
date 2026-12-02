@@ -76,13 +76,27 @@ Terminal leases, receipts, wait rows and events SHALL be kept 180 days after the
 - **AND** the 50 newest notable events come with `notable_total`, their sources naming the tenant and label of live and ended leases
 
 ### Requirement: Read-only status page (FR-97)
-`ui.sock` SHALL serve only `GET /ui/` (optional `?period=`, default `24h`) and `GET /ui/static/hostres.css`, rendered from in-process GETs of health, status, metrics and summary.
+`ui.sock` SHALL serve only `GET /ui/` (optional `?period=`, default `24h`) and `GET /ui/static/hostres.css|js`, rendered from in-process GETs of health, status, metrics and summary.
 
 #### Scenario: Socket and markup (TestUISocketLifecycleAndGates, TestUIRoutesMethodsAndStrictQuery, TestUISecurityHeadersMarkupAndRelativeLinks, TestUIRendersPerformNoWrites)
 - **WHEN** another UID, pre-phase-A, stopping or over 2 concurrent renders; bad queries, bodies, methods or `/v1/` paths; 20 renders
 - **THEN** 403; 503 with `Retry-After` for the next three; 400, 405, 404; no row, sequence or `data_version` changes
-- **AND** every reply has CSP `default-src 'none'; script-src 'none'; style-src 'self'; frame-ancestors 'self'; form-action 'none'`, `nosniff` and `no-store`; no JS, forms, inputs, buttons, inline `style=` or `on*=`; relative URLs; a 15 s refresh; a 3 s render deadline; `Authorization` ignored and never logged
+- **AND** every reply has CSP `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; form-action 'none'`, `nosniff` and `no-store`; no forms, inputs, buttons, inline script, `style=` or `on*=`; relative URLs; a 3 s render deadline; `Authorization` ignored and never logged
 
 #### Scenario: Content (TestUIPartialFailureAndUndecodableReads, TestUIHeadlineRulesAndPrecedence, TestUINotableEventShowsEndedLeaseSource)
 - **WHEN** one read fails; several headline conditions hold; a notable event belongs to an ended lease
 - **THEN** only its block shows an error, never zeros; the highest rule shows with its tone; the source keeps its tenant and label
+
+### Requirement: Compact page
+The page SHALL show a header and headline, meter cards per resource, one leases table (live, then queued by position) with a state badge and integer `data-sort` keys (durations in s), 5 notable events, the rest in closed `<details>`; colours only from `:root`.
+
+#### Scenario: Layout (TestUIHeaderAndCapacityCards, TestUINotableEventsAndSectionsCollapsed, TestUILeasesTableBadgesOrderAndSortKeys, TestUIStylesheetPaletteRoles)
+- **WHEN** a GPU host with PSI, 9 events, running, unstarted, draining and 2 waiting leases
+- **THEN** CPU, memory, GPU and PSI cards; badges `running` (spinner), `granted`, `draining`, `waiting` `#n` in roles run, needs, block, wait; 4 events, switches and history in closed `<details>`, unique ids
+
+### Requirement: Page refresh
+Without scripting the page SHALL be complete and refresh every 10 s; its script does so by swapping in a fetched `data-refresh-s` element, keeping sort, open `<details>` and scroll, and sorts leases on header click.
+
+#### Scenario: Script (TestUIScriptProgressiveEnhancementAndRefreshCost)
+- **WHEN** the page and assets are fetched
+- **THEN** one empty external script; a 10 s meta refresh only in `<noscript>`; a `data-refresh-s="10"` element the script names; a render reads the 4 GETs once, assets none

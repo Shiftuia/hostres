@@ -3,11 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="15">
+<noscript><meta http-equiv="refresh" content="10"></noscript>
 <title>hostres</title>
 <link rel="stylesheet" href="static/hostres.css">
+<script src="static/hostres.js" defer></script>
 </head>
 <body>
+<main id="hostres-page" data-refresh-s="10">
 <header>
 <h1>hostres{{if .HostID}} &mdash; {{.HostID}}{{end}}</h1>
 <p class="meta">
@@ -27,63 +29,69 @@
 {{if .IncompleteNotice}}<p class="notice">{{.IncompleteNotice}}</p>{{end}}
 
 <section class="capacity">
-<h2>Capacity</h2>
 {{if .Capacity.Present}}
-<ul class="gauges">
-<li>CPU: {{.Capacity.CPUText}} <meter value="{{.Capacity.CPUCharged}}" max="{{.Capacity.CPUCap}}"></meter></li>
-<li>Memory: {{.Capacity.MemText}} <meter value="{{.Capacity.MemCharged}}" max="{{.Capacity.MemCap}}"></meter></li>
-<li>{{.Capacity.GPUText}}</li>
-{{if .Capacity.GPUScanUnavailable}}<li>GPU scan unavailable</li>{{end}}
-<li>PSI: cpu {{.Capacity.PSICPUText}}, mem {{.Capacity.PSIMemText}}</li>
-</ul>
+<div class="card card-cpu">
+<h3>CPU</h3>
+<p>{{.Capacity.CPUText}}</p>
+<meter value="{{.Capacity.CPUCharged}}" max="{{.Capacity.CPUCap}}"></meter>
+</div>
+<div class="card card-mem">
+<h3>Memory</h3>
+<p>{{.Capacity.MemText}}</p>
+<meter value="{{.Capacity.MemCharged}}" max="{{.Capacity.MemCap}}"></meter>
+</div>
+<div class="card card-gpu">
+<h3>GPU</h3>
+<p>{{.Capacity.GPUText}}</p>
+{{if .Capacity.GPUScanUnavailable}}<p>GPU scan unavailable</p>{{end}}
+{{if .Capacity.GPUPresent}}<meter value="{{if .Capacity.GPUHeld}}1{{else}}0{{end}}" max="1"></meter>{{end}}
+</div>
+<div class="card card-psi">
+<h3>PSI</h3>
+<p>cpu {{.Capacity.PSICPUText}}, mem {{.Capacity.PSIMemText}}</p>
+{{if .Capacity.PSIKnown}}<meter value="{{.Capacity.PSICPUBp}}" max="10000"></meter><meter value="{{.Capacity.PSIMemBp}}" max="10000"></meter>{{end}}
+</div>
 {{end}}
 {{if .StatusError}}<p class="block-error">{{.StatusError}}</p>{{end}}
 </section>
 
-<section class="running">
-<h2>Running</h2>
-{{if .HasRunning}}
+<section class="leases">
+{{if .Leases}}
 <div class="scroll">
-<table>
-<thead><tr><th class="opt">Tenant</th><th>Label</th><th class="opt">Class</th><th class="num">CPU</th><th class="num">Mem MiB</th><th class="opt">GPU</th><th>Status</th><th>Waited</th><th>Held</th></tr></thead>
+<table class="leases">
+<thead><tr>
+<th tabindex="0">Status</th>
+<th tabindex="0">Label</th>
+<th class="opt" tabindex="0">Tenant</th>
+<th class="opt" tabindex="0">Class</th>
+<th class="num" tabindex="0">CPU</th>
+<th class="num" tabindex="0">Mem MiB</th>
+<th class="opt" tabindex="0">GPU</th>
+<th tabindex="0">Waited</th>
+<th tabindex="0">Held</th>
+<th tabindex="0">Reason</th>
+<th class="opt" tabindex="0">Times out</th>
+</tr></thead>
 <tbody>
-{{range .Running}}<tr><td class="opt">{{.Tenant}}</td><td title="{{.FullLabel}}">{{.Label}}</td><td class="opt">{{.Class}}</td><td class="num">{{.CPUTokens}}</td><td class="num">{{.MemMiB}}</td><td class="opt">{{.GPU}}</td><td>{{.StatusText}}</td><td>{{.WaitedText}}</td><td>{{.HeldText}}</td></tr>
+{{range .Leases}}<tr>
+<td data-sort="{{.RowIndex}}"><span class="badge badge-{{.State}}">{{if .Spinner}}<span class="spinner" aria-hidden="true"></span>{{end}}{{.StatusText}}</span></td>
+<td title="{{.FullLabel}}">{{.Label}}</td>
+<td class="opt">{{.Tenant}}</td>
+<td class="opt">{{.Class}}</td>
+<td class="num" data-sort="{{.CPUTokens}}">{{.CPUTokens}}</td>
+<td class="num" data-sort="{{.MemMiB}}">{{.MemMiB}}</td>
+<td class="opt">{{.GPU}}</td>
+<td{{if .HasWaited}} data-sort="{{.WaitedSort}}"{{end}}>{{.WaitedText}}</td>
+<td{{if .HasHeld}} data-sort="{{.HeldSort}}"{{end}}>{{.HeldText}}</td>
+<td title="{{.ReasonTitle}}">{{.ReasonText}}</td>
+<td class="opt"{{if .HasTimesOut}} data-sort="{{.TimesOutSort}}"{{end}} title="{{.TimesOutTitle}}">{{.TimesOutText}}</td>
+</tr>
 {{end}}
 </tbody>
 </table>
 </div>
-{{else if not .StatusError}}<p>Nothing running.</p>{{end}}
-</section>
-
-<section class="waiting">
-<h2>Waiting</h2>
-{{if .HasWaiting}}
-<div class="scroll">
-<table>
-<thead><tr><th>#</th><th class="opt">Tenant</th><th>Label</th><th class="opt">Class</th><th class="num">CPU</th><th class="num">Mem MiB</th><th class="opt">GPU</th><th>Reason</th><th>Waited</th><th class="opt">Times out</th></tr></thead>
-<tbody>
-{{range .Waiting}}<tr><td class="num">{{.Position}}</td><td class="opt">{{.Tenant}}</td><td title="{{.FullLabel}}">{{.Label}}</td><td class="opt">{{.Class}}</td><td class="num">{{.CPUTokens}}</td><td class="num">{{.MemMiB}}</td><td class="opt">{{.GPU}}</td><td title="{{.ReasonTitle}}">{{.ReasonText}}</td><td>{{.WaitText}}</td><td class="opt" title="{{.TimesOutTitle}}">{{.TimesOutText}}</td></tr>
-{{end}}
-</tbody>
-</table>
-</div>
-{{if .WaitingMoreN}}<p class="notice">{{.WaitingMoreN}} more</p>{{end}}
-{{else if not .StatusError}}<p>Nothing waiting.</p>{{end}}
-</section>
-
-<section class="switches">
-<h2>Switches</h2>
-{{if .Switches}}
-<div class="scroll">
-<table>
-<thead><tr><th>Key</th><th class="num">Value</th><th>Source</th><th>Actor</th><th>Reason</th><th>Note</th><th>At</th></tr></thead>
-<tbody>
-{{range .Switches}}<tr><td>{{.Key}}</td><td class="num">{{.Value}}</td><td>{{.Source}}</td><td>{{.Actor}}</td><td>{{.ReasonCode}}</td><td>{{.Note}}</td><td>{{.At}}</td></tr>
-{{end}}
-</tbody>
-</table>
-</div>
-{{end}}
+{{if .LeasesMoreN}}<p class="notice">{{.LeasesMoreN}} more</p>{{end}}
+{{else if not .StatusError}}<p>Nothing running or waiting.</p>{{end}}
 </section>
 
 <section class="events">
@@ -106,10 +114,40 @@
 </tbody>
 </table>
 </div>
+{{if .NotableRest}}
+<details id="events-more">
+<summary>{{.NotableRestN}} more</summary>
+<div class="scroll">
+<table>
+<thead><tr><th>At</th><th>Kind</th><th>Severity</th><th>Lease / host</th><th>Details</th></tr></thead>
+<tbody>
+{{range .NotableRest}}<tr><td>{{.At}}</td><td>{{.Kind}}</td><td>{{.Severity}}</td><td>{{.Source}}</td><td>{{.Facts}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+</details>
+{{end}}
 {{if .NotableMoreN}}<p class="notice">{{.NotableMoreN}} more in this period</p>{{end}}
 {{else if not .OpenNow}}<p>No warnings or alerts in this period.</p>{{end}}
+{{end}}
+</section>
 
-<h3>History by tenant and label</h3>
+{{if .Switches}}<details id="switches">
+<summary>Switches</summary>
+<div class="scroll">
+<table>
+<thead><tr><th>Key</th><th class="num">Value</th><th>Source</th><th>Actor</th><th>Reason</th><th>Note</th><th>At</th></tr></thead>
+<tbody>
+{{range .Switches}}<tr><td>{{.Key}}</td><td class="num">{{.Value}}</td><td>{{.Source}}</td><td>{{.Actor}}</td><td>{{.ReasonCode}}</td><td>{{.Note}}</td><td>{{.At}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+</details>{{end}}
+
+{{if not .SummaryError}}<details id="history">
+<summary>History by tenant and label</summary>
 <div class="scroll">
 <table>
 <thead><tr><th>Name</th><th class="opt">Tenant</th><th class="num">Leases</th><th class="num">Wait median</th><th class="num opt">Wait p95</th><th class="num">Wait max</th><th>Hold</th><th>Ended as</th><th class="num">Warnings</th><th class="num">Alerts</th></tr></thead>
@@ -123,11 +161,11 @@
 </tbody>
 </table>
 </div>
-{{end}}
-</section>
+</details>{{end}}
 
 {{if .HealthError}}<section class="health"><h2>Health</h2><p class="block-error">{{.HealthError}}</p></section>{{end}}
 {{if .MetricsError}}<section class="metrics"><h2>Metrics</h2><p class="block-error">{{.MetricsError}}</p></section>{{end}}
 
+</main>
 </body>
 </html>

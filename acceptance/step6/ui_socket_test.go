@@ -358,6 +358,7 @@ func TestUIRoutesMethodsAndStrictQuery(t *testing.T) {
 		{"/ui/?period=7d", "text/html"},
 		{"/ui/?period=30d", "text/html"},
 		{"/ui/static/hostres.css", "text/css"},
+		{"/ui/static/hostres.js", "text/javascript"},
 	} {
 		r := doUI(t, h.uiCli, "GET", tc.path, nil, nil)
 		if r.status != http.StatusOK {
@@ -415,6 +416,7 @@ func TestUIRoutesMethodsAndStrictQuery(t *testing.T) {
 		"/ui/?period=24h&",
 		"/ui/static/hostres.css?v=1",
 		"/ui/static/hostres.css?",
+		"/ui/static/hostres.js?v=1",
 	} {
 		r := doUI(t, h.uiCli, "GET", path, nil, nil)
 		if r.status != http.StatusBadRequest {
@@ -431,6 +433,7 @@ func TestUIRoutesMethodsAndStrictQuery(t *testing.T) {
 		{"PUT", "/ui/"},
 		{"DELETE", "/ui/"},
 		{"POST", "/ui/static/hostres.css"},
+		{"POST", "/ui/static/hostres.js"},
 	} {
 		r := doUI(t, h.uiCli, tc.method, tc.path, nil, nil)
 		if r.status != http.StatusMethodNotAllowed {
@@ -481,7 +484,7 @@ func TestUIRoutesMethodsAndStrictQuery(t *testing.T) {
 }
 
 // TestUISecurityHeadersMarkupAndRelativeLinks checks CSP/nosniff/no-store on every response,
-// zero scripts/forms/inputs/buttons/method=/on*=/style=, meta refresh, active period aria-current,
+// one empty external script and zero forms/inputs/buttons/method=/on*=/style=, active period aria-current,
 // relative href/src only, and working under http.StripPrefix("/hostres", ...).
 func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
 	h := newHarness(t, func(o *harnessOpts) { o.mode = contractv1.ModeCgroup })
@@ -498,6 +501,7 @@ func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
 		{"GET", "/ui/?period=7d", 200, true},
 		{"GET", "/ui/?period=30d", 200, true},
 		{"GET", "/ui/static/hostres.css", 200, false},
+		{"GET", "/ui/static/hostres.js", 200, false},
 		{"GET", "/ui/?bad=1", 400, true},
 		{"GET", "/ui/7d", 404, true},
 		{"POST", "/ui/", 405, true},
@@ -522,19 +526,11 @@ func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
 		checkSecurityHeaders(t, "mounted "+startPath, r.hdr)
 		checkHTMLHygiene(t, "mounted "+startPath, r.body)
 
-		hasRefresh := false
 		hasAriaCurrent := false
 		var targets []string
 		for _, tag := range scanHTMLTags(r.body) {
 			if tag.closing {
 				continue
-			}
-			if tag.name == "meta" {
-				eq, _ := tag.attr("http-equiv")
-				cnt, _ := tag.attr("content")
-				if strings.EqualFold(eq, "refresh") && strings.TrimSpace(cnt) == "15" {
-					hasRefresh = true
-				}
 			}
 			if _, ok := tag.attr("aria-current"); ok {
 				hasAriaCurrent = true
@@ -555,14 +551,11 @@ func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
 				targets = append(targets, v)
 			}
 		}
-		if !hasRefresh {
-			t.Errorf("%s: missing <meta http-equiv=\"refresh\" content=\"15\">", startPath)
-		}
 		if !hasAriaCurrent {
 			t.Errorf("%s: missing aria-current on active period", startPath)
 		}
-		if len(targets) < 4 {
-			t.Errorf("%s: found only %d href/src targets (%v), want stylesheet + 3 other period links", startPath, len(targets), targets)
+		if len(targets) < 5 {
+			t.Errorf("%s: found only %d href/src targets (%v), want stylesheet, script + 3 other period links", startPath, len(targets), targets)
 		}
 		baseURL, err := url.Parse(startPath)
 		must(t, err)
