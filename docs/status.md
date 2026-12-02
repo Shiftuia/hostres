@@ -8,7 +8,7 @@
 
 ## Known defects
 - **K-29** (minor, upgrade). Migration 0003 deletes, and never restores, every legacy `enforcement_error` whose `payload.unit` names no stored lease slice (alerts of leases retention already deleted, up to 180 days). Specified behaviour, owner-approved; a rollback does not restore them.
-- **K-19** (minor, tooling). The doccheck path check catches an extensionless path only when its file name matches a tracked file. `isTest` accepts `*x.T` from any package alias.
+- **K-19** (minor, tooling). `isTest` accepts `*x.T` from any package alias.
 - **K-23** (medium, upgrade). A surviving lease already flagged `enforcement_failed` is not re-corrected by phase B or live reconcile, so it can stay unverified after recovery, keep its charge and answer confirm `503` after `reclaim_done`. Drain leases before an upgrade while this defect remains.
 - **K-26** (minor, UI history). Two ended leases of one tenant can show the same history name when one has no label and the other is literally labeled `unlabeled`. The owner deferred it as near-zero probability on this host.
 - **K-30** (minor, UI script). A descending sort puts cells without `data-sort` first; a 10 s swap drops keyboard focus and a text selection; `.scroll` offsets are restored by index, so they land on the wrong table when a block appears or disappears.

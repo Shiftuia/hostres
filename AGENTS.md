@@ -14,7 +14,7 @@ hostres is a host resource broker: one Linux daemon that leases CPU tokens, memo
 - The implementing run never edits `acceptance/`; report a wrong test with evidence in the step result's `questions`.
 - Host access is read-only: automation Ansible owns installation and host configuration. Other repositories, clients included, are read-only.
 - No client name or client-specific logic anywhere, and no `regexp`, schema `pattern` or SQL `GLOB`, `LIKE` or `REGEXP`; exceptions need the owner.
-- A behaviour change is a delta spec under `openspec/changes/<id>/` (proposal plus `specs/<capability>/spec.md`), archived into `openspec/specs/` with the change folder deleted in the same merge; install no OpenSpec skills.
+- A behaviour change is a delta spec under `openspec/changes/<id>/` (proposal plus `specs/<capability>/spec.md`); write the delta, run `scripts/openspec-preview.sh <id>`, and only once it passes write code. Archive into `openspec/specs/` with the change folder deleted in the same merge; install no OpenSpec skills.
 - Deterministic tests only: injected clocks and host ports; real time is a liveness bound. Real systemd runs only in `realproc` tests.
 - Go comments explain why and cite only `INV-n` or `S-n`. Markdown lives only where `tools/doccheck` allows; working briefs go in untracked `plan/`.
 - Work on the step branch, commit in logical pieces, push, never force-push. Update `docs/status.md` in the commit that changes the state. Write repo material in English.

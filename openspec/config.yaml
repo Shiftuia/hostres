@@ -16,5 +16,5 @@ rules:
     - A requirement is one behaviour stated in one short SHALL sentence (under 500 characters, so openspec validate --strict passes); details go in its WHEN/THEN scenarios, each naming an existing acceptance test.
     - Do not restate what a schema, openspec/decisions.md or AGENTS.md already owns; cite it.
     - Keep stable ids (INV-n, FR-n, NFR-n, S-n) on the requirement or scenario they describe; never renumber or reuse one.
-    - Every behaviour change is a delta spec under openspec/changes/<id>/, archived into openspec/specs with the change folder deleted in the same merge; never commit openspec/changes/archive.
+    - Every behaviour change is a delta spec under openspec/changes/<id>/; run scripts/openspec-preview.sh <id> before writing code, so the archived result is checked against the byte budget, requirement length and strict validation; archive into openspec/specs with the change folder deleted in the same merge; never commit openspec/changes/archive.
     - No placeholder Purpose text and no client names.

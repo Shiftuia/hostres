@@ -54,6 +54,12 @@ var textExtensions = map[string]bool{
 	".yml": true, ".yaml": true, ".toml": true,
 }
 
+// extensionlessFiles are conventional repo file names a code span may name
+// without a directory coincidentally sharing that basename elsewhere.
+var extensionlessFiles = map[string]bool{
+	"Makefile": true, "Dockerfile": true, "LICENSE": true, "CODEOWNERS": true, "Containerfile": true,
+}
+
 type repo struct {
 	root     string
 	files    []string
@@ -61,13 +67,12 @@ type repo struct {
 	dirs     map[string]bool
 	top      map[string]bool
 	basename map[string]bool
+	suffixes map[string]bool
 	cache    map[string]string
 	problems []string
 }
 
-// Check runs every rule against the tracked files (slash-separated, relative
-// to root) and returns the problems found, sorted.
-func Check(root string, files []string) []string {
+func newRepo(root string, files []string) *repo {
 	r := &repo{
 		root:     root,
 		files:    append([]string(nil), files...),
@@ -75,6 +80,7 @@ func Check(root string, files []string) []string {
 		dirs:     map[string]bool{},
 		top:      map[string]bool{},
 		basename: map[string]bool{},
+		suffixes: map[string]bool{},
 		cache:    map[string]string{},
 	}
 	sort.Strings(r.files)
@@ -86,6 +92,20 @@ func Check(root string, files []string) []string {
 			r.dirs[d] = true
 		}
 	}
+	for _, p := range append(append([]string(nil), r.files...), sortedKeys(r.dirs)...) {
+		for i := 0; i < len(p); i++ {
+			if p[i] == '/' {
+				r.suffixes[p[i+1:]] = true
+			}
+		}
+	}
+	return r
+}
+
+// Check runs every rule against the tracked files (slash-separated, relative
+// to root) and returns the problems found, sorted.
+func Check(root string, files []string) []string {
+	r := newRepo(root, files)
 	r.checkRequired()
 	r.checkAllowlist()
 	r.checkOpenSpec()
@@ -224,16 +244,21 @@ func (r *repo) checkRetired() {
 	}
 }
 
+// checkStatus keeps the three sections and names results, never the change
+// folder that produced them: a change folder is deleted when it is archived.
 func (r *repo) checkStatus() {
 	if !r.tracked["docs/status.md"] {
 		return
 	}
 	var got []string
-	for _, l := range unfenced(r.read("docs/status.md")) {
+	for i, l := range unfenced(r.read("docs/status.md")) {
 		if strings.HasPrefix(l, "## ") {
 			got = append(got, strings.TrimSpace(l[3:]))
 		} else if strings.HasPrefix(l, "### ") {
 			r.addf("docs/status.md: subsection %q; keep only the sections %s", strings.TrimSpace(l[4:]), strings.Join(statusSections, ", "))
+		}
+		if strings.Contains(l, "openspec/changes/") {
+			r.addf("docs/status.md:%d: names a change folder; name the result (a requirement or a behaviour) instead", i+1)
 		}
 	}
 	if strings.Join(got, "\n") != strings.Join(statusSections, "\n") {
@@ -428,16 +453,25 @@ func (r *repo) repoPath(s string) (string, bool) {
 	first, _, hasSlash := strings.Cut(s, "/")
 	s = strings.TrimSuffix(s, "/...")
 	s = strings.TrimSuffix(s, "/")
+	base := path.Base(s)
 	if hasSlash && r.top[first] {
 		return s, true
 	}
-	if hasSlash && first != "" && first != ".." && (checkedExtensions[path.Ext(s)] || r.basename[path.Base(s)]) {
+	if hasSlash && first != "" && first != ".." && (checkedExtensions[path.Ext(s)] || extensionlessFiles[base] || r.basename[base]) {
 		return s, true
 	}
-	if !hasSlash && strings.HasSuffix(s, ".md") {
+	if !hasSlash && (strings.HasSuffix(s, ".md") || extensionlessFiles[s]) {
 		return s, true
 	}
 	return "", false
+}
+
+// resolves reports whether a relative path names a tracked file or directory
+// the way a repo path is read: from the repository root, from the citing
+// document's directory, or as the tail of a deeper tracked path (a doc may
+// name `static/x.js` for `ui/static/x.js`).
+func (r *repo) resolves(p, from string) bool {
+	return r.exists(p) || r.exists(path.Join(path.Dir(from), p)) || r.suffixes[p]
 }
 
 func digits(s string) bool {
@@ -457,9 +491,7 @@ func (r *repo) checkReferences() {
 		text := r.read(f)
 		spans, lines := codeSpans(text)
 		for i, s := range spans {
-			// A path resolves from the repository root or from the
-			// document's own directory.
-			if p, ok := r.repoPath(s); ok && !r.exists(p) && !r.exists(path.Join(path.Dir(f), p)) {
+			if p, ok := r.repoPath(s); ok && !r.resolves(p, f) {
 				r.addf("%s:%d: `%s` does not exist in the repository", f, lines[i], s)
 			}
 		}

@@ -164,6 +164,9 @@ func TestRules(t *testing.T) {
 		{"status subsection", func(m map[string]string) {
 			m["docs/status.md"] = "# s\n## Next\n### Step 5\n## Known defects\n## Not verified\n"
 		}, "subsection \"Step 5\""},
+		{"status names a change folder", func(m map[string]string) {
+			m["docs/status.md"] += "- done in openspec/changes/grow-notes\n"
+		}, "names a change folder"},
 		{"dangling path", func(m map[string]string) { m["AGENTS.md"] = "Read `docs/ARCHITECTURE.md` first.\n" }, "AGENTS.md:1: `docs/ARCHITECTURE.md` does not exist"},
 		{"dangling line ref", func(m map[string]string) { m["docs/status.md"] += "- `daemon/gone.go:12`\n" }, "`daemon/gone.go:12` does not exist"},
 		{"dangling md name", func(m map[string]string) { m["README.md"] = "See `INVARIANTS.md`.\n" }, "`INVARIANTS.md` does not exist"},
@@ -204,6 +207,10 @@ func TestRules(t *testing.T) {
 			m["docs/status.md"] += "- FR-9\n"
 		}, "cites FR-9, which is not defined"},
 		{"path under a deleted directory", func(m map[string]string) { m["README.md"] += "See `gone/x.go`.\n" }, "`gone/x.go` does not exist"},
+		{"tail of no tracked path", func(m map[string]string) {
+			m["ui/static/hostres.js"] = "// x\n"
+			m["README.md"] += "Served from `elsewhere/hostres.js`.\n"
+		}, "`elsewhere/hostres.js` does not exist"},
 		{"reference-style link", func(m map[string]string) { m["README.md"] += "See [arch].\n\n[arch]: docs/ARCHITECTURE.md\n" }, "link target docs/ARCHITECTURE.md does not exist"},
 		{"local fragment", func(m map[string]string) { m["README.md"] += "See [below](#usage).\n" }, "link fragment #usage has no matching heading in README.md"},
 		{"fragment in another file", func(m map[string]string) {
@@ -277,6 +284,8 @@ func TestNotPaths(t *testing.T) {
 		"docs/":                           "docs",
 		"AGENTS.md":                       "AGENTS.md",
 		"openspec/specs/sessions/spec.md": "openspec/specs/sessions/spec.md",
+		"retired/Makefile":                "retired/Makefile",
+		"Makefile":                        "Makefile",
 	} {
 		if p, ok := r.repoPath(s); !ok || p != want {
 			t.Errorf("%q: got %q %v, want %q", s, p, ok, want)

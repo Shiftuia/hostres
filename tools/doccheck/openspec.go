@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,12 @@ func (r *repo) checkOpenSpec() {
 			r.addf("%s: must not be empty", openspecConfig)
 		}
 	}
+	r.checkCapabilitySpecs(openspecMaxBytes)
+}
+
+// checkCapabilitySpecs checks the shape of every capability spec and their
+// combined size against budget.
+func (r *repo) checkCapabilitySpecs(budget int) {
 	specs := r.capabilitySpecs()
 	if len(specs) == 0 {
 		r.addf("openspec/specs: no capability spec found; expected openspec/specs/<capability>/spec.md")
@@ -91,9 +98,36 @@ func (r *repo) checkOpenSpec() {
 		totalBytes += len(text)
 		r.checkCapabilitySpec(f, text)
 	}
-	if totalBytes > openspecMaxBytes {
-		r.addf("openspec/specs: %d bytes across %d capabilities, budget %d", totalBytes, len(specs), openspecMaxBytes)
+	if totalBytes > budget {
+		r.addf("openspec/specs: %d bytes across %d capabilities, budget %d", totalBytes, len(specs), budget)
 	}
+}
+
+// CheckOpenSpecTree checks the OpenSpec directory under root as an archived
+// change would leave it: the capability specs' shape, their byte budget and
+// requirement length. scripts/openspec-preview.sh runs it on a scratch copy
+// after `openspec archive`, next to the openspec CLI's own strict validation.
+func CheckOpenSpecTree(root string, budget int) []string {
+	var files []string
+	err := filepath.WalkDir(filepath.Join(root, "openspec"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	r := newRepo(root, files)
+	if err != nil {
+		r.addf("openspec: %v", err)
+	}
+	r.checkCapabilitySpecs(budget)
+	return r.problems
 }
 
 func (r *repo) checkNoOpenSpecArchive() {

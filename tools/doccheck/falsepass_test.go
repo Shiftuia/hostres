@@ -162,6 +162,34 @@ func TestExtensionlessPathIsChecked(t *testing.T) {
 	})
 }
 
+// A relative path resolves against the tail of a deeper tracked path, so a
+// doc may name `static/hostres.js` for the real `ui/static/hostres.js`.
+func TestPathResolvedByTail(t *testing.T) {
+	wantClean(t, func(m map[string]string) {
+		m["ui/static/hostres.js"] = "// x\n"
+		m["README.md"] += "Served from `static/hostres.js`.\n"
+	})
+}
+
+// A conventional extensionless name is a checked path even when no other
+// tracked file happens to share its basename, rather than catching it only
+// by that coincidence.
+func TestConventionalExtensionlessNameIsChecked(t *testing.T) {
+	wantProblem(t, appendTo("README.md", "See `deploy/Dockerfile`.\n"), "`deploy/Dockerfile` does not exist")
+}
+
+func TestConventionalExtensionlessNameResolves(t *testing.T) {
+	wantClean(t, func(m map[string]string) {
+		m["deploy/Dockerfile"] = "FROM scratch\n"
+		m["README.md"] += "See `deploy/Dockerfile`.\n"
+	})
+}
+
+// A bare conventional name (no slash) is also a checked path.
+func TestBareConventionalExtensionlessNameResolves(t *testing.T) {
+	wantClean(t, appendTo("README.md", "Run `Makefile`.\n"))
+}
+
 // A decision log that exists only in the work tree is missing from every other checkout.
 func TestUntrackedDecisionsAreMissing(t *testing.T) {
 	root, names := build(t, baseline())

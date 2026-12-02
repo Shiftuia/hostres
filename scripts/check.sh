@@ -32,6 +32,15 @@ git diff --exit-code store/
 # Documentation layout, budgets, references and comment rules (AGENTS.md).
 go run ./tools/doccheck
 
+# Every open change is previewed: archived in a scratch copy and checked, so
+# a delta that would break the specs fails here and not at its merge.
+for change_dir in openspec/changes/*/; do
+  [[ -d "$change_dir" ]] || continue
+  change="$(basename "$change_dir")"
+  [[ "$change" == archive ]] && continue
+  scripts/openspec-preview.sh "$change"
+done
+
 go vet ./...
 GOOS=darwin go build ./client/... ./clock/...
 golangci-lint run
