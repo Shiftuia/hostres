@@ -1,7 +1,7 @@
 # queue-and-policy
 
 ## Purpose
-Which queued lease is granted next, why the others wait, and how their waited time is attributed (ADR 0004, ADR 0010).
+Which queued lease is granted next, why the others wait, and how their waited time is attributed.
 
 ## Requirements
 

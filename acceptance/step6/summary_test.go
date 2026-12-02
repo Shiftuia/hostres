@@ -2,7 +2,7 @@ package acceptance_test
 
 // /v1/summary query validation and contract, window boundaries,
 // nearest-rank percentiles, grouping and host events, migration 0002 upgrade + query plans + caps,
-// and structural constraints for package ui (ADR 0021, INV-20).
+// and structural constraints for package ui (INV-20).
 
 import (
 	"context"
@@ -550,7 +550,7 @@ func TestMigration0002UpgradeQueryPlansAndSummaryCaps(t *testing.T) {
 
 // TestUIStructuralConstraints checks that package ui imports only contractv1/..., clock and stdlib;
 // only cmd/hostres imports ui; ui embeds its templates/CSS; no template/HTML file under ui/ contains
-// forbidden tags or attributes (ADR 0021, INV-20).
+// forbidden tags or attributes (INV-20).
 func TestUIStructuralConstraints(t *testing.T) {
 	root, err := filepath.Abs(repoRoot)
 	must(t, err)

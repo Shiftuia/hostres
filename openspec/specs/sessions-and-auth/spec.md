@@ -1,7 +1,7 @@
 # sessions-and-auth
 
 ## Purpose
-How a client proves its tenant, keeps its session across its own restart, and why ids, sequences and deadlines survive clock steps and writer stalls (ADR 0010, ADR 0018).
+How a client proves its tenant, keeps its session across its own restart, and why ids, sequences and deadlines survive clock steps and writer stalls.
 
 ## Requirements
 

@@ -4,7 +4,7 @@ hostres is a resource broker for one host. Its clients ask it for leases on CPU 
 
 - [Specification](openspec/specs/): desired behaviour as OpenSpec capability specs, each scenario pinned by an acceptance test.
 - [Status](docs/status.md): what is next, known defects and what is not verified yet.
-- [Decisions](docs/decisions/): the active architecture decisions and why.
-- [Contributor and agent guide](AGENTS.md): commands, hard rules, package map and skills.
+- [Decisions](openspec/decisions.md): the decisions in force and why.
+- [Contributor and agent guide](AGENTS.md): commands, rules, package map and traps.
 
 Build and test with `make check`. The binary is `cmd/hostres`; `hostres daemon` runs the broker, `hostres run -- cmd` runs a command under a lease, and `hostres status` shows the host. Use `hostres help` for commands and `hostres run --help` for lease and environment flags.

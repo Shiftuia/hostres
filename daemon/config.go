@@ -87,7 +87,7 @@ type Options struct {
 	PidWatcher PidWatcher    // pidfds of peer-bound sessions
 	Logger     *slog.Logger  // JSON lines; nil means NewLogger(os.Stderr)
 
-	// UIHandler renders the read-only dashboard (ui.New) behind ui.sock; nil skips that socket (ADR 0021).
+	// UIHandler renders the read-only dashboard (ui.New) behind ui.sock; nil skips that socket.
 	UIHandler http.Handler
 	// PeerUID overrides the same-UID peer check on ui.sock; nil uses the daemon's own uid (test seam).
 	PeerUID *int

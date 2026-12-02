@@ -1,7 +1,7 @@
 package acceptance_test
 
 // ui.sock lifecycle and gates, strict ?period= routing and method/body checks,
-// security headers and static HTML hygiene with relative links, and zero-write guarantee (ADR 0021).
+// security headers and static HTML hygiene with relative links, and zero-write guarantee.
 
 import (
 	"bufio"

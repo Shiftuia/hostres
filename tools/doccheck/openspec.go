@@ -4,13 +4,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	// openspecMaxBytes caps the combined size of all capability specs under
-	// openspec/specs/<capability>/spec.md so splitting the monolith does not
-	// grow the total specification beyond the previous single-file budget.
-	openspecMaxBytes = 55700
+	// openspec/specs/<capability>/spec.md: their size at the contract 2.2.0
+	// freeze (49,006 bytes) plus 5 %, so the compaction stays locked in.
+	openspecMaxBytes = 51456
+
+	// requirementMaxChars is the OpenSpec strict limit on a requirement's
+	// text (between its heading and its first scenario); detail belongs in
+	// the scenarios.
+	requirementMaxChars = 500
 
 	openspecConfig  = "openspec/config.yaml"
 	openspecArchive = "openspec/changes/archive"
@@ -55,15 +61,6 @@ func isOpenSpecChangeMarkdown(p string) bool {
 func isOpenSpecSchemaMarkdown(p string) bool {
 	parts := strings.Split(p, "/")
 	return len(parts) >= 4 && parts[0] == "openspec" && parts[1] == "schemas" && isSlug(parts[2]) && strings.HasSuffix(p, ".md")
-}
-
-func isForbiddenOpenSpecSkill(p string) bool {
-	parts := strings.Split(p, "/")
-	if len(parts) < 3 || parts[0] != ".agents" || parts[1] != "skills" {
-		return false
-	}
-	name := parts[2]
-	return strings.HasPrefix(name, "openspec") || strings.HasPrefix(name, "opsx")
 }
 
 func (r *repo) capabilitySpecs() []string {
@@ -201,6 +198,7 @@ type parsedReq struct {
 	name      string
 	line      int
 	hasShall  bool
+	body      []string
 	scenarios []parsedScenario
 }
 
@@ -264,6 +262,7 @@ func (r *repo) checkRequirementsSection(f string, lines []string, startLine int)
 				if containsWord(l, "SHALL") || containsWord(l, "MUST") {
 					curReq.hasShall = true
 				}
+				curReq.body = append(curReq.body, l)
 			}
 		}
 	}
@@ -276,6 +275,9 @@ func (r *repo) checkRequirementsSection(f string, lines []string, startLine int)
 	for _, req := range reqs {
 		if !req.hasShall {
 			r.addf("%s:%d: requirement %q must include normative SHALL text", f, req.line, req.name)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(strings.Join(req.body, "\n"))); n > requirementMaxChars {
+			r.addf("%s:%d: requirement %q text is %d characters, limit %d; move detail into its scenarios", f, req.line, req.name, n, requirementMaxChars)
 		}
 		if len(req.scenarios) == 0 {
 			r.addf("%s:%d: requirement %q has no #### Scenario:", f, req.line, req.name)

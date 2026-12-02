@@ -1,7 +1,7 @@
 # observability-and-ui
 
 ## Purpose
-What hostres reports: events, receipts, reads, logs, retention, summaries and the read-only page (ADR 0021). Forwarding alerts beyond journald and metrics is a client's work.
+What hostres reports: events, receipts, reads, logs, retention, summaries and the read-only page. Forwarding alerts beyond journald and metrics is a client's work.
 
 ## Requirements
 

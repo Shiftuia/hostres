@@ -9,14 +9,20 @@
 - **K-19** (minor, tooling). The doccheck path check catches an extensionless path only when its file name matches a tracked file. `isTest` accepts `*x.T` from any package alias.
 - **K-23** (medium, upgrade). A surviving lease already flagged `enforcement_failed` is not re-corrected by phase B or live reconcile, so it can stay unverified after recovery, keep its charge and answer confirm `503` after `reclaim_done`. Drain leases before an upgrade while this defect remains.
 - **K-26** (minor, UI history). Two ended leases of one tenant can show the same history name when one has no label and the other is literally labeled `unlabeled`. The owner deferred it as near-zero probability on this host.
-- **Spec budget** (minor, tooling). The doccheck byte budget for `openspec/specs` (55,700) predates the compaction to about 48 KB and should drop to lock it in; `make check` does not run `openspec validate --strict`.
 - **Spec structure** (minor, docs). Several scenarios pack 3–8 cases into positional semicolon lists (exec, run, phase B, S-8), and some requirements still join several FR ids (`hostres exec`, `Lease slices`); split them into one case per scenario when the specs are next touched.
-- **Skills restate the specs** (minor, docs). The eight skill files (about 48.6 KB) still repeat spec text (FR-51, the exec and run exits, try-once, phase B); cut them to pointers and triage, about 37 KB.
-- **Stale string** (minor, code). The non-Linux build guard string in `daemon/unsupported.go` still cites the deleted SPEC.md; it is code, not a comment, so it waits for a defect fix.
+- **Stale strings** (minor, code). The non-Linux build guard string in `daemon/unsupported.go` cites the deleted SPEC.md, and two `acceptance/step6` failure messages cite a retired ADR number (now the read-only UI entry of `openspec/decisions.md`); they are code, not comments, so they wait for a defect fix.
 - **Frozen debt: step 6 tests** (minor, tests). `acceptance/step6` carries a ~600-line HTML scanner, a second fake host and a 1,335-line markup test; cut them to the behaviour the UI spec names.
 - **Frozen debt: sleeps** (minor, tests). Tests call `time.Sleep` 127 times; replace them with injected clocks or conditions and add a forbidigo gate.
 - **Frozen debt: daemon shape** (minor, code). 59 raw SQL statements bypass sqlc, `Daemon` has 13 test hooks and `runPhaseA` is 518 lines; not touched while frozen.
-- Rare failures handled generically are listed in the failure-triage skill (`.agents/skills/failure-triage/SKILL.md`).
+- **Rare failures handled generically** (crash-only restart or a held charge). The list is closed: a rare failure outside the single-user threat model is not added, one that matters becomes a defect above, and a fix deletes its line and keeps the test.
+  - X-1 A commit fails after an in-memory change (disk full, I/O): restart and reconcile; seconds without grants. Fix: transactional in-memory state.
+  - X-2 `StopUnit` keeps failing for a failed preparation's cleanup: the hold retries every 5 s with `enforcement_error(stop_unit)` by the third failure; as an orphan it stays charged and the 10 s pass retries it. Fix: persist retry counts, orphan alerts.
+  - X-3 `cgroup.events` unreadable during cleanup: a charged orphan with `enforcement_error(read_cgroup)`; a newly found terminal-lease orphan warns `orphan_slice` without that alert. Fix: backoff, `cgroup.procs` fallback, `read_cgroup` from phase B.
+  - X-4 A preparation or cleanup completion cannot be recorded (no event-id entropy): fatal exit, admission paused until restart (`TestPreparationCompletionFailures`). Fix: persist and replay the completion.
+  - X-5 A release races resumption after a crash during session close: the release can win, still checks population and ends `client_release` with its own outcome. Fix: define precedence over the stored close outcome.
+  - X-6 A writer turn over 1 s only when due work and command are added: each segment is measured alone, so no `writer_stall`. Fix: carry the first segment into the command measurement.
+  - X-7 An external SQLite write lock past the 5 s busy timeout: commits fail and restart crash-only; admission can pause. Fix: tell lock contention from other errors.
+  - X-8 A peer exit races shutdown, repeated sessions hold pidfds until exit, or the pidfd poller stops on a non-EINTR error: the end can wait for restart or TTL and descriptors can grow. Fix: check the lifecycle at handoff, share peer watches, surface poller failure.
 
 ## Not verified
 `make check` uses fake host ports; `make realproc` runs an in-process daemon against the real user systemd. `H` is `curl -s -H 'Hostres-Contract: 1.0' --unix-socket "$XDG_RUNTIME_DIR/hostres/hostres.sock"`.
@@ -37,5 +43,5 @@ Verified on the host: the installed `v0.10.0` service granted a real client leas
 | Memory-limit warning and lease OOM under real pressure (FR-42, FR-98); fakes only. | A payload reaching `memory.max` produces one `lease_mem_throttled` with a positive max counter. | proposed |
 | Daemon footprint under load: RSS under 50 MB and under 1 % of one core with 50 non-terminal leases (a target, not a requirement). | `systemctl --user status hostres.service` and 30 s of `/proc/PID/stat` with 50 queued and 1 granted lease. | proposed |
 | Upgrade of the deployed database to schema 2 (the startup test passes; not evidenced on the host). | After deploying over the installed database, the schema version is 2 and earlier rows are intact. | owner (host) |
-| OpenSpec strict validation of the specs (the CLI was not installed for the migration; a script checked its 500-character, SHALL and purpose rules). | `openspec validate --all --strict` reports no error or warning. | owner |
+| OpenSpec strict validation of the specs (the CLI is not installed; `tools/doccheck` checks the 500-character requirement body, SHALL and purpose rules). | `openspec validate --all --strict` reports no error or warning. | owner |
 | The socket forwarder serving `ui.sock` to an external dashboard, and the 375 px layout (FR-97). | The framed page loads over the forwarder with `?period=` switching while `/v1/status` is refused; one screenshot at 375 px is readable. | owner (host) |

@@ -1,7 +1,7 @@
 # workload-placement
 
 ## Purpose
-How a grant becomes an enforced place to run: slices, preparation, confirm, `hostres exec`, `hostres run` and slots mode (ADR 0002, ADR 0005, ADR 0009, ADR 0019). Clients own their units.
+How a grant becomes an enforced place to run: slices, preparation, confirm, `hostres exec`, `hostres run` and slots mode. Clients own their units.
 
 ## Requirements
 
@@ -44,7 +44,7 @@ Enqueue-to-grant p99 SHALL stay under 100 ms on fake systemd and under 1 s on re
 - **THEN** p99 is under 100 ms
 
 ### Requirement: Writer-owned host evidence (INV-9, INV-10, FR-66)
-Slow host calls (D-Bus, pidfd opens, token IO, GPU scans) SHALL run outside the writer as hints only, and a decision SHALL consume live kernel evidence the writer reads, identity-checked, in the deciding turn (ADR 0006).
+Slow host calls (D-Bus, pidfd opens, token IO, GPU scans) SHALL run outside the writer as hints only, and a decision SHALL consume live kernel evidence the writer reads, identity-checked, in the deciding turn.
 
 #### Scenario: Seam and fail closed (TestSeamRuleHook, TestReleaseKeepsGPUAfterTransientPopulationENOENT)
 - **WHEN** a guarded port is called inside a write; a release races a populated slice replacing its directory
@@ -81,6 +81,7 @@ A grant SHALL carry `threads = max(cpu_tokens, 1)` and env `HOSTRES_LEASE`, `HOS
 #### Scenario: run (TestRunCgroup, TestRunInterruptStopsUnit, TestRunServiceExitZeroWithoutConfirm, TestRunWaitTimeout, TestRunRejected, TestRunUnreachable, TestRunLeaseLost, TestRunInvalidFlags)
 - **WHEN** a service run; Ctrl-C; an unconfirmed exit 0; a wait timeout, rejection, dead daemon, lease lost or interrupt before cmd, bad flags
 - **THEN** one `systemd-run --user --wait --pipe --collect` unit `hostres-L<32 hex>.service` under exec with the manager's env plus grant env, returning cmd's code or 128 plus the signal; the unit stopped and 130; `failure` and 77; 75, 65, 69, 77, 2
+- **AND** defaults are tenant `adhoc`, class `work`, 1 token, 0 MiB, no GPU, TTL 60 s and no wait or hold limit
 
 ### Requirement: Nested runs (FR-19, FR-47)
 There SHALL be no child leases: `hostres run` under `HOSTRES_LEASE` asking more than the inherited `HOSTRES_CPU`, `HOSTRES_MEM_MIB` or `HOSTRES_GPU` exits 65 without a daemon call.

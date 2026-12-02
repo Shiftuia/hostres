@@ -1,7 +1,7 @@
 # crash-recovery
 
 ## Purpose
-How committed state stays authoritative through crashes, restarts, resets, mode checks and upgrades (ADR 0006, ADR 0008, ADR 0013, ADR 0020).
+How committed state stays authoritative through crashes, restarts, resets, mode checks and upgrades.
 
 ## Requirements
 
@@ -48,6 +48,7 @@ Phase B SHALL verify every kept slice and charge or report every unmanaged one b
 #### Scenario: Phase B and S-13b (TestPhaseBSliceRule, TestS13ResetReceipt, TestFailedLimitCorrectionRefusesOnlyAffectedLease)
 - **WHEN** phase B meets kept, missing, empty and populated unmanaged slices and an unresolved preparation; a draining slice vanished while down; one correction fails
 - **THEN** keep, re-create, stop, report `orphan_slice` (charged only for a never-granted lease of its class), restore a cleanup hold; charged until a reset receipt in the first steady pass; `enforcement_failed`, charged, and only that lease refuses confirm, across restarts
+- **AND** a later inspection with matching properties and kernel limits clears `enforcement_failed`; there is no operator clear, so fix the limits or revoke
 
 #### Scenario: S-15 confirm waits for verification (TestS15ConfirmWaitsForSliceVerification)
 - **WHEN** a slice re-created with defaults is confirmed in recovery; 15b phase B passes 30 s; 15c a live removal is seen
@@ -78,11 +79,12 @@ The mode SHALL come only from the config (`cgroup` or `slots`), stay fixed for t
 - **AND** missing cgroup prerequisites degrade health and block affected grants; a failed initial bus dial exits before phase A; failing manager calls on a live bus retry phase B every 5 s; losing an established manager is fatal
 
 ### Requirement: Installation interface
-`$STATE_DIR` SHALL be `$XDG_STATE_HOME/hostres` (default `$HOME/.local/state/hostres`, tenant tokens in `$STATE_DIR/tokens/`), and the config keys SHALL take these defaults and ranges: `mode` required (`cgroup` or `slots`), `host_id` the lowercased hostname (lowercase DNS labels, at most 63 bytes), `mem_reserve_mib` 8192 (0–1048576), `mem_live_floor_mib` 2048 (0–1048576), `mem_max_pct` 150 (100–400), `interactive_max_per_tenant` 1 (1–256), `gpu_lock_delay_s` 15 (0–86400), `drain_alert_s` 300 (0–86400), `wait_alert_s` 14400 (60–604800).
+`$STATE_DIR` SHALL be `$XDG_STATE_HOME/hostres` (default `$HOME/.local/state/hostres`, tenant tokens in `$STATE_DIR/tokens/`), and every config key SHALL take its default when unset and fail the load outside its range.
 
 #### Scenario: Key ranges (TestDaemonRejectsInvalidConfig)
 - **WHEN** a key is set outside its range
 - **THEN** the load fails before the daemon is ready
+- **AND** defaults and ranges: `mode` required (`cgroup` or `slots`), `host_id` the lowercased hostname (lowercase DNS labels, at most 63 bytes), `mem_reserve_mib` 8192 (0–1048576), `mem_live_floor_mib` 2048 (0–1048576), `mem_max_pct` 150 (100–400), `interactive_max_per_tenant` 1 (1–256), `gpu_lock_delay_s` 15 (0–86400), `drain_alert_s` 300 (0–86400), `wait_alert_s` 14400 (60–604800)
 
 ### Requirement: Supervision (NFR-13)
 The unit SHALL run `hostres daemon` with `Type=notify` and `WatchdogSec=30`, `READY=1` after phase A and `WATCHDOG=1` every half interval while the writer responds.
@@ -93,7 +95,7 @@ The unit SHALL run `hostres daemon` with `Type=notify` and `WatchdogSec=30`, `RE
 - **AND** config is validated before host ports or state open; host configuration installs the user service with failure restart and an `OnFailure=` alert
 
 ### Requirement: Schema migrations (NFR-2)
-The schema SHALL change only by numbered forward goose migrations after the frozen `db/migrations/0001_init.sql`, each with a startup upgrade test and no compatibility code (ADR 0020).
+The schema SHALL change only by numbered forward goose migrations after the frozen `db/migrations/0001_init.sql`, each with a startup upgrade test and no compatibility code.
 
 #### Scenario: Migrations (TestMigrationsUpDownUp, TestMigration0002UpgradeQueryPlansAndSummaryCaps)
 - **WHEN** a fresh store migrates up, down and up; the daemon starts on a schema-1 database

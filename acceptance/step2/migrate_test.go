@@ -134,8 +134,8 @@ func schemaVersion(t *testing.T, s *store.Store) int64 {
 
 // TestMigrationsUpDownUp: a fresh store is unmigrated (version 0, no tables); MigrateUp yields the latest
 // schema version and the schema of all db/migrations/*.sql; when every migration defines a Down section,
-// MigrateDown back to 0 removes every object and MigrateUp again yields the same schema (ADR 0020 allows
-// forward-only migrations after 0001).
+// MigrateDown back to 0 removes every object and MigrateUp again yields the same schema (only
+// forward migrations follow 0001).
 func TestMigrationsUpDownUp(t *testing.T) {
 	ctx := context.Background()
 	files := migrationFiles(t)

@@ -1,7 +1,7 @@
 # wire-contract-and-admin
 
 ## Purpose
-The wire contract, the only coupling to clients (ADR 0011, ADR 0017, ADR 0018), and the operator controls. The schemas in `contracts/v1/` and the `contractv1` exports own every field, route, code and limit; this spec states when each applies.
+The wire contract, the only coupling to clients, and the operator controls. The schemas in `contracts/v1/` and the `contractv1` exports own every field, route, code and limit; this spec states when each applies.
 
 ## Requirements
 
@@ -51,6 +51,14 @@ The content version (`contract_version` in `health`, `status` and `daemon_starte
 - **WHEN** an external consumer compiles against the exports; the client gets a non-2xx reply; `contractv1/types` deps are listed for darwin/arm64
 - **THEN** every fact is data equal to the schemas; a typed error with code and tombstone fields matches its sentinel; only the leaf `contractv1/enum`
 - **AND** one static binary (`CGO_ENABLED=0`) holds daemon and CLI for Linux; `client`, `clock` and the contract types also build on macOS
+
+### Requirement: Go client retries
+The Go client SHALL wait only on its injected clock and retry only proven pre-delivery dial failures (1 s, 2 s, 2 s, then `ErrUnavailable`), `503 daemon_recovering` after `retry_after_s` clamped to 1–30 s within a 30 s budget, and, after an ambiguous delivery, idempotent calls.
+
+#### Scenario: Retries (TestClientUnavailable, TestClientRetryAfterDelivery)
+- **WHEN** no daemon answers; 503s last over 30 s or clear sooner; a session open or a release loses its reply
+- **THEN** `ErrUnavailable`; `ErrUnavailable` or a transparent retry; `ErrOutcomeUnknown` after one request, while the release retries once and gets the `replay: true` receipt
+- **AND** reads, submit replay, release, confirm, heartbeat and close are idempotent; session open, switch writes and revoke return `ErrOutcomeUnknown`; only an unknown wait `reason` is rewritten to `unknown`
 
 ### Requirement: Operator switches (FR-71, FR-74)
 The only switches SHALL be `cpu_capacity_tokens` (default 12, 1–256) and `pause_<class>` (0 or 1), set only on `admin.sock`, each change writing one audited `switches` row and one `switch_changed`.

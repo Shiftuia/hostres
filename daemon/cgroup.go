@@ -206,7 +206,7 @@ type expectedSliceProps struct {
 func computeExpectedSliceProps(cpuTokens int, memMiB int64, memMaxPct int) expectedSliceProps {
 	cw := uint64(policy.CPUWeight(cpuTokens))
 	mhMiB, mmMiB := policy.MemLimits(memMiB, memMaxPct)
-	mhBytes := systemdUnsetUint64 // ADR 0019: MemoryHigh is always unlimited; MemoryMax is the hard ceiling.
+	mhBytes := systemdUnsetUint64 // MemoryHigh is always unlimited; MemoryMax is the hard ceiling, so overflow fails fast instead of stalling.
 	mmBytes := systemdUnsetUint64
 	if mhMiB > 0 {
 		mmBytes = uint64(mmMiB) * mibBytes
@@ -235,7 +235,7 @@ func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSl
 		cw = uint64(l.CpuWeight.Int64)
 	}
 	var mhMiB, mmMiB int64
-	mhBytes := systemdUnsetUint64 // ADR 0019: MemoryHigh is always unlimited; MemoryMax is the hard ceiling.
+	mhBytes := systemdUnsetUint64 // MemoryHigh is always unlimited; MemoryMax is the hard ceiling, so overflow fails fast instead of stalling.
 	mmBytes := systemdUnsetUint64
 	if l.MemHighMib.Valid && l.MemMaxMib.Valid && l.MemHighMib.Int64 > 0 {
 		mhMiB = l.MemHighMib.Int64

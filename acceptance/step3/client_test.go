@@ -333,7 +333,7 @@ func TestClientUnavailable(t *testing.T) {
 }
 
 // newDrivenClient gives a client that reaches the daemon through faultProxy on the client view of the fake
-// clock, so a driver can tell when it is quiescent (the acceptance-tests skill, deterministic time).
+// clock, so a driver can tell when it is quiescent (deterministic time).
 func newDrivenClient(t *testing.T, h *harness) (*client.Client, *faultProxy) {
 	t.Helper()
 	p := newProxy(t, h)

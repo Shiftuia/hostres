@@ -2,7 +2,7 @@ package acceptance_test
 
 // Headline rules and precedence, capacity/running/waiting tables,
 // notable event facts and truncation, partial failure and undecodable read handling, Authorization
-// ignored/unlogged, and responsive table markup (ADR 0021).
+// ignored/unlogged, and responsive table markup.
 
 import (
 	"encoding/json"

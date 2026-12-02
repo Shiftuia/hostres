@@ -16,13 +16,20 @@ import (
 )
 
 const (
-	adrMaxBytes              = 1000
-	adrMaxNonBlankLines      = 15
-	skillMaxLines            = 300
 	acceptanceReadmeMaxLines = 60
-	skillsLink               = ".claude/skills"
-	skillsLinkTarget         = "../.agents/skills"
+	decisionsDoc             = "openspec/decisions.md"
 )
+
+// Byte budgets of the agent-facing documents read on every task.
+var byteBudgets = map[string]int{
+	"AGENTS.md":  6000,
+	decisionsDoc: 5000,
+}
+
+// Retired homes of documentation: decisions live in the one decision log and
+// behaviour only in the capability specs, so ADR files and repo skills (and the
+// skills symlink) must not come back, tracked or not.
+var retiredPaths = []string{"docs/decisions", ".agents/skills", ".claude/skills"}
 
 var lineBudgets = map[string]int{
 	"AGENTS.md":      100,
@@ -30,14 +37,12 @@ var lineBudgets = map[string]int{
 	"docs/status.md": 150,
 }
 
-var requiredDocs = []string{"AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md", openspecConfig}
-
-var adrSections = []string{"Context", "Decision", "Why not the alternative"}
+var requiredDocs = []string{"AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md", decisionsDoc, openspecConfig}
 
 var statusSections = []string{"Next", "Known defects", "Not verified"}
 
 // Go comments point at stable ids, never at document paths, sections or the
-// retired decision log.
+// decision log.
 var forbiddenInComments = []string{"docs/", "SPEC", "§", "decisions.md"}
 
 // Prefixes of stable ids that must resolve to a definition.
@@ -85,15 +90,13 @@ func Check(root string, files []string) []string {
 	r.checkAllowlist()
 	r.checkOpenSpec()
 	r.checkBudgets()
-	r.checkADRs()
-	r.checkSkills()
+	r.checkRetired()
 	r.checkStatus()
 	r.checkReferences()
 	defs := r.definitions()
 	r.checkCitations(defs)
 	r.checkGoComments()
 	r.checkInvariantCoverage(defs)
-	r.checkSkillsLink()
 	sort.Strings(r.problems)
 	return r.problems
 }
@@ -126,16 +129,6 @@ func countLines(s string) int {
 	return n
 }
 
-func countNonBlankLines(s string) int {
-	n := 0
-	for _, l := range strings.Split(s, "\n") {
-		if strings.TrimSpace(l) != "" {
-			n++
-		}
-	}
-	return n
-}
-
 func (r *repo) markdown() []string {
 	var out []string
 	for _, f := range r.files {
@@ -157,48 +150,16 @@ func (r *repo) checkRequired() {
 	}
 }
 
-func isADR(p string) bool {
-	dir, base := path.Split(p)
-	if dir != "docs/decisions/" || !strings.HasSuffix(base, ".md") || len(base) < len("0000-x.md") {
-		return false
-	}
-	for _, c := range base[:4] {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	if base[4] != '-' {
-		return false
-	}
-	for _, c := range strings.TrimSuffix(base[5:], ".md") {
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
-			return false
-		}
-	}
-	return true
-}
-
 func allowedMarkdown(p string) bool {
 	switch p {
-	case "AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md":
+	case "AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md", decisionsDoc:
 		return true
 	}
-	if isADR(p) || isCapabilitySpec(p) || isOpenSpecChangeMarkdown(p) || isOpenSpecSchemaMarkdown(p) {
+	if isCapabilitySpec(p) || isOpenSpecChangeMarkdown(p) || isOpenSpecSchemaMarkdown(p) {
 		return true
-	}
-	if isForbiddenOpenSpecSkill(p) {
-		return false
 	}
 	parts := strings.Split(p, "/")
-	switch {
-	case len(parts) == 4 && parts[0] == ".agents" && parts[1] == "skills" && parts[3] == "SKILL.md":
-		return true
-	case len(parts) == 5 && parts[0] == ".agents" && parts[1] == "skills" && parts[3] == "references":
-		return true
-	case len(parts) == 3 && parts[0] == "acceptance" && parts[2] == "README.md":
-		return true
-	}
-	return false
+	return len(parts) == 3 && parts[0] == "acceptance" && parts[2] == "README.md"
 }
 
 func (r *repo) checkAllowlist() {
@@ -208,10 +169,6 @@ func (r *repo) checkAllowlist() {
 			continue
 		}
 		if f == openspecArchive || strings.HasPrefix(f, openspecArchive+"/") {
-			continue
-		}
-		if isForbiddenOpenSpecSkill(f) {
-			r.addf("%s: OpenSpec skills are forbidden", f)
 			continue
 		}
 		if strings.HasSuffix(f, ".md") && !allowedMarkdown(f) {
@@ -228,185 +185,43 @@ func (r *repo) checkBudgets() {
 			}
 		}
 	}
+	for f, max := range byteBudgets {
+		if r.tracked[f] {
+			if n := len(r.read(f)); n > max {
+				r.addf("%s: %d bytes, budget %d", f, n, max)
+			}
+		}
+	}
 	for _, f := range r.markdown() {
-		if isADR(f) {
-			text := r.read(f)
-			if n := len(text); n > adrMaxBytes {
-				r.addf("%s: %d bytes, budget %d", f, n, adrMaxBytes)
-			}
-			if n := countNonBlankLines(text); n > adrMaxNonBlankLines {
-				r.addf("%s: %d non-blank lines, budget %d", f, n, adrMaxNonBlankLines)
-			}
-			continue
-		}
-		max := 0
-		switch {
-		case strings.HasSuffix(f, "/SKILL.md"):
-			max = skillMaxLines
-		case strings.HasPrefix(f, "acceptance/"):
-			max = acceptanceReadmeMaxLines
-		}
-		if max > 0 {
-			if n := countLines(r.read(f)); n > max {
-				r.addf("%s: %d lines, budget %d", f, n, max)
+		if strings.HasPrefix(f, "acceptance/") {
+			if n := countLines(r.read(f)); n > acceptanceReadmeMaxLines {
+				r.addf("%s: %d lines, budget %d", f, n, acceptanceReadmeMaxLines)
 			}
 		}
 	}
 }
 
-// adrNumbers maps each ADR number to its file.
-func (r *repo) adrNumbers() map[string]string {
-	out := map[string]string{}
-	for _, f := range r.files {
-		if isADR(f) {
-			n := path.Base(f)[:4]
-			if prev, dup := out[n]; dup {
-				r.addf("%s: ADR number %s is also used by %s", f, n, prev)
-			}
-			out[n] = f
-		}
-	}
-	return out
-}
-
-func (r *repo) checkADRs() {
-	for _, f := range r.files {
-		if !isADR(f) {
-			continue
-		}
-		lines := unfenced(r.read(f))
-		var got []string
-		var starts []int
-		for i, l := range lines {
-			if strings.HasPrefix(l, "## ") {
-				got = append(got, strings.TrimSpace(l[3:]))
-				starts = append(starts, i)
-			} else if strings.HasPrefix(l, "### ") {
-				r.addf("%s: subsection %q; keep only sections %s", f, strings.TrimSpace(l[4:]), strings.Join(adrSections, ", "))
+// checkRetired fails on any tracked file under a retired path and on the path
+// itself in the work tree, so an untracked skills directory or symlink that
+// agent tooling would still load is caught too.
+func (r *repo) checkRetired() {
+	for _, p := range retiredPaths {
+		found := r.tracked[p]
+		for _, f := range r.files {
+			if strings.HasPrefix(f, p+"/") {
+				found = true
+				break
 			}
 		}
-		if strings.Join(got, "\n") != strings.Join(adrSections, "\n") {
-			r.addf("%s: sections %q, want exactly %q", f, got, adrSections)
-			continue
-		}
-		for idx, h := range got {
-			end := len(lines)
-			if idx+1 < len(starts) {
-				end = starts[idx+1]
-			}
-			nonBlank := 0
-			for _, l := range lines[starts[idx]+1 : end] {
-				if strings.TrimSpace(l) != "" {
-					nonBlank++
-				}
-				if containsWordFold(l, "tbd") {
-					r.addf("%s: section ## %s contains placeholder TBD", f, h)
-				}
-			}
-			if nonBlank == 0 {
-				r.addf("%s: section ## %s is empty", f, h)
+		if !found {
+			if _, err := os.Lstat(filepath.Join(r.root, filepath.FromSlash(p))); err == nil {
+				found = true
 			}
 		}
-	}
-}
-
-func (r *repo) checkSkills() {
-	for _, f := range r.files {
-		parts := strings.Split(f, "/")
-		if len(parts) != 4 || parts[0] != ".agents" || parts[1] != "skills" || parts[3] != "SKILL.md" {
-			continue
-		}
-		text := r.read(f)
-		if !strings.HasPrefix(text, "---\n") {
-			r.addf("%s: must start with --- frontmatter", f)
-			continue
-		}
-		front, _, ok := strings.Cut(text[4:], "\n---\n")
-		if !ok {
-			r.addf("%s: unterminated frontmatter", f)
-			continue
-		}
-		keys := map[string]string{}
-		for _, l := range strings.Split(front, "\n") {
-			k, v, err := frontmatterLine(l)
-			if err != "" {
-				r.addf("%s: frontmatter line %q: %s", f, l, err)
-				continue
-			}
-			if _, dup := keys[k]; dup {
-				r.addf("%s: frontmatter key %q appears twice", f, k)
-			}
-			keys[k] = v
-		}
-		if len(keys) != 2 || keys["name"] == "" || keys["description"] == "" {
-			r.addf("%s: frontmatter must hold exactly name and description", f)
-		}
-		if keys["name"] != parts[2] {
-			r.addf("%s: name %q must equal the directory name %q", f, keys["name"], parts[2])
-		}
-		if !strings.HasPrefix(keys["description"], "Use when ") {
-			r.addf("%s: description must start \"Use when \"", f)
+		if found {
+			r.addf("%s: retired; decisions live in %s and behaviour in openspec/specs/<capability>/spec.md", p, decisionsDoc)
 		}
 	}
-}
-
-// frontmatterLine parses one "key: value" line of skill frontmatter under the
-// YAML rules a skill loader applies, and returns the problem, if any. Only the
-// flat subset skills need is accepted: an unindented key, then a plain,
-// single-quoted or double-quoted scalar on the same line. A plain scalar
-// containing ": " or " #", or opening with an indicator, does not parse as one
-// string in YAML, so the loader would drop the skill or read a different value.
-func frontmatterLine(l string) (key, value, problem string) {
-	k, v, ok := strings.Cut(l, ":")
-	if !ok {
-		return "", "", "not key: value"
-	}
-	if k == "" || strings.TrimSpace(k) != k {
-		return "", "", "key must be unindented and non-empty"
-	}
-	for _, c := range k {
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
-			return "", "", "key must be lowercase letters, digits, - or _"
-		}
-	}
-	if v != "" && v[0] != ' ' {
-		return "", "", "a space must follow the key's colon"
-	}
-	v = strings.TrimSpace(v)
-	if strings.ContainsRune(v, '\t') {
-		return "", "", "tab in value"
-	}
-	switch {
-	case v == "":
-		return k, "", ""
-	case v[0] == '"':
-		inner := v[1:]
-		if len(v) < 2 || !strings.HasSuffix(inner, `"`) {
-			return "", "", "unterminated double-quoted value"
-		}
-		inner = strings.TrimSuffix(inner, `"`)
-		if strings.ContainsAny(inner, "\"\\") {
-			return "", "", "double-quoted value may not contain quotes or backslashes"
-		}
-		return k, inner, ""
-	case v[0] == '\'':
-		inner := v[1:]
-		if len(v) < 2 || !strings.HasSuffix(inner, "'") {
-			return "", "", "unterminated single-quoted value"
-		}
-		inner = strings.TrimSuffix(inner, "'")
-		if strings.Contains(strings.ReplaceAll(inner, "''", ""), "'") {
-			return "", "", "a quote inside a single-quoted value must be doubled"
-		}
-		return k, strings.ReplaceAll(inner, "''", "'"), ""
-	case strings.ContainsRune("-?:,[]{}#&*!|>%@`", rune(v[0])):
-		return "", "", "plain value starts with a YAML indicator; quote it"
-	case strings.Contains(v, ": ") || strings.HasSuffix(v, ":"):
-		return "", "", "plain value contains \": \"; quote it or use a comma"
-	case strings.Contains(v, " #"):
-		return "", "", "plain value contains \" #\", which starts a YAML comment; quote it"
-	}
-	return k, v, ""
 }
 
 func (r *repo) checkStatus() {
@@ -642,8 +457,8 @@ func (r *repo) checkReferences() {
 		text := r.read(f)
 		spans, lines := codeSpans(text)
 		for i, s := range spans {
-			// A path resolves from the repository root or, as a skill's
-			// `references/…` does, from the document's own directory.
+			// A path resolves from the repository root or from the
+			// document's own directory.
 			if p, ok := r.repoPath(s); ok && !r.exists(p) && !r.exists(path.Join(path.Dir(f), p)) {
 				r.addf("%s:%d: `%s` does not exist in the repository", f, lines[i], s)
 			}
@@ -788,7 +603,6 @@ func (r *repo) citingTexts() map[string]string {
 }
 
 func (r *repo) checkCitations(defs map[string]bool) {
-	adrs := r.adrNumbers()
 	texts := r.citingTexts()
 	hasSpecs := len(r.capabilitySpecs()) > 0
 	for _, f := range r.files {
@@ -806,14 +620,13 @@ func (r *repo) checkCitations(defs map[string]bool) {
 				}
 			}
 		}
+		// ADR files are retired, so an ADR number no longer resolves.
 		for _, n := range adrCitations(text) {
-			if _, ok := adrs[n]; !ok {
-				missing["ADR "+n] = true
-			}
+			r.addf("%s: cites retired ADR %s; state the rule or name the entry in %s", f, n, decisionsDoc)
 		}
 		if strings.HasSuffix(f, ".md") {
 			for _, id := range citations(text, "D-") {
-				r.addf("%s: cites retired decision id %s; cite an ADR or state the rule", f, id)
+				r.addf("%s: cites retired decision id %s; state the rule or name the entry in %s", f, id, decisionsDoc)
 			}
 		}
 		for _, id := range sortedKeys(missing) {
@@ -918,7 +731,7 @@ func (r *repo) checkGoComments() {
 				bad = append(bad, "a decision id")
 			}
 			// Requirement and process ids stay out of Go comments; a comment
-			// explains why and may cite only INV-n, S-n or ADR NNNN.
+			// explains why and may cite only INV-n or S-n.
 			for _, p := range []string{"FR-", "NFR-", "K-", "AC-"} {
 				if ids := citations(c.text, p); len(ids) > 0 {
 					bad = append(bad, ids[0])
@@ -931,7 +744,7 @@ func (r *repo) checkGoComments() {
 				bad = append(bad, tok)
 			}
 			if len(bad) > 0 {
-				r.addf("%s:%d: comment cites %s; comments explain why and may cite only INV-n, S-n or ADR NNNN", f, c.line, strings.Join(bad, ", "))
+				r.addf("%s:%d: comment cites %s; comments explain why and may cite only INV-n or S-n", f, c.line, strings.Join(bad, ", "))
 			}
 		}
 	}
@@ -1006,30 +819,6 @@ func (r *repo) checkInvariantCoverage(defs map[string]bool) {
 		if strings.HasPrefix(id, "INV-") && !cited[id] {
 			r.addf("openspec/specs: %s is not cited by any TestXxx in a _test.go; add // %s to the doc comment or body of a test that proves it", id, id)
 		}
-	}
-}
-
-func (r *repo) checkSkillsLink() {
-	if !r.tracked[skillsLink] {
-		r.addf("%s: missing from the tracked files; it must be a symlink to %s", skillsLink, skillsLinkTarget)
-		return
-	}
-	name := filepath.Join(r.root, filepath.FromSlash(skillsLink))
-	fi, err := os.Lstat(name)
-	if err != nil {
-		r.addf("%s: missing; it must be a symlink to %s", skillsLink, skillsLinkTarget)
-		return
-	}
-	if fi.Mode()&os.ModeSymlink == 0 {
-		r.addf("%s: must be a symlink to %s", skillsLink, skillsLinkTarget)
-		return
-	}
-	if target, err := os.Readlink(name); err != nil || target != skillsLinkTarget {
-		r.addf("%s: points to %q, want %s", skillsLink, target, skillsLinkTarget)
-		return
-	}
-	if fi, err := os.Stat(name); err != nil || !fi.IsDir() {
-		r.addf("%s: does not resolve to a directory", skillsLink)
 	}
 }
 

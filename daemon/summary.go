@@ -207,7 +207,7 @@ func mergeEndedByReason(dst map[string]int, src map[string]int) {
 }
 
 // loadSummaryLeases runs Query L: terminal leases ended inside [fromMs, nowMs], newest first,
-// capped at maxRows+1 so the caller can detect a capped (incomplete) scan (ADR 0021).
+// capped at maxRows+1 so the caller can detect a capped (incomplete) scan.
 func loadSummaryLeases(ctx context.Context, tx store.Tx, fromMs, nowMs int64, maxRows int) ([]summaryLeaseRow, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT l.tenant, l.holder_label, l.state, l.end_reason, l.ended_at_ms,
@@ -234,7 +234,7 @@ func loadSummaryLeases(ctx context.Context, tx store.Tx, fromMs, nowMs int64, ma
 }
 
 // loadSummaryEvents runs Query E: non-info events inside [fromMs, nowMs], newest first,
-// capped at maxRows+1 so the caller can detect a capped (incomplete) scan (ADR 0021).
+// capped at maxRows+1 so the caller can detect a capped (incomplete) scan.
 func loadSummaryEvents(ctx context.Context, tx store.Tx, fromMs, nowMs int64, maxRows int) ([]summaryEventRow, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT e.seq, e.id, d.instance_id, e.at_ms, e.kind, e.severity, e.lease_id, e.session_id, e.payload_json,

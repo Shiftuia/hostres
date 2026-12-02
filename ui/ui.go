@@ -1,4 +1,4 @@
-// Package ui renders the read-only hostres status page over the read API (ADR 0021).
+// Package ui renders the read-only hostres status page over the read API.
 package ui
 
 import (

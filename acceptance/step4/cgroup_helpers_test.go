@@ -147,7 +147,7 @@ func (h *harness) verifiedInThisStart(id string) bool {
 
 // awaitVerified waits until the slice of lease id is verified in this start. verified_epoch is monotone while
 // nothing removes the slice, and no clock moves while this waits, so the poll cannot change an outcome; it only
-// waits for the commit after the fake's last inspection (the acceptance-tests skill, deterministic time).
+// waits for the commit after the fake's last inspection (deterministic time).
 func (h *harness) awaitVerified(id string) {
 	h.t.Helper()
 	ep := h.epoch()
@@ -312,7 +312,7 @@ func (h *harness) runExec(env []string, cmd ...string) (int, *execRecorder) {
 }
 
 // drivenExec runs hostres exec through a proxy under the driver: its 503 retries run on the client view of the
-// fake clock, which the driver moves only at quiescent points (the acceptance-tests skill, deterministic time).
+// fake clock, which the driver moves only at quiescent points (deterministic time).
 func (h *harness) drivenExec(view map[string]any, cmd ...string) (*driver, *faultProxy, *execRecorder, *int) {
 	h.t.Helper()
 	p := newProxy(h.t, h)

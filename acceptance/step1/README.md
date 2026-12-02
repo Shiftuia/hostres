@@ -11,8 +11,24 @@ go test -short ./acceptance/step1/   # skips the make contracts regeneration che
 ```
 They read `contracts/v1`, `contracts/examples`, `db/migrations/0001_init.sql` and the tooling files through relative paths. No network beyond unix sockets, no regex.
 
-## Rules
-The harness rules, deterministic time and this step's numbered pinned rules (cited in the tests as "pinned rule N") are in `.agents/skills/acceptance-tests/references/step1.md`.
+## Writing a new step's tests
+- Numbered acceptance criteria first, then tests that fail until the code exists, compiled against the stub API and, where practical, a throwaway reference implementation in `$TMPDIR`. The step's pinned rules go in its README.
+- Observe through the binary, the HTTP API, the database and existing ports; an unavoidable seam is set by reflection so the package compiles first.
+- Pin inconsistent builder inputs, nullable cases, schema bounds, an oracle computed from before-state and input, and a no-aliasing check. Name tests by observable behaviour; use a structural check only for a failure class that recurs.
+
+## Pinned rules
+Tests cite these as "pinned rule N".
+1. **Registry.** `contractv1.DecoderFor(name)` returns the strict decoder for each `contracts/v1/*.schema.json` file name except `common.schema.json`, and `(nil, false)` for any other name. The map behind it is unexported, so no importer can swap a decoder. Each schema decodes into its own named type of `contractv1` or `contractv1/types`.
+2. **Strict decoding.** A decoder rejects every `invalid-*.json` example (none is exempt); an unknown member at any depth (every object is closed, event payloads included once `kind` selects their shape); a member name in another case (`encoding/json` would match case-insensitively); an enum value outside the enum; a wrong JSON type; `format` violations (`uuid` lowercase 8-4-4-4-12, `uuidv7` with version nibble 7 at index 14 and variant 8, 9, a or b at index 19, `date-time` with offset, `hostname`, `uri`), all checked without regex; bound, `const` and conditional-rule violations; and input that is not exactly one JSON object (surrounding whitespace allowed).
+3. **Round trip.** `json.Marshal` of a decoded value is semantically equal to the input and decodes again. Member order, whitespace and number spelling do not matter; an absent member equals `null`, and at the top level the schema default (`session-open`: `ttl_s` 60, `bind_peer` false). `0`, `false`, `""` and `[]` are not absent: `wait_timeout_s: 0` and a required empty `blocked_by` survive.
+4. **Typed enums.** Every string enum a message carries outside conditional rules has a named Go type whose constants are exactly its values, so `exhaustive` can check switches. Payload-only enums (`cause`, `reset_cause`, `operation`) need not be typed but are still rejected when unknown.
+5. **Enum leaf.** `contractv1/enum` holds the enums `policy` shares (class, mode, resource, wait_reason, end_reason), error_code and the exported wire facts; it imports nothing from this module and no `os`, `io`, `net`, `regexp` or jsonschema package; `contractv1` aliases each type.
+6. **Models leaf.** `go list -deps ./contractv1/types` on the host and for darwin/arm64 is exactly `contractv1/enum` and `contractv1/types`. `contractv1` keeps each name as an alias. `Timestamp` is a plain string; `contractv1.ParseTimestamp` parses it.
+7. **Identities.** Every broker identity is `format: uuidv7` in the schema itself; `boot_id` stays `uuid`; no schema uses an `x-` keyword.
+8. **Tenant and clock rules.** `tenant` is a string of 1..64 characters with no enum, and the DDL bounds it to 1..256 bytes on `sessions` and `leases`. There is no `clock_rebased` event kind, metrics key, health check or DDL value anywhere.
+9. **Tooling.** `make contracts` reproduces `contractv1/` byte for byte, also in a copy without `.git` and offline once the pinned generator is cached. `scripts/check.sh` stops on the first failure and runs generation, the diff check, vet, lint, tests and `scripts/check-contracts.py` in that order. `.golangci.yml` forbids `regexp` and enables `exhaustive` for tests too.
+
+Not covered in step 1: the cross-field rules of `grant` (env `HOSTRES_SLICE` = `slice`, thread variables = `threads`), which the daemon tests check, and the client's lenient decoding.
 
 ## Decoupling acceptance criteria
 

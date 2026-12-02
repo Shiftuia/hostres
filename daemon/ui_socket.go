@@ -12,7 +12,7 @@ import (
 )
 
 // newUIHTTPServer builds the ui.sock HTTP server. Unlike newHTTPServer it pins no SO_PEERPIDFD:
-// ui.sock never binds a session peer, only the connecting uid (ADR 0021).
+// ui.sock never binds a session peer, only the connecting uid.
 func (d *Daemon) newUIHTTPServer() *http.Server {
 	return &http.Server{
 		Handler: http.HandlerFunc(d.uiServeHTTP),
@@ -30,7 +30,7 @@ func (d *Daemon) newUIHTTPServer() *http.Server {
 }
 
 // uiServeHTTP enforces the same-UID peer rule, the phase-A/stop gates, and the render
-// concurrency cap and deadline, then forwards to Options.UIHandler (ADR 0021). Routing,
+// concurrency cap and deadline, then forwards to Options.UIHandler. Routing,
 // method and query validation, and rendering itself all belong to that handler (package ui).
 func (d *Daemon) uiServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cred, ok := peerCredFromRequest(r)

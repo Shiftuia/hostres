@@ -14,7 +14,7 @@ func wantProblem(t *testing.T, mutate func(map[string]string), want string) {
 	t.Helper()
 	m := baseline()
 	mutate(m)
-	got := run(t, m, true)
+	got := run(t, m)
 	if !slices.ContainsFunc(got, func(p string) bool { return strings.Contains(p, want) }) {
 		t.Errorf("want a problem containing %q, got:\n%s", want, strings.Join(got, "\n"))
 	}
@@ -25,7 +25,7 @@ func wantClean(t *testing.T, mutate func(map[string]string)) {
 	t.Helper()
 	m := baseline()
 	mutate(m)
-	if got := run(t, m, true); len(got) != 0 {
+	if got := run(t, m); len(got) != 0 {
 		t.Errorf("want no problem, got:\n%s", strings.Join(got, "\n"))
 	}
 }
@@ -162,12 +162,12 @@ func TestExtensionlessPathIsChecked(t *testing.T) {
 	})
 }
 
-// A link that exists only in the work tree is missing from every other checkout.
-func TestUntrackedSkillsLink(t *testing.T) {
-	root, names := build(t, baseline(), true)
-	names = slices.DeleteFunc(names, func(n string) bool { return n == skillsLink })
+// A decision log that exists only in the work tree is missing from every other checkout.
+func TestUntrackedDecisionsAreMissing(t *testing.T) {
+	root, names := build(t, baseline())
+	names = slices.DeleteFunc(names, func(n string) bool { return n == decisionsDoc })
 	got := Check(root, names)
-	if !slices.ContainsFunc(got, func(p string) bool { return strings.HasPrefix(p, skillsLink+": ") }) {
-		t.Errorf("want a problem about the untracked %s, got:\n%s", skillsLink, strings.Join(got, "\n"))
+	if !slices.ContainsFunc(got, func(p string) bool { return strings.HasPrefix(p, decisionsDoc+": required document is missing") }) {
+		t.Errorf("want a problem about the untracked %s, got:\n%s", decisionsDoc, strings.Join(got, "\n"))
 	}
 }

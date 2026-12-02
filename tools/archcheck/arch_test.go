@@ -368,7 +368,7 @@ func TestVocabularyDetection(t *testing.T) {
 	}
 }
 
-// TestNoClientVocabulary enforces ADR 0018 over every tracked Go file
+// TestNoClientVocabulary enforces the no-client-knowledge rule over every tracked Go file
 // (identifiers and string literals), schema, example and DDL.
 func TestNoClientVocabulary(t *testing.T) {
 	root := repoRoot(t)

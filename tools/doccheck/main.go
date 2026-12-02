@@ -1,11 +1,13 @@
 // Command doccheck keeps the agent-facing documentation small and true.
 //
-// It fails when Markdown appears outside the allowed tree, when OpenSpec
-// capability specs or ADRs break their shape or byte/line budgets, when a
-// backticked repo path or a stable id (INV-n, FR-n, NFR-n, S-n, ADR NNNN)
-// does not resolve, when a Go comment carries a process id or doc path, when
-// an invariant has no test citing it, or when the shared skills symlink is
-// broken. Run it from the repository root; make check does.
+// It fails when Markdown appears outside the allowed tree, when the OpenSpec
+// capability specs break their shape, their 500-character requirement limit
+// or their byte budget, when AGENTS.md or the decision log outgrow their byte
+// budgets, when a retired home (ADR files, repo skills) comes back, when a
+// backticked repo path or a stable id (INV-n, FR-n, NFR-n, S-n) does not
+// resolve or a retired ADR number is cited, when a Go comment carries a
+// process id or doc path, or when an invariant has no test citing it. Run it
+// from the repository root; make check does.
 package main
 
 import (
@@ -39,7 +41,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "doccheck:", p)
 	}
 	if len(problems) > 0 {
-		fmt.Fprintf(os.Stderr, "doccheck: %d problem(s); the documentation rules are in AGENTS.md\n", len(problems))
+		fmt.Fprintf(os.Stderr, "doccheck: %d problem(s); the documentation rules are in tools/doccheck\n", len(problems))
 		os.Exit(1)
 	}
 }

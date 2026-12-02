@@ -1,7 +1,7 @@
 # lease-lifecycle
 
 ## Purpose
-One lease from submit to its end: replay, whole-need grants, release, drains, tombstones, long polls and lookup by request (ADR 0005).
+One lease from submit to its end: replay, whole-need grants, release, drains, tombstones, long polls and lookup by request.
 
 ## Requirements
 
@@ -16,6 +16,7 @@ A same-session submit with the same `request_id` and canonical body SHALL return
 #### Scenario: S-7 key reused in a new session (TestS7RequestIDReusedInNewSession)
 - **WHEN** a session expires with a draining lease and its key is submitted in a new session
 - **THEN** the old secret still reads the drain, the submit is a new lease, and a unit started from the old grant is denied at confirm
+- **AND** a client reuses a pending key in a newer session only after a confirmed `404 unknown_lease`
 
 ### Requirement: Whole-need grants (INV-5, FR-13)
 A grant SHALL charge CPU, memory and GPU in one transaction or none, so no nested acquisition can wait.

@@ -1,6 +1,6 @@
 # Acceptance tests: step 6 — read-only UI and period summaries
 
-Covers `ui.sock`, package `ui`, `GET /v1/summary?period=1h|24h|7d|30d` (contract 2.2.0), migration 0002 (`events_notable_time`), and `ui` layer constraints (ADR 0021).
+Covers `ui.sock`, package `ui`, `GET /v1/summary?period=1h|24h|7d|30d` (contract 2.2.0), migration 0002 (`events_notable_time`), and `ui` layer constraints.
 
 **The implementing run must not edit `acceptance/`.** If a test looks wrong, report it with evidence.
 
@@ -34,5 +34,14 @@ go test -race ./acceptance/step6/ -v
 1. Round 2. The headline is one named value with a typed state, tone and ordered parts, including the period suffix. `TestUIHeadlineHasSingleProducer` checks its view model and sole Go producer. `TestUIHeadlineUsesOneTemplatePath` checks the template consumes that value once in order.
 2. Round 2. `TestUIHeadlineWithZeroEligibleWait/just_unpaused` checks the paused headline before unpausing. `TestUIHeadlineRulesAndPrecedence/rule7_running_and_waiting_with_summary_suffix` checks the full order of the base clause, longest wait and period suffix.
 
-## Rules
-Pinned rules live in `.agents/skills/acceptance-tests/references/step6.md`.
+## Pinned rules
+Normative: `openspec/specs/observability-and-ui/spec.md` (FR-97, FR-99), `openspec/specs/wire-contract-and-admin/spec.md` (NFR-18) and the read-only UI entry of `openspec/decisions.md`.
+
+1. **Period query parameter.** The UI accepts only `GET /ui/` (default `24h`) and `GET /ui/?period=1h|24h|7d|30d`, plus `GET /ui/static/hostres.css` with no query string. Unknown, empty, repeated or invalid query parameters return a 400 HTML error page. Path-segment period URLs (`/ui/1h`, `/ui/7d`, `/ui/30d`, `/ui/24h`) return 404.
+2. **Socket isolation.** `ui.sock` lives in `$XDG_RUNTIME_DIR/hostres/` (0700), enforces same-UID peer credentials (403 HTML), phase-A and stop gates (503 HTML with `Retry-After`), a concurrency cap of 2 in-flight renders (503 HTML with `Retry-After`), and a 3 s render deadline. Non-`/ui/` paths return 404 without mutating state; non-GET methods on `/ui/...` return 405; non-empty bodies return 400.
+3. **Security headers and static markup.** Every `ui.sock` response sends `Content-Security-Policy` containing `default-src 'none'`, `script-src 'none'`, `style-src 'self'`, `frame-ancestors 'self'`, `form-action 'none'`; `X-Content-Type-Options: nosniff`; and `Cache-Control: no-store`. No HTML page contains `<script`, `<form`, `<input`, `<button`, `method=`, an `on*=` attribute or a `style=` attribute. Every `href` and `src` is relative and works under `http.StripPrefix("/hostres", ...)`.
+4. **Read-only guarantee.** `ui.New(read http.Handler, clk clock.Clock) http.Handler` calls only GET `/v1/health`, `/v1/status`, `/v1/metrics` and `/v1/summary?period=P`. Rendering never writes to SQLite (`PRAGMA data_version`, row counts and max sequences stay unchanged).
+5. **Headline tone classes and precedence.** Headline elements carry `headline-red`, `headline-amber` or `headline-green` alongside explicit severity words (`FAILING`, `STARTING`/`RECOVERING`, `ALERT`, `DEGRADED`, `WARNING`, `PAUSED`, `OK`), evaluated in strict order 1..7, with the non-zero period warning/alert suffix summed across `host`, `groups` and `other`.
+6. **Lenient UI decoding and unknown-format fallback.** `/v1/status` decoding in `ui` uses `contractv1.DecodeLenient` and renders whatever it yields while rejecting malformed or schema-broken replies across health, status, metrics and summary with `"hostres answered in a format this page does not know"`.
+7. **Summary math and caps.** Window `[now - P, now]` is inclusive on both ends on the wall clock. Terminal leases count by `ended_at`; rejected leases count in `leases` and `ended_by_reason` but are excluded from `wait_ms`. Percentiles are nearest-rank `v[ceil(p*n) - 1]` (median = p50). Query L uses `leases_ended` and Query E uses `events_notable_time` (migration 0002), with no full table scan.
+8. **Test seams on `daemon.Options` and `*daemon.Daemon`.** `Options.UIHandler http.Handler`, `(*Daemon).ReadHandler() http.Handler`, `Options.PeerUID *int` (optional peer UID override for 403 testing), `Options.SummaryMaxLeases int` and `Options.SummaryMaxEvents int` (optional positive cap overrides for AC-10).
