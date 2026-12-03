@@ -30,6 +30,7 @@ import (
 	"github.com/Shiftuia/hostres/adapters/inotify"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/daemon"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 	"github.com/Shiftuia/hostres/ui"
 )
@@ -40,8 +41,10 @@ const (
 	testHostID     = "testhost"
 	contractHeader = "Hostres-Contract"
 	contractValue  = "1.0"
-	livenessLimit  = 30 * time.Second
 )
+
+// livenessLimit only turns a hang into a failure; no outcome depends on it.
+var livenessLimit = livewait.Limit()
 
 var tenantTokens = map[string]string{
 	"client-a": strings.Repeat("fa", 16),
@@ -194,7 +197,7 @@ func (h *harness) uiSock() string     { return filepath.Join(h.cfg.SocketDir, "u
 
 func unixClient(path string) *http.Client {
 	return &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout: livenessLimit, // hang guard only
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var d net.Dialer

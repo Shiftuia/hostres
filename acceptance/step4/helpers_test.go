@@ -28,6 +28,7 @@ import (
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/daemon"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -37,8 +38,10 @@ const (
 	testHostID     = "testhost"
 	contractHeader = "Hostres-Contract"
 	contractValue  = "1.0"
-	callTimeout    = 10 * time.Second
 )
+
+// callTimeout bounds a harness call, Start or Stop in real time; it only turns a hang into a failure.
+var callTimeout = livewait.Limit()
 
 var errInjected = errors.New("injected commit failure (acceptance step 4)")
 

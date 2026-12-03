@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Shiftuia/hostres/clock"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 func TestRealClockMonotonicAndTimers(t *testing.T) {
@@ -28,7 +29,7 @@ func TestRealClockMonotonicAndTimers(t *testing.T) {
 	fut := c.TimerAt(c.Boot() + 20*time.Millisecond)
 	select {
 	case <-fut.C():
-	case <-time.After(time.Second):
+	case <-livewait.After():
 		t.Fatal("future TimerAt did not fire")
 	}
 	if b2 := c.Boot(); b2 < b1 {

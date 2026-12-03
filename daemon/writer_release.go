@@ -346,9 +346,9 @@ func (d *Daemon) handleConfirmLease(req writerReq) writerResp {
 			}
 			// 3. Reread slice directory identity and effective kernel limits in the answering writer turn.
 			cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
-			want := expectedSlicePropsForLease(leaseRow, d.cfg.MemMaxPct)
+			want, storedLimitsOK := expectedSlicePropsForLease(leaseRow, d.cfg.MemMaxPct)
 			prevCG := d.ws.leaseCgroupID[leaseRow.ID]
-			limitsOK := beforeErr == nil && cgBefore.valid &&
+			limitsOK := storedLimitsOK && beforeErr == nil && cgBefore.valid &&
 				(!prevCG.valid || !prevCG.replacedBy(cgBefore)) &&
 				sliceCgroupLimitsMatch(d.opts.CgroupFS, sliceName, want)
 			cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)

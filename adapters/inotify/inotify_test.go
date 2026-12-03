@@ -6,7 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
+
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 func TestWatcherModifyAndRemove(t *testing.T) {
@@ -38,14 +39,14 @@ func TestWatcherModifyAndRemove(t *testing.T) {
 		if ev.Path != "res.slice/cgroup.events" || ev.Removed {
 			t.Fatalf("got %+v, want modify event", ev)
 		}
-	case <-time.After(2 * time.Second):
+	case <-livewait.After():
 		t.Fatal("timed out waiting for modify event")
 	}
 
 	if err := os.Remove(f); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(2 * time.Second)
+	deadline := livewait.After()
 	for {
 		select {
 		case ev := <-w.Events():
@@ -86,7 +87,7 @@ func TestR6_4_RescanSignalOnOverflowAndFullChannel(t *testing.T) {
 	}
 	select {
 	case <-w.Rescan():
-	case <-time.After(2 * time.Second):
+	case <-livewait.After():
 		t.Fatal("expected Rescan signal when events channel was full")
 	}
 

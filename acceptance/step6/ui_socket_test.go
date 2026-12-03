@@ -27,6 +27,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/ui"
 )
 
@@ -82,12 +83,13 @@ func TestUISocketLifecycleAndGates(t *testing.T) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		must(t, cmd.Start())
 		done := make(chan runResult, 1)
-		go func() { done <- runResult{err: cmd.Wait()} }()
+		// Closed after the one result, so the cleanup does not wait out the bound once the SIGTERM check read it.
+		go func() { done <- runResult{err: cmd.Wait()}; close(done) }()
 		t.Cleanup(func() {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-livewait.After():
 			}
 		})
 

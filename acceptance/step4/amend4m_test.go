@@ -96,7 +96,7 @@ func TestRecoveredGPUOrphanReappearsDuringLaterOrphanRead(t *testing.T) {
 			t.Errorf("reclaim_done committed with %d charges for %s, want 1", n, unit)
 		}
 	}
-	eventually(t, callTimeout, "first steady-state pass clears B's charge", func() bool {
+	eventually(t, "first steady-state pass clears B's charge", func() bool {
 		return !h.orphanCharged(b)
 	})
 	ok2xx(t, h.heartbeat(g), "writer turn after the orphan inspection")
@@ -269,7 +269,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 			h.host.overflow() // request a fresh inspection after repairing the kernel limits
 			h.host.awaitCall(t, recheck, "GetUnitProperties", slice, true)
 			var confirmed reply
-			eventually(t, callTimeout, "confirm succeeds after fresh verification", func() bool {
+			eventually(t, "confirm succeeds after fresh verification", func() bool {
 				confirmed = h.confirm(id)
 				return confirmed.status == http.StatusOK
 			})
@@ -370,7 +370,7 @@ func TestCrashAfterReclaimBeforeOrphanReleaseKeepsGPUCharged(t *testing.T) {
 	epoch := h.epoch()
 	before := h.maxEventSeq()
 	startPhaseBRetry(t, h)
-	eventually(t, callTimeout, "reclaim_done committed before first steady-state release", func() bool {
+	eventually(t, "reclaim_done committed before first steady-state release", func() bool {
 		return phaseBCompleted(h, epoch)
 	})
 	if !h.orphanCharged(slice) {

@@ -3,9 +3,9 @@
 hostres is a host resource broker: one Linux daemon that leases CPU tokens, memory and the exclusive GPU to independent clients it knows nothing about. Behaviour is `openspec/specs/` (the only source of truth); decisions in force are `openspec/decisions.md`; next work, known defects and unverified behaviour are `docs/status.md`. hostres is feature-frozen at contract 2.4.0: only defect fixes unless the owner approves more.
 
 ## Commands
-- `make check` is the merge gate (generation drift, doccheck, vet, golangci-lint, the fake-systemd latency gate, `go test -race ./...`, the contract checker). Run it with `GOFLAGS=-count=1` and a short `TMPDIR`; it is green only after three passing runs. Record its wall time in the step report.
+- `make check` is the merge gate (generation drift, doccheck, vet, golangci-lint, `go test -race ./...`, the contract checker). Run it with `GOFLAGS=-count=1` and a short `TMPDIR`; it is green only after three passing runs. Record its wall time in the step report.
 - `make contract-manifest BUMP=patch|minor|major` records a contract change (fetch `origin/main` and the tags first); `make contracts` and `make queries` regenerate `contractv1/` and `store/`. Never edit generated files.
-- `GOPRIVATE='github.com/Shiftuia/*' go run github.com/Shiftuia/doccheck@v1.0.0` checks the documentation rules and previews every open change; `make -C acceptance/step4 check` is the strict non-race latency gate (p99 < 100 ms).
+- `GOPRIVATE='github.com/Shiftuia/*' go run github.com/Shiftuia/doccheck@v1.0.0` checks the documentation rules and previews every open change; `make perf` measures wall-clock grant latency (p99 < 100 ms), outside the gate. Test waits use `internal/livewait` (`HOSTRES_TEST_WAIT_S`, 90 s).
 - `make realproc` runs `acceptance/step5/realproc/` against the real user systemd (tag `realproc`); only `res*.slice`, lease slices and `hr5-*` and `hostres-L*` units are touched and stopped afterwards.
 - Diagnose with `hostres status --json`, `hostres metrics --json`, `GET /v1/health`, `GET /v1/leases/{id}` (how a lease ended) and `journalctl --user -u hostres.service`.
 

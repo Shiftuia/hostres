@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Shiftuia/hostres/clock"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 // Fake clock start: wall 2026-11-27T08:00:00Z, boot clock 1 h after boot.
@@ -242,7 +243,8 @@ func (c *fakeClock) awaitTimer(t testing.TB, since uint64, owner string, deadlin
 
 // livenessLimit bounds every wait for the system under test to make progress. It only turns a hang into a
 // failure. No outcome depends on it, because the fake clock does not move while such a wait is in progress.
-const livenessLimit = 60 * time.Second
+// It is the shared generous bound, so a slow success on a busy host is not a failure.
+var livenessLimit = livewait.Limit()
 
 // driver moves the fake clock for one client under test, which uses clk.as(clientOwner), in place of a
 // real-time pump (deterministic time). It advances only when the client is quiescent:

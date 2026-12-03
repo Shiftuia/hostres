@@ -13,6 +13,7 @@ import (
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -119,7 +120,7 @@ func TestR8_Principle1_DurableOrphansAndModeSwitch(t *testing.T) {
 	h.clk.Advance(time.Second)
 	h.mustStartCgroup()
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for {
 		if err := h.st.Read(context.Background(), func(tx store.Tx) error {
 			return tx.QueryRowContext(context.Background(),
@@ -160,7 +161,7 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 		// Remove slice while granted -> live reconcile recreates it and persists counters_lost=1.
 		h.host.removeSlice(slice, true)
 		_ = h.d.syncHostEvents(context.Background())
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(livewait.Limit())
 		for time.Now().Before(deadline) {
 			h.host.mu.Lock()
 			_, back := h.host.units[slice]

@@ -21,6 +21,7 @@ import (
 	godbus "github.com/godbus/dbus/v5"
 
 	"github.com/Shiftuia/hostres/daemon"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 func TestWrapDBusErrorUnitExists(t *testing.T) {
@@ -78,14 +79,14 @@ func TestR6_8_DisconnectMapsToErrManagerDisconnected(t *testing.T) {
 // mockDBusServer runs a minimal in-process D-Bus wire server over net.Pipe so we can test
 // adapters/systemd.Conn + go-systemd + godbus context cancellation semantics end to end.
 type mockDBusServer struct {
-	mu          sync.Mutex
-	calls       int
-	nextSerial  atomic.Uint32
-	onMethod    func(member string, body []any) (replyBody []any, hold bool)
-	conns       []net.Conn
-	calledCh    chan string
-	closedCh    chan struct{}
-	closeOnce   sync.Once
+	mu         sync.Mutex
+	calls      int
+	nextSerial atomic.Uint32
+	onMethod   func(member string, body []any) (replyBody []any, hold bool)
+	conns      []net.Conn
+	calledCh   chan string
+	closedCh   chan struct{}
+	closeOnce  sync.Once
 }
 
 func newMockDBusServer(t *testing.T, onMethod func(member string, body []any) ([]any, bool)) *Conn {
@@ -330,7 +331,7 @@ func TestSystemdAdapterHonoursCtx(t *testing.T) {
 				if errors.Is(err, daemon.ErrManagerDisconnected) {
 					t.Fatalf("%s wrongly treated timeout as ErrManagerDisconnected: %v", name, err)
 				}
-			case <-time.After(2 * time.Second):
+			case <-livewait.After():
 				t.Fatalf("%s did not unblock on ctx expiry", name)
 			}
 		}

@@ -37,9 +37,10 @@ const (
 	testHostID     = "testhost"
 	contractHeader = "Hostres-Contract"
 	contractValue  = "1.0"
-	// callTimeout bounds a harness call, Start or Stop in real time. It is a hang guard only (step 3j audit).
-	callTimeout = livenessLimit
 )
+
+// callTimeout bounds a harness call, Start or Stop in real time. It is a hang guard only.
+var callTimeout = livenessLimit
 
 var errInjected = errors.New("injected commit failure (acceptance step 3)")
 

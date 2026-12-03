@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Shiftuia/hostres/client"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 // rawStreamServer answers every request on a unix socket by reading the request head and then calling
@@ -63,7 +63,7 @@ func streamEnd(t *testing.T, opts client.Options) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	evs, errs := c.Events(ctx, client.Cursor{})
 	for range evs {

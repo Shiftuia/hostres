@@ -31,7 +31,9 @@ func (d *Daemon) captureSnapshotFromDataTx(
 	waitsByLease map[string]map[enum.WaitReason]int64,
 	nowBootMs int64,
 ) (*readSnapshot, error) {
-	d.refreshAlertsFromData(ctx, tx, ws, activeLeases, waitsByLease, nowBootMs)
+	if err := d.refreshAlertsFromData(ctx, tx, ws, activeLeases, waitsByLease, nowBootMs); err != nil {
+		return nil, err
+	}
 	holders := make(map[string]string, len(activeLeases))
 	missingHolder := false
 	for _, l := range activeLeases {

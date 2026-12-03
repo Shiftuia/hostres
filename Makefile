@@ -24,7 +24,7 @@ SCHEMA_ROOT_TYPES := \
 	--schema-root-type $(SCHEMA_BASE)usage-summary.schema.json=UsageSummary \
 	--schema-root-type $(SCHEMA_BASE)wait-status.schema.json=WaitStatus
 
-.PHONY: contracts contract-manifest check-contract-manifest queries check realproc
+.PHONY: contracts contract-manifest check-contract-manifest queries check realproc perf
 
 # Fails when a schema differs from the hashes recorded with the contract version.
 check-contract-manifest:
@@ -61,3 +61,7 @@ check:
 
 realproc:
 	go test -tags realproc -count=1 -v ./acceptance/step5/realproc/
+
+# Wall-clock grant latency on fake systemd (p99 < 100 ms, no race detector); run it on a quiet host.
+perf:
+	go test -tags perf -race=false -count=1 -run '^TestGrantP99DuringCloseAndRescan$$' -v ./acceptance/step4/

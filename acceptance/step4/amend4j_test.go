@@ -212,7 +212,7 @@ func TestPinnedPlacementCannotCrossReverification(t *testing.T) {
 			}
 			if !gate.writer {
 				t.Error("placement sampled outside the writer turn")
-				eventually(t, livenessLimit, "replacement verified while the old placement is in flight", reverified)
+				eventually(t, "replacement verified while the old placement is in flight", reverified)
 				changed = true
 			}
 			resume()
@@ -224,7 +224,7 @@ func TestPinnedPlacementCannotCrossReverification(t *testing.T) {
 			} else if r.code() != "daemon_recovering" && r.code() != "not_placed" {
 				t.Fatalf("confirm during replacement = %v", r)
 			}
-			eventually(t, callTimeout, "verification of the replacement inode", reverified)
+			eventually(t, "verification of the replacement inode", reverified)
 			wantErr(t, h.confirm(id), "not_placed")
 			if (changed || r.status != http.StatusOK || replay) && h.getLease(f, id)["confirmed_at"] != confirmed {
 				t.Error("confirm changed the previously recorded placement timestamp")
@@ -265,7 +265,7 @@ func TestPhaseBWaitsForDirtySliceVerification(t *testing.T) {
 	ok2xx(t, h.heartbeat(f), "heartbeat during recovery inspection")
 	retryMark := h.clk.mark()
 	resumeOther()
-	eventually(t, callTimeout, "inspection of the replacement", func() bool {
+	eventually(t, "inspection of the replacement", func() bool {
 		if len(h.host.callsSince(mark, "GetUnitProperties", slice)) != 0 {
 			return true
 		}
@@ -383,7 +383,7 @@ func TestLargeInspectionsCommitAcrossTurns(t *testing.T) {
 					t.Errorf("slices_kept = %d, want %d", n, leases)
 				}
 			}
-			eventually(t, callTimeout, "warning for every inspected lease", func() bool {
+			eventually(t, "warning for every inspected lease", func() bool {
 				return h.dbInt(warnings) == leases
 			})
 		})

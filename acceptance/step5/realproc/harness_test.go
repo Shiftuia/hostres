@@ -35,10 +35,11 @@ import (
 	"github.com/Shiftuia/hostres/adapters/systemd"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/daemon"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
-const wait = 45 * time.Second // hang guard for real-systemd steps
+var wait = livewait.Limit() // hang guard for real-systemd steps
 
 var (
 	hostresBin string
@@ -101,7 +102,7 @@ func preflight() (skip string, err error) {
 		_ = conn.Close()
 		return "", errors.New("a hostres daemon is serving $XDG_RUNTIME_DIR/hostres; both would manage res.slice")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	conn, err := systemd.DialUser(ctx)
 	if err != nil {

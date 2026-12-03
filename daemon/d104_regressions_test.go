@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -66,7 +67,7 @@ func TestD104_CloseFinishesAfterClientDisconnects(t *testing.T) {
 	}
 
 	// No clock moves, so no steady-state tick can finish the leases: only the close itself can.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for {
 		var ended int
 		if err := h.st.Read(context.Background(), func(tx store.Tx) error {

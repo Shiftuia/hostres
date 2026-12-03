@@ -227,9 +227,12 @@ func computeExpectedSliceProps(cpuTokens int, memMiB int64, memMaxPct int) expec
 	}
 }
 
-// expectedSlicePropsForLease derives expected slice properties from the committed limits
-// stored on a granted/draining lease so reclaim always enforces the ceiling it advertises.
-func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSliceProps {
+// expectedSlicePropsForLease derives expected slice properties from the committed limits stored on a
+// granted/draining lease so reclaim always enforces the ceiling it advertises. storedLimitsOK is false
+// when the lease carries memory but its stored limits are missing, which cannot happen on a lease
+// committed by this codebase; the caller must then never use props to correct the slice and must raise
+// an enforcement_error instead of silently re-deriving a ceiling from the live mem_max_pct.
+func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) (props expectedSliceProps, storedLimitsOK bool) {
 	cw := uint64(policy.CPUWeight(int(l.CpuTokens)))
 	if l.CpuWeight.Valid && l.CpuWeight.Int64 >= 1 {
 		cw = uint64(l.CpuWeight.Int64)
@@ -237,12 +240,14 @@ func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSl
 	var mhMiB, mmMiB int64
 	mhBytes := systemdUnsetUint64 // MemoryHigh is always unlimited; MemoryMax is the hard ceiling, so overflow fails fast instead of stalling.
 	mmBytes := systemdUnsetUint64
-	if l.MemHighMib.Valid && l.MemMaxMib.Valid && l.MemHighMib.Int64 > 0 {
+	storedLimitsOK = true
+	switch {
+	case l.MemHighMib.Valid && l.MemMaxMib.Valid && l.MemHighMib.Int64 > 0:
 		mhMiB = l.MemHighMib.Int64
 		mmMiB = l.MemMaxMib.Int64
 		mmBytes = uint64(mmMiB) * mibBytes
-	} else if l.MemMib > 0 {
-		return computeExpectedSliceProps(int(l.CpuTokens), l.MemMib, fallbackMemMaxPct)
+	case l.MemMib > 0:
+		return computeExpectedSliceProps(int(l.CpuTokens), l.MemMib, fallbackMemMaxPct), false
 	}
 	return expectedSliceProps{
 		cpuWeight:   cw,
@@ -256,7 +261,7 @@ func expectedSlicePropsForLease(l store.Lease, fallbackMemMaxPct int) expectedSl
 			{Name: "MemoryMax", Value: mmBytes},
 			{Name: "MemorySwapMax", Value: leaseSliceSwapMax},
 		},
-	}
+	}, storedLimitsOK
 }
 
 // readFileBounded reads at most maxBytes from path in fsys without unbounded allocation.
@@ -436,19 +441,27 @@ func (c *cgroupDirCursor) step(cgFS fs.FS, maxEntries int) (names []string, done
 	return names, false, nil
 }
 
-// statCgroupIdentity reads the cgroup directory's identity (kernfs dev/ino on Linux).
+// statCgroupIdentity reads the cgroup directory's identity (kernfs dev/ino on Linux). It opens the
+// directory itself, never a file inside it, so a directory-level read error surfaces as this call's
+// error instead of a stale identity; it prefers fs.StatFS when cgFS implements it.
 func statCgroupIdentity(cgFS fs.FS, sliceName string) (cgroupIdentity, error) {
 	dir := sliceRelPath(sliceName)
 	if dir == "" || cgFS == nil {
 		return cgroupIdentity{}, errors.New("invalid slice name or nil CgroupFS")
 	}
-	fi, err := fs.Stat(cgFS, dir)
+	f, err := cgFS.Open(dir)
 	if err != nil {
-		// Fall back to statting cgroup.events if MapFS only contains file entries without explicit dirs.
-		fi, err = fs.Stat(cgFS, dir+"/cgroup.events")
-		if err != nil {
-			return cgroupIdentity{}, err
-		}
+		return cgroupIdentity{}, err
+	}
+	defer func() { _ = f.Close() }()
+	var fi fs.FileInfo
+	if sf, ok := cgFS.(fs.StatFS); ok {
+		fi, err = sf.Stat(dir)
+	} else {
+		fi, err = f.Stat()
+	}
+	if err != nil {
+		return cgroupIdentity{}, err
 	}
 	id := cgroupIdentity{valid: true, path: dir}
 	switch st := fi.Sys().(type) {

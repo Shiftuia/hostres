@@ -43,7 +43,7 @@ func (d *Daemon) inspectUnleased(kind writerCmdKind, names []string) bool {
 // inspectLeasePropsDBus reads one lease's D-Bus properties without modifying systemd state.
 func (d *Daemon) inspectLeasePropsDBus(l store.Lease) leaseHint {
 	sliceName := leaseSliceName(enum.Class(l.Class), l.ID)
-	want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
+	want, storedLimitsOK := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
 	inspCtx, _, rel := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 	props, perr := d.opts.Systemd.GetUnitProperties(inspCtx, sliceName)
 	rel()
@@ -57,7 +57,7 @@ func (d *Daemon) inspectLeasePropsDBus(l store.Lease) leaseHint {
 		leaseID:     l.ID,
 		sliceName:   sliceName,
 		dbusActive:  sliceLoadedAndActive(props),
-		dbusPropsOK: sliceMatchesProps(props, want),
+		dbusPropsOK: storedLimitsOK && sliceMatchesProps(props, want),
 	}
 }
 
@@ -92,7 +92,8 @@ func (d *Daemon) inspectChargedLeaseDBus(
 	allowCorrect bool,
 ) (hint leaseHint, fatalOrDBusDown bool) {
 	sliceName := leaseSliceName(enum.Class(l.Class), l.ID)
-	want := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
+	want, storedLimitsOK := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
+	allowCorrect = allowCorrect && storedLimitsOK
 	genBefore, rgenSlice := d.sliceGen(sliceName)
 	hint = leaseHint{
 		leaseID:   l.ID,

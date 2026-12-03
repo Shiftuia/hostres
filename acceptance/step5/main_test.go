@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 const (
@@ -380,7 +382,7 @@ func payload(rawSpec string) int {
 	}
 	trapped := false
 	if spec.Wait != "" {
-		deadline := time.Now().Add(90 * time.Second) // never outlive a broken test
+		deadline := time.Now().Add(livewait.Limit()) // never outlive a broken test
 		for {
 			if _, err := os.Stat(spec.Wait); err == nil {
 				break

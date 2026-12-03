@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -38,7 +39,7 @@ func TestD102_RepairedLimitsClearEnforcementFailed(t *testing.T) {
 	}
 	awaitFailed := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(livewait.Limit())
 		for {
 			var got int
 			if err := h.st.Read(context.Background(), func(tx store.Tx) error {
@@ -67,7 +68,7 @@ func TestD102_RepairedLimitsClearEnforcementFailed(t *testing.T) {
 	setWeight(200, nil)
 	h.d.runPeriodicReinspectOnce()
 	awaitFailed(0)
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for {
 		code, body := h.confirmLeaseJSON(lid)
 		if code == http.StatusOK {

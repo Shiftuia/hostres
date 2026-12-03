@@ -12,6 +12,7 @@ import (
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -155,7 +156,7 @@ func TestR9_AbortedPrepDurableOwnership(t *testing.T) {
 	close(stopResume)
 	<-subDone
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		if err := h.st.Read(context.Background(), func(tx store.Tx) error {
 			return tx.QueryRowContext(context.Background(),

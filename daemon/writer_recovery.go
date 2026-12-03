@@ -34,7 +34,8 @@ func (d *Daemon) verifyLease(ctx context.Context, l store.Lease, h leaseHint) wr
 		}
 		return unusable
 	}
-	limitsOK := sliceCgroupLimitsMatch(d.opts.CgroupFS, h.sliceName, expectedSlicePropsForLease(l, d.cfg.MemMaxPct))
+	want, storedLimitsOK := expectedSlicePropsForLease(l, d.cfg.MemMaxPct)
+	limitsOK := storedLimitsOK && sliceCgroupLimitsMatch(d.opts.CgroupFS, h.sliceName, want)
 	cgCheck, checkErr := statCgroupIdentity(d.opts.CgroupFS, h.sliceName)
 	if checkErr != nil || !cgCheck.valid || pc.cgBefore.replacedBy(cgCheck) {
 		return unusable

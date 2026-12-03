@@ -23,15 +23,17 @@ import (
 	"github.com/Shiftuia/hostres/adapters/pidfd"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/daemon"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
 const (
 	modulePath = "github.com/Shiftuia/hostres"
 	testHostID = "testhost"
-	// livenessLimit only turns a hang into a failure. No outcome depends on it.
-	livenessLimit = 60 * time.Second
 )
+
+// livenessLimit only turns a hang into a failure. No outcome depends on it.
+var livenessLimit = livewait.Limit()
 
 var clientAToken = strings.Repeat("fa", 16)
 var clientCToken = strings.Repeat("7a", 16)
@@ -201,16 +203,10 @@ func (h *harness) restoreDBus() {
 	})
 }
 
-// eventually polls a monotone condition; livenessLimit is only a hang guard.
+// eventually polls a monotone condition; the liveness bound is only a hang guard.
 func eventually(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(livenessLimit)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("not reached within %v: %s", livenessLimit, what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	livewait.Until(t, what, cond)
 }
 
 // ---- HTTP ----

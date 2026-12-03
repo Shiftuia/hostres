@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Shiftuia/hostres/client"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 func cancelledLeaseJSON() []byte {
@@ -80,7 +80,7 @@ func TestLeaseWatchFollowsLeaseToTerminalView(t *testing.T) {
 	}))
 	l := openQueuedLease(t, ep)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	var got []contractv1.LeaseView
 	for v := range l.Watch(ctx) {
@@ -141,7 +141,7 @@ func TestLeaseWatchStopsWhenContextEnds(t *testing.T) {
 	ch := l.Watch(ctx)
 	select {
 	case <-polling:
-	case <-time.After(5 * time.Second):
+	case <-livewait.After():
 		t.Fatal("Watch never started its long-poll")
 	}
 	cancel()
@@ -150,7 +150,7 @@ func TestLeaseWatchStopsWhenContextEnds(t *testing.T) {
 		if ok {
 			t.Fatalf("Watch delivered %+v after cancel, want a closed channel", v)
 		}
-	case <-time.After(5 * time.Second):
+	case <-livewait.After():
 		t.Fatal("Watch did not close after ctx cancel")
 	}
 	if l.View().State != contractv1.LeaseStateQueued {

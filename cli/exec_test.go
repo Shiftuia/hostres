@@ -15,6 +15,7 @@ import (
 
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 func TestCheckInherited(t *testing.T) {
@@ -292,11 +293,11 @@ func TestR6_19_ExecConfirmDeadlineExits69(t *testing.T) {
 	// Wait for the first connection to be accepted, then step the fake clock until Exec exits.
 	select {
 	case <-accepted:
-	case <-time.After(2 * time.Second):
+	case <-livewait.After():
 		t.Fatal("timed out waiting for client dial")
 	}
 
-	deadline := time.After(5 * time.Second)
+	deadline := livewait.After()
 	for {
 		select {
 		case code := <-codeCh:

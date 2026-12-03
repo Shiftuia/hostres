@@ -22,6 +22,7 @@ import (
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -551,7 +552,7 @@ func (h *r6Harness) startCgroup(waitPhaseB bool) error {
 
 func (h *r6Harness) waitPhaseBDone() {
 	h.t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		if snap := h.d.snap.Load(); snap != nil && !snap.recovering {
 			return
@@ -621,7 +622,7 @@ func (h *r6Harness) openClient(ttlS int) (string, string) {
 
 func (h *r6Harness) awaitLeaseState(secret, id, want string) map[string]any {
 	h.t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		code, m := h.getLeaseJSON(secret, id)
 		if code == http.StatusOK && m["state"] == want {
@@ -714,7 +715,7 @@ func TestR6_2_PopulatedLeftoverNotAdopted(t *testing.T) {
 	h.releaseLeaseJSON(sec, l1["lease_id"].(string), "success")
 
 	// Wait for L2's failed prep to settle: MUST stay queued (enforcement_unavailable), NOT granted, NOT stopped.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		_, cur := h.getLeaseJSON(sec, l2ID)
 		if cur["state"] == "granted" {
@@ -856,7 +857,7 @@ func TestR6_4_PeriodicReinspectAndWatcherRescan(t *testing.T) {
 		h.host.mu.Unlock()
 		h.d.triggerReconcile()
 
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(livewait.Limit())
 		for time.Now().Before(deadline) {
 			if c, _ := h.confirmLeaseJSON(lid); c == http.StatusOK {
 				return
@@ -900,7 +901,7 @@ func TestR6_5_StopUnitModeFailAndConsistsOf(t *testing.T) {
 	h.host.mu.Unlock()
 	h.releaseLeaseJSON(sec, lid, "success")
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		h.host.mu.Lock()
 		ok := slices.Contains(h.host.stoppedSlices, slice)
@@ -1039,7 +1040,7 @@ func TestR6_8_CrashOnlyOnDisconnectAndManagerIdentityChange(t *testing.T) {
 			if !errors.Is(err, ErrManagerDisconnected) {
 				t.Fatalf("Fatal() = %v, want ErrManagerDisconnected", err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-livewait.After():
 			t.Fatal("timed out waiting for Fatal() on disconnect")
 		}
 		hl := h.d.buildHealth()
@@ -1061,7 +1062,7 @@ func TestR6_8_CrashOnlyOnDisconnectAndManagerIdentityChange(t *testing.T) {
 			if !strings.Contains(err.Error(), "manager identity changed") {
 				t.Fatalf("Fatal() = %v, want manager identity changed", err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-livewait.After():
 			t.Fatal("timed out waiting for Fatal() on manager identity change")
 		}
 		if hl := h.d.buildHealth(); hl.Status != contractv1.HealthStatusFailing {
@@ -1213,12 +1214,12 @@ func TestR6_11_SingleTenSecondPrepDeadlineAndDetachedCleanup(t *testing.T) {
 		if code != http.StatusCreated {
 			t.Fatalf("submit status = %d, want 201", code)
 		}
-	case <-time.After(2 * time.Second):
+	case <-livewait.After():
 		t.Fatal("submit reply waited past 10 s total deadline or blocked on cleanup StopUnit")
 	}
 	select {
 	case <-stopEntered:
-	case <-time.After(2 * time.Second):
+	case <-livewait.After():
 		t.Fatal("detached cleanup StopUnit was not enqueued")
 	}
 }
@@ -1368,7 +1369,7 @@ func TestR6_14_SlowHostReadsDoNotBlockWriter(t *testing.T) {
 	h.clk.Advance(30 * time.Second)
 	select {
 	case <-scanEntered:
-	case <-time.After(2 * time.Second):
+	case <-livewait.After():
 		t.Fatal("GPU scan did not start")
 	}
 
@@ -1383,7 +1384,7 @@ func TestR6_14_SlowHostReadsDoNotBlockWriter(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("heartbeat while GPU scan blocked = %d, want 200", code)
 		}
-	case <-time.After(2 * time.Second):
+	case <-livewait.After():
 		t.Fatal("writer heartbeat was blocked by slow ProcFS GPU scan!")
 	}
 }
@@ -1436,7 +1437,7 @@ func TestR6_15_ReceiptFromSurvivingCounters(t *testing.T) {
 		// Remove slice while granted -> live reconcile recreates it and marks counters lost.
 		h.host.removeSlice(slice, true)
 		_ = h.d.syncHostEvents(context.Background())
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(livewait.Limit())
 		for time.Now().Before(deadline) {
 			h.host.mu.Lock()
 			_, back := h.host.units[slice]
@@ -1545,7 +1546,7 @@ func TestR6_20_FailedPrepRunsCleanupPass(t *testing.T) {
 	slice := leaseSliceName(enum.ClassWork, lv["lease_id"].(string))
 
 	// Cleanup pass MUST stop the leftover empty slice!
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		h.host.mu.Lock()
 		stopped := slices.Contains(h.host.stoppedSlices, slice)

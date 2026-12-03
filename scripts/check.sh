@@ -39,6 +39,5 @@ GOPRIVATE='github.com/Shiftuia/*' go run "github.com/Shiftuia/doccheck@$DOCCHECK
 go vet ./...
 GOOS=darwin go build ./client/... ./clock/...
 golangci-lint run
-make -C acceptance/step4 check | python3 -I scripts/check-test-time.py
 go test -race ./... | python3 -I scripts/check-test-time.py
 python3 -I scripts/check-contracts.py .

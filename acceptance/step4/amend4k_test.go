@@ -38,12 +38,12 @@ func TestPhaseBCompletesAfterWatcherOverflow(t *testing.T) {
 	resume()
 
 	retry := h.clk.Boot() + 5*time.Second
-	eventually(t, callTimeout, "reclaim_done or a retry after the overflow", func() bool {
+	eventually(t, "reclaim_done or a retry after the overflow", func() bool {
 		return phaseBCompleted(h, epoch) || phaseBRetryArmed(h, retry)
 	})
 	if !phaseBCompleted(h, epoch) {
 		h.clk.Advance(5 * time.Second)
-		eventually(t, callTimeout, "reclaim_done after the overflow retry", func() bool { return phaseBCompleted(h, epoch) })
+		eventually(t, "reclaim_done after the overflow retry", func() bool { return phaseBCompleted(h, epoch) })
 	}
 	reclaimed := h.awaitPhaseB()
 	if n := num(t, reclaimed, "payload", "slices_kept"); n != 1 {
@@ -150,12 +150,12 @@ func TestEmptyWatchHintSurvivesReleaseTurn(t *testing.T) {
 	// empty hint. Otherwise the hint waits in the writer mailbox behind release.
 	watcher.ch <- daemon.CgroupEvent{Path: "test-marker"}
 	mailbox := reflect.ValueOf(h.d).Elem().FieldByName("cmdCh")
-	eventually(t, callTimeout, "empty hint dispatched while release is still blocked", func() bool {
+	eventually(t, "empty hint dispatched while release is still blocked", func() bool {
 		return len(watcher.ch) == 0 || mailbox.Len() > 0
 	})
 	resume()
 	wantState(t, recv(t, done, "release").obj, "draining", "client_release")
-	eventually(t, callTimeout, "drain completed from the empty notification alone", func() bool {
+	eventually(t, "drain completed from the empty notification alone", func() bool {
 		return h.dbString("SELECT state FROM leases WHERE id = ?", id) == "released"
 	})
 	h.awaitState(v, str(t, next, "lease_id"), "granted")
@@ -221,7 +221,7 @@ func TestPhaseBRejectsPropertiesOfReplacedSlice(t *testing.T) {
 	h.host.setFailSet(true)
 	resume()
 
-	eventually(t, callTimeout, "phase B retries mismatched limits or finishes", func() bool {
+	eventually(t, "phase B retries mismatched limits or finishes", func() bool {
 		return phaseBCompleted(h, epoch) || phaseBRetryArmed(h, h.clk.Boot()+5*time.Second)
 	})
 	if phaseBCompleted(h, epoch) || h.verifiedInThisStart(id) {
@@ -366,14 +366,14 @@ func TestPreparationCleanupRetrySurvivesFullStopBacklog(t *testing.T) {
 	resumeFirst()
 	last := leaseSlice("work", fillers[len(fillers)-1])
 	retried := func() bool { return len(h.host.callsSince(mark, "StopUnit", slice)) != 0 }
-	eventually(t, callTimeout, "cleanup retried or the stop backlog drained", func() bool {
+	eventually(t, "cleanup retried or the stop backlog drained", func() bool {
 		return retried() || len(h.host.callsSince(mark, "StopUnit", last)) != 0
 	})
 	if !retried() {
 		// Permit a cancellable retry on the existing fake-clock backoff.
 		h.clk.Advance(5 * time.Second)
 	}
-	eventually(t, callTimeout, "second StopUnit for the empty replacement", retried)
+	eventually(t, "second StopUnit for the empty replacement", retried)
 	h.wantCapacityCharge(4, 1024, id)
 	resumeSecond()
 	h.host.awaitStopped(t, mark, slice)

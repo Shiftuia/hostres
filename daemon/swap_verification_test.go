@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 func TestLeaseGrantRejectsIneffectiveSwapLimit(t *testing.T) {
@@ -209,7 +210,7 @@ func grantSwapTestLease(t *testing.T, h *r6Harness) (string, string) {
 
 func reconcileSwapTestSlice(t *testing.T, h *r6Harness) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	h.host.signalRescan()
 	if err := h.d.syncHostEvents(ctx); err != nil {

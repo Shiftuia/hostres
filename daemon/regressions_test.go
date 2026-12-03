@@ -28,6 +28,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -150,7 +151,7 @@ func (h *regHarness) start() {
 	if h.mutateD != nil {
 		h.mutateD(d)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	if err := d.Start(ctx); err != nil {
 		h.t.Fatalf("daemon.Start: %v", err)
@@ -160,7 +161,7 @@ func (h *regHarness) start() {
 
 func (h *regHarness) stop() {
 	if h.d != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 		_ = h.d.Stop(ctx)
 		cancel()
 		h.d = nil
@@ -188,7 +189,7 @@ func (h *regHarness) reboot(downtime time.Duration) {
 
 func (h *regHarness) doRaw(isAdmin bool, method, path, secret string, body []byte, contractVerHeader string) (int, []byte) {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	var rd io.Reader
 	if body != nil {
@@ -563,7 +564,7 @@ func (h *regHarness) awaitFatal(message string) {
 		if err == nil || !strings.Contains(err.Error(), message) {
 			h.t.Fatalf("fatal error = %v, want %q", err, message)
 		}
-	case <-time.After(3 * time.Second):
+	case <-livewait.After():
 		h.t.Fatal("timed out waiting for fatal writer error")
 	}
 }
@@ -847,7 +848,7 @@ func TestR4_13_SSEPagedCatchUpAndSlowSubscriberDrop(t *testing.T) {
 	}
 
 	// Normal subscriber reads all pages seamlessly in strict seq order.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://hostres/v1/events?since=0", nil)
 	req.Header.Set(contractHdr, contractVal)
@@ -932,7 +933,7 @@ func TestR4_13_SSEPagedCatchUpAndSlowSubscriberDrop(t *testing.T) {
 		t.Fatalf("expected server SSE write deadline error, got %v", dropErr)
 	}
 
-	_ = rawConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = rawConn.SetReadDeadline(time.Now().Add(livewait.Limit()))
 	var drained bytes.Buffer
 	buf := make([]byte, 16*1024)
 	var readErr error
@@ -1385,7 +1386,7 @@ func TestR4_25_SSEPreservesExactLargeIntegers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://hostres/v1/events?since=0", nil)
 	req.Header.Set(contractHdr, contractVal)

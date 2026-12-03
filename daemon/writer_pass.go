@@ -389,7 +389,7 @@ func (d *Daemon) refreshAlertsFromData(
 	activeLeases []store.Lease,
 	waitsByLease map[string]map[enum.WaitReason]int64,
 	nowBootMs int64,
-) {
+) error {
 	prevGrantedAlerts := ws.grantedAlerts
 	prevDrainingAlerts := ws.drainingAlerts
 	prevStrayOrigins := ws.strayOrigins
@@ -465,7 +465,11 @@ func (d *Daemon) refreshAlertsFromData(
 				}
 				if killed, ok := prevStraysKilled[l.ID]; ok {
 					ws.straysKilled[l.ID] = killed
-				} else if killed, kerr := straysAlreadyKilledTx(ctx, tx, l.ID); kerr == nil {
+				} else {
+					killed, kerr := straysAlreadyKilledTx(ctx, tx, l.ID)
+					if kerr != nil {
+						return kerr
+					}
 					ws.straysKilled[l.ID] = killed
 				}
 			}
@@ -475,7 +479,10 @@ func (d *Daemon) refreshAlertsFromData(
 			if existing, ok := prevDrainingAlerts[l.ID]; ok {
 				ws.drainingAlerts[l.ID] = existing
 			} else {
-				drainAtMs := loadDrainingStartWallMs(ctx, tx, l.ID, l.GrantedAtMs.Int64)
+				drainAtMs, derr := loadDrainingStartWallMs(ctx, tx, l.ID, l.GrantedAtMs.Int64)
+				if derr != nil {
+					return derr
+				}
 				ws.drainingAlerts[l.ID] = drainingAlertInfo{
 					alertOriginBootMs: nowBootMs,
 					drainStartWallMs:  drainAtMs,
@@ -492,4 +499,5 @@ func (d *Daemon) refreshAlertsFromData(
 		// Start the 10 s periodic re-inspection window from when the first charged lease appears.
 		ws.lastPeriodicReinspectBootMs = nowBootMs
 	}
+	return nil
 }

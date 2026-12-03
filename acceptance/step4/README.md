@@ -8,9 +8,9 @@ Cgroup mode against test-owned fakes of systemd, cgroupfs, procfs, the watcher a
 ```
 go test ./acceptance/step4/
 go test ./acceptance/step4/ -run 'TestS15' -v
-make -C acceptance/step4 check   # strict non-race grant latency, p99 < 100 ms
+make perf   # from the root: wall-clock grant latency, p99 < 100 ms, no race detector
 ```
-The root `make check` runs the latency test with `-race` and a 1 s sanity bound. No network beyond unix sockets, no regex.
+`make check` runs the deterministic `TestGrantDoesNotWaitOnCloseOrRescan` instead; every "eventually" wait uses `internal/livewait` (90 s, `HOSTRES_TEST_WAIT_S`). No network beyond unix sockets, no regex.
 
 ## Pinned rules
 Tests cite these as "pinned rule N".

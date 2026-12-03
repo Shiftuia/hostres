@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptrace"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,36 +15,30 @@ func onRequestWritten(signal func()) context.Context {
 	return httptrace.WithClientTrace(context.Background(), trace)
 }
 
-// Each grant starts with a close request on the wire and a live cgroup
-// rescan awaiting D-Bus properties. The grant's HTTP write releases the
-// property reply. No synthetic sleep or fake-clock time enters the measurement.
-func TestGrantP99DuringCloseAndRescan(t *testing.T) {
+// TestGrantDoesNotWaitOnCloseOrRescan is the deterministic half of the grant latency budget: with a session
+// close on the wire and a live cgroup rescan held inside its D-Bus property read, every fitting request is
+// granted before that read returns and with the fake clock still, so a grant never queues behind another
+// request's host calls. The wall-clock p99 is TestGrantP99DuringCloseAndRescan, in `make perf`.
+func TestGrantDoesNotWaitOnCloseOrRescan(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("client-a", 600)
 	sentinel := h.acquire(f, leaseReq("scan", "work", 1, 0, "none"))
 	unit := str(t, sentinel, "grant", "slice")
-	const samples = 100
-	var times []time.Duration
-	for i := range samples {
+	boot := h.clk.Boot()
+	for i := range 5 {
 		closer := h.open("client-b", 600)
 		h.acquire(closer, leaseReq("closing", "work", 1, 0, "none"))
-		request := leaseReq(fmt.Sprint(i), "work", 1, 0, "none")
-		times = append(times, grantDuringCloseAndRescan(t, h, unit, f, closer, request))
+		grantDuringCloseAndRescan(t, h, unit, f, closer, leaseReq(fmt.Sprint(i), "work", 1, 0, "none"), true)
 	}
-	slices.Sort(times)
-	p99 := times[98] // nearest rank, ceil(0.99 * 100)
-	budget := 100 * time.Millisecond
-	if raceEnabled {
-		// Use the 1 s real-systemd budget as a sanity bound under instrumentation.
-		budget = time.Second
-	}
-	t.Logf("%d end-to-end grants, p99 %s (race=%t, limit <%s)", samples, p99, raceEnabled, budget)
-	if p99 >= budget {
-		t.Errorf("grant p99 = %s, want <%s (race=%t)", p99, budget, raceEnabled)
+	if got := h.clk.Boot(); got != boot {
+		t.Fatalf("the boot clock moved %s during the grants, want none", got-boot)
 	}
 }
 
-func grantDuringCloseAndRescan(t *testing.T, h *harness, unit string, f, closer sess, request map[string]any) time.Duration {
+// grantDuringCloseAndRescan grants request while closer's close is on the wire and a live rescan waits in
+// GetUnitProperties of unit, and returns the grant's end-to-end time. The property read is released when the
+// grant request is written, or, with holdRescan, only after the grant has been answered.
+func grantDuringCloseAndRescan(t *testing.T, h *harness, unit string, f, closer sess, request map[string]any, holdRescan bool) time.Duration {
 	t.Helper()
 	gate := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(gate) })
@@ -70,7 +63,11 @@ func grantDuringCloseAndRescan(t *testing.T, h *harness, unit string, f, closer 
 		t.Fatal("concurrent close request did not reach the socket")
 	}
 
-	r := h.doContext(onRequestWritten(resume), clientSocket, "POST", "/v1/leases", f.secret, "lease-request.schema.json", request, "lease.schema.json")
+	release := resume
+	if holdRescan {
+		release = func() {}
+	}
+	r := h.doContext(onRequestWritten(release), clientSocket, "POST", "/v1/leases", f.secret, "lease-request.schema.json", request, "lease.schema.json")
 	start := r.sentAt
 	if r.status != http.StatusCreated {
 		t.Fatalf("fitting enqueue: %v", r)
@@ -82,8 +79,9 @@ func grantDuringCloseAndRescan(t *testing.T, h *harness, unit string, f, closer 
 		ok2xx(t, r, "await measured grant")
 	}
 	elapsed := r.receivedAt.Sub(start)
-	ok2xx(t, recv(t, closed, "concurrent close"), "concurrent close")
 	wantState(t, r.obj, "granted", "")
+	resume()
+	ok2xx(t, recv(t, closed, "concurrent close"), "concurrent close")
 	ok2xx(t, h.release(f, id, "success"), "release measured grant")
 	return elapsed
 }

@@ -342,7 +342,7 @@ func TestLiveReconcileOrphans(t *testing.T) {
 	h.host.unitExits(slice, "client-a-late.service")
 	tenMinutes()
 	h.host.awaitStopped(t, mark, slice)
-	eventually(t, livenessLimit, "the stopped orphan leaves status.unleased_slices", func() bool {
+	eventually(t, "the stopped orphan leaves status.unleased_slices", func() bool {
 		for _, u := range list(t, h.status(), "unleased_slices") {
 			if u["unit"] == slice {
 				return false

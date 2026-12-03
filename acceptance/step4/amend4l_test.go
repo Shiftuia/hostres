@@ -41,7 +41,7 @@ func (h *harness) quietDBInt(query string, args ...any) (int64, bool) {
 func awaitRetryOrDone(t *testing.T, h *harness, epoch int64, what string) {
 	t.Helper()
 	retry := h.clk.Boot() + 5*time.Second
-	eventually(t, callTimeout, what, func() bool { return phaseBCompleted(h, epoch) || phaseBRetryArmed(h, retry) })
+	eventually(t, what, func() bool { return phaseBCompleted(h, epoch) || phaseBRetryArmed(h, retry) })
 }
 
 // advanceRetries moves the 5 s phase-B retry up to n times, until phase B commits.
@@ -226,7 +226,7 @@ func TestFirstSteadyStatePassReleasesEveryEmptyDrain(t *testing.T) {
 	reclaimed := h.awaitPhaseB()
 
 	// The clock stays fixed after reclaim. The first steady-state pass must end every drain.
-	eventually(t, callTimeout, fmt.Sprintf("all %d empty drains released without the 10 s periodic reinspection", drains), func() bool {
+	eventually(t, fmt.Sprintf("all %d empty drains released without the 10 s periodic reinspection", drains), func() bool {
 		return h.dbInt("SELECT count(*) FROM leases WHERE state = 'released'") == drains
 	})
 	wantNoReclaimedLeaseEnds(t, reclaimed)

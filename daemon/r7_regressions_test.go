@@ -23,6 +23,7 @@ import (
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -447,7 +448,7 @@ func TestR7_3_MemEventsBaselineSurvivesRescanAndPhaseB(t *testing.T) {
 	h.host.signalRescan()
 	_ = h.d.syncHostEvents(context.Background())
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		var n int
 		_ = h.st.Read(context.Background(), func(tx store.Tx) error {
@@ -639,7 +640,7 @@ func TestR7_6_RunExitsNonZeroOnFatalAndReleasesLock(t *testing.T) {
 	}()
 
 	// Wait for Phase B to finish.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		if snap := d.snap.Load(); snap != nil && !snap.recovering {
 			break
@@ -658,7 +659,7 @@ func TestR7_6_RunExitsNonZeroOnFatalAndReleasesLock(t *testing.T) {
 		if !errors.Is(runErr, ErrManagerDisconnected) {
 			t.Fatalf("Run() error = %v, want ErrManagerDisconnected", runErr)
 		}
-	case <-time.After(3 * time.Second):
+	case <-livewait.After():
 		t.Fatal("Daemon.Run did not exit after Fatal()")
 	}
 
@@ -790,7 +791,7 @@ func TestR7_8_SlowGPUScanDoesNotDelayTimerSessionExpiry(t *testing.T) {
 	h.clk.Advance(30 * time.Second)
 	select {
 	case <-gpuScanBlocked:
-	case <-time.After(3 * time.Second):
+	case <-livewait.After():
 		t.Fatal("GPU scan did not start on 30 s timer")
 	}
 
@@ -799,7 +800,7 @@ func TestR7_8_SlowGPUScanDoesNotDelayTimerSessionExpiry(t *testing.T) {
 	h.clk.Advance(10 * time.Second)
 
 	// Without any HTTP traffic triggering syncDueWork, the timer MUST expire the session in the background.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		var state string
 		_ = h.st.Read(context.Background(), func(tx store.Tx) error {
@@ -831,7 +832,7 @@ func TestR7_9_InMemoryMapsPrunedAtTerminalCommits(t *testing.T) {
 	}
 
 	// Wait for post-commit StopUnit to finish so sliceTrack is also pruned.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for time.Now().Before(deadline) {
 		h.d.sliceMu.Lock()
 		_, hasTrack := h.d.sliceTrack[slice]

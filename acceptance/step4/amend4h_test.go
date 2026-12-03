@@ -294,7 +294,7 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 		resumeStop()
 		h.host.awaitStopped(t, mark, slice)
 		wantState(t, recv(t, sub, "submit cancelled preparation").obj, "cancelled", "client_cancel")
-		eventually(t, livenessLimit, "preparation ownership cleared after stop", func() bool {
+		eventually(t, "preparation ownership cleared after stop", func() bool {
 			return h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ?", slice) == 0
 		})
 		if n := h.dbInt("SELECT count(*) FROM orphan_slices WHERE unit = ?", slice); n != 0 {
@@ -346,7 +346,7 @@ func TestChargeViewsIncludePersistedPreparationDuringRecovery(t *testing.T) {
 	h.wantCapacityCharge(4, 1024, id)
 	resumeStop()
 	h.restoreDBus()
-	eventually(t, callTimeout, "first steady-state pass clears the recovered preparation", func() bool {
+	eventually(t, "first steady-state pass clears the recovered preparation", func() bool {
 		return h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ?", slice) == 0 && h.chargedTokens() == 0
 	})
 	h.wantCapacityCharge(0, 0, nil)

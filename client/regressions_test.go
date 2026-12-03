@@ -23,6 +23,7 @@ import (
 	"github.com/Shiftuia/hostres/client"
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 // fakeClock is a deterministic Clock for client regression tests (no time.Sleep/time.After decisions).
@@ -665,7 +666,7 @@ func TestR4_14_BoundedResponseBodiesAndSSE(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 		defer cancel()
 		evs, errs := c.Events(ctx, client.Cursor{})
 		select {
@@ -694,7 +695,7 @@ func TestR4_14_BoundedResponseBodiesAndSSE(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 		defer cancel()
 		evs, errs := c.Events(ctx, client.Cursor{})
 		for range evs {
@@ -721,7 +722,7 @@ func TestR4_14_BoundedResponseBodiesAndSSE(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 		defer cancel()
 		evs, errs := c.Events(ctx, client.Cursor{})
 		for range evs {
@@ -744,7 +745,7 @@ func TestR4_14_BoundedResponseBodiesAndSSE(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 		defer cancel()
 		evs, errs := c.Events(ctx, client.Cursor{})
 		ev, ok := <-evs
@@ -916,7 +917,7 @@ func TestR4_15_OutboundValidationAndForwardCompatibleInbound(t *testing.T) {
 			t.Fatalf("Wait.Reasons = %+v, want unknown", lv.Wait)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 		defer cancel()
 		evs, errs := c.Events(ctx, client.Cursor{})
 		select {
@@ -1447,12 +1448,12 @@ func TestR6_19_DefaultTimeoutAndConfirmSilentSocket(t *testing.T) {
 		}()
 		select {
 		case <-accepted:
-		case <-time.After(2 * time.Second):
+		case <-livewait.After():
 			t.Fatal("timed out waiting for confirm dial")
 		}
 
 		t0 := clk.Boot()
-		timeout := time.After(5 * time.Second)
+		timeout := livewait.After()
 		for {
 			select {
 			case err := <-done:
@@ -1503,11 +1504,11 @@ func TestR6_19_DefaultTimeoutAndConfirmSilentSocket(t *testing.T) {
 		}()
 		select {
 		case <-accepted:
-		case <-time.After(2 * time.Second):
+		case <-livewait.After():
 			t.Fatal("timed out waiting for health dial")
 		}
 		clk.WaitTimerDeadline(t0 + 30*time.Second)
-		timeout := time.After(5 * time.Second)
+		timeout := livewait.After()
 		for {
 			select {
 			case err := <-done:

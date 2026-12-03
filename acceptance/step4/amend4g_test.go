@@ -73,7 +73,7 @@ func TestSlotsRestartRefusesSurvivingCgroupOrphan(t *testing.T) {
 	h.cfg.Mode = contractv1.ModeCgroup
 	h.host.unitExits(slice, "stray.scope")
 	h.start()
-	eventually(t, callTimeout, "first steady-state pass drops the recovered orphan charge", func() bool {
+	eventually(t, "first steady-state pass drops the recovered orphan charge", func() bool {
 		return !h.orphanCharged(slice) && h.chargedTokens() == 0
 	})
 	if c := h.chargedTokens(); c != 0 {

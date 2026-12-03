@@ -24,6 +24,7 @@ import (
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -78,7 +79,8 @@ func TestReclaimedLeaseSliceSwapLimit(t *testing.T) {
 				MemHighMib: sql.NullInt64{Int64: mem, Valid: mem > 0},
 				MemMaxMib:  sql.NullInt64{Int64: mem * 3 / 2, Valid: mem > 0},
 			}
-			assertLeaseSwapLimit(t, expectedSlicePropsForLease(lease, 200).props)
+			props, _ := expectedSlicePropsForLease(lease, 200)
+			assertLeaseSwapLimit(t, props.props)
 		})
 	}
 }
@@ -412,13 +414,13 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), livewait.Limit())
 	defer cancel()
 	if err := d.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), livewait.Limit())
 		defer stopCancel()
 		_ = d.Stop(stopCtx)
 	})
@@ -434,7 +436,7 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 			}
 			rd = bytes.NewReader(b)
 		}
-		reqCtx, reqCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		reqCtx, reqCancel := context.WithTimeout(context.Background(), livewait.Limit())
 		defer reqCancel()
 		req, err := http.NewRequestWithContext(reqCtx, method, "http://hostres"+path, rd)
 		if err != nil {
@@ -464,7 +466,7 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	}
 
 	// Wait for Phase B recovery to complete.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(livewait.Limit())
 	for {
 		stCode, health := doJSON(http.MethodGet, "/v1/health", "", nil)
 		if stCode == http.StatusOK && health["recovering"] == false {
@@ -567,7 +569,7 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 		if obj["state"] != "granted" {
 			t.Fatalf("parked long-poll on N = %v, want granted", obj)
 		}
-	case <-time.After(5 * time.Second):
+	case <-livewait.After():
 		t.Fatal("parked long-poll on N did not wake after M was cancelled")
 	}
 

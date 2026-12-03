@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/Shiftuia/hostres/internal/livewait"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -116,7 +116,7 @@ func TestFailNextCommitHitsTheNextWriteToStart(t *testing.T) {
 		t.Helper()
 		select {
 		case <-ch:
-		case <-time.After(60 * time.Second): // hang guard only (step 3j audit)
+		case <-livewait.After(): // hang guard only
 			t.Fatalf("timed out waiting for %s", what)
 		}
 	}
@@ -135,7 +135,7 @@ func TestFailNextCommitHitsTheNextWriteToStart(t *testing.T) {
 		select {
 		case err := <-ch:
 			return err
-		case <-time.After(60 * time.Second): // hang guard only (step 3j audit)
+		case <-livewait.After(): // hang guard only
 			t.Fatalf("timed out waiting for %s", what)
 			return nil
 		}

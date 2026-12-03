@@ -376,7 +376,10 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 						}
 					}
 					if contractv1.LeaseState(l.State) == contractv1.LeaseStateDraining && !l.ZombieAlertedAtMs.Valid {
-						drainAtMs := loadDrainingStartWallMs(ctx, tx, l.ID, l.GrantedAtMs.Int64)
+						drainAtMs, err := loadDrainingStartWallMs(ctx, tx, l.ID, l.GrantedAtMs.Int64)
+						if err != nil {
+							return err
+						}
 						drainedWall := max(int64(0), nowWallMs-drainAtMs)
 						ws.drainingAlerts[l.ID] = drainingAlertInfo{
 							alertOriginBootMs: nowBootMs - drainedWall,
@@ -536,14 +539,20 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 	return facts, nil
 }
 
-func loadDrainingStartWallMs(ctx context.Context, tx store.Tx, leaseID string, fallbackMs int64) int64 {
+// loadDrainingStartWallMs reads the draining lease's lease_draining event for when its drain started;
+// only an absent row (no such event, sql.ErrNoRows) falls back to fallbackMs, any other read error is
+// loud: a failed read must not silently count the alert from the grant instead of the drain.
+func loadDrainingStartWallMs(ctx context.Context, tx store.Tx, leaseID string, fallbackMs int64) (int64, error) {
 	var atMs int64
 	err := tx.QueryRowContext(ctx, `
 		SELECT at_ms FROM events
 		WHERE lease_id = ? AND kind = 'lease_draining'
 		ORDER BY seq DESC LIMIT 1`, leaseID).Scan(&atMs)
-	if err != nil {
-		return fallbackMs
+	if errors.Is(err, sql.ErrNoRows) {
+		return fallbackMs, nil
 	}
-	return atMs
+	if err != nil {
+		return 0, err
+	}
+	return atMs, nil
 }

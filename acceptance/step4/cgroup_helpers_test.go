@@ -151,7 +151,7 @@ func (h *harness) verifiedInThisStart(id string) bool {
 func (h *harness) awaitVerified(id string) {
 	h.t.Helper()
 	ep := h.epoch()
-	eventually(h.t, livenessLimit, "lease "+id+" verified in epoch "+strconv.FormatInt(ep, 10), func() bool {
+	eventually(h.t, "lease "+id+" verified in epoch "+strconv.FormatInt(ep, 10), func() bool {
 		return h.dbInt("SELECT coalesce(verified_epoch, 0) FROM leases WHERE id = ?", id) == ep
 	})
 }
@@ -231,7 +231,7 @@ func recvCrash(t testing.TB, ch <-chan reply, what string) {
 func (h *harness) leaseIDOf(s sess, requestID string) string {
 	h.t.Helper()
 	var r reply
-	eventually(h.t, livenessLimit, "lease "+requestID+" enqueued", func() bool {
+	eventually(h.t, "lease "+requestID+" enqueued", func() bool {
 		r = h.lookup(s, requestID)
 		return r.status == http.StatusOK
 	})

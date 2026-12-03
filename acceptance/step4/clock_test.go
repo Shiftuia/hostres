@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Shiftuia/hostres/clock"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 // Fake clock start: wall 2026-11-27T08:00:00Z, boot clock 1 h after boot.
@@ -256,7 +257,7 @@ func (c *fakeClock) awaitTimerIn(t testing.TB, since uint64, owner string, earli
 
 // livenessLimit bounds every wait for the system under test to make progress. It only turns a hang into a
 // failure. No outcome depends on it, because the fake clock does not move while such a wait is in progress.
-const livenessLimit = 60 * time.Second
+var livenessLimit = livewait.Limit()
 
 // driver moves the fake clock for one client under test, which uses clk.as(clientOwner), in place of a
 // real-time pump (deterministic time). It advances only when the client is quiescent:
@@ -369,15 +370,9 @@ func devFS(gpu bool) fstest.MapFS {
 	}
 }
 
-// eventually polls cond every 5 ms of real time until it holds or limit passes. It is only for a monotone
-// condition that has no notification (a socket file appearing); limit is a liveness bound, not an outcome.
-func eventually(t testing.TB, limit time.Duration, what string, cond func() bool) {
+// eventually polls cond in real time until it holds. It is only for a monotone condition that has no
+// notification (a socket file appearing); the liveness bound only turns a hang into a failure.
+func eventually(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(limit)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("not reached within %v: %s", limit, what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	livewait.Until(t, what, cond)
 }

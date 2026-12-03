@@ -134,7 +134,7 @@ func TestCancelledPreparationRetainsChargeUntilCleanup(t *testing.T) {
 	resumeStop()
 	h.host.awaitStopped(t, mark, slice)
 	wantState(t, recv(t, submitted, "cancelled preparation submit").obj, "cancelled", "client_cancel")
-	eventually(t, livenessLimit, "durable preparation cleared after cleanup", func() bool {
+	eventually(t, "durable preparation cleared after cleanup", func() bool {
 		return h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ?", slice) == 0
 	})
 	h.wantCapacityCharge(0, 0, nil)
