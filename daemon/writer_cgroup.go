@@ -155,34 +155,6 @@ func (d *Daemon) observeSliceForReleaseInWriter(sliceName string) terminalObs {
 	return obs
 }
 
-// observeSliceForRevokeInWriter samples terminal counters for an operator revoke synchronously
-// inside the writer turn, bracketing reads with cgroup identity checks.
-func (d *Daemon) observeSliceForRevokeInWriter(sliceName string) terminalObs {
-	cgBefore, beforeErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
-	ur := readSliceUsageDetailed(d.opts.CgroupFS, sliceName)
-	obs := terminalObs{
-		pop:      popPopulated,
-		cgID:     cgBefore,
-		usage:    ur.usage,
-		memEv:    ur.memEv,
-		hasMemEv: ur.hasMemEv,
-	}
-	if ur.hasMemEv && (ur.memEv.high > 0 || ur.memEv.max > 0) {
-		if curBytes, err := readSliceMemCurrent(d.opts.CgroupFS, sliceName); err == nil {
-			obs.memCurrentBytes = curBytes
-		}
-	}
-	cgAfter, afterErr := statCgroupIdentity(d.opts.CgroupFS, sliceName)
-	if beforeErr != nil || afterErr != nil || !cgBefore.valid || !cgAfter.valid || cgBefore.replacedBy(cgAfter) {
-		obs.identityReplaced = true
-		obs.usage = sliceUsage{measured: false}
-		obs.hasMemEv = false
-	} else {
-		obs.cgID = cgAfter
-	}
-	return obs
-}
-
 func isCharged(l store.Lease) bool {
 	st := contractv1.LeaseState(l.State)
 	return st == contractv1.LeaseStateGranted || st == contractv1.LeaseStateDraining
@@ -545,7 +517,7 @@ func (d *Daemon) endGrantedLeaseWithUsageTx(
 		outcomeNull = l.Outcome
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE leases SET state = ?, end_reason = ?, outcome = ?, ended_at_ms = ?, rev = rev + 1
+		UPDATE leases SET state = ?, end_reason = ?, outcome = ?, ended_at_ms = ?, revoke_pending = 0, rev = rev + 1
 		WHERE id = ? AND state IN ('granted', 'draining')`,
 		string(toState), string(endReason), outcomeNull, nowWallMs, l.ID); err != nil {
 		return err

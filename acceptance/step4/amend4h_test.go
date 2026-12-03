@@ -122,13 +122,14 @@ func TestRecoveryRevokeDiscardsReplacementCounters(t *testing.T) {
 	reclaimed := h.restoreDBus()
 	r := finish()
 	ok2xx(t, r, "revoke after recovery")
-	wantState(t, r.obj, "revoked", "operator_revoke")
+	wantState(t, r.obj, "draining", "client_release")
+	h.wantCapacityCharge(2, 0, id)
+	h.host.unitExits(slice, "replacement.scope")
+	wantState(t, h.awaitState(f, id, "revoked"), "revoked", "operator_revoke")
+	h.wantCapacityCharge(0, 0, nil)
 	v := checkTerminalEvent(t, h, f, id, "lease_revoked", "draining")
 	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(h.allEvents(), "lease_revoked", id), "revoke event"))
 	resetUsage(t, v["usage"])
-	if !jsonEqual(r.obj["usage"], v["usage"]) {
-		t.Fatalf("revoke reply usage = %s, want %s from the lease view", dump(r.obj["usage"]), dump(v["usage"]))
-	}
 }
 
 func TestPhaseADeadPeerReceiptHonorsCountersLost(t *testing.T) {

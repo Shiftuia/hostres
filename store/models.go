@@ -79,6 +79,7 @@ type Lease struct {
 	HoldOverdueAlertedAtMs sql.NullInt64
 	WaitLongAlertedAtMs    sql.NullInt64
 	MemThrottleAlertedAtMs sql.NullInt64
+	RevokePending          int64
 }
 
 type LeaseWait struct {

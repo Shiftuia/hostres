@@ -9,6 +9,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Shiftuia/hostres/client"
+	"github.com/Shiftuia/hostres/contractv1"
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 // TestRealStraysOfAScopeRunAreStopped: with the real user manager, a --scope run whose command exits leaving a
@@ -16,6 +22,15 @@ import (
 // with measured usage and one strays_killed names the child.
 // S-16
 func TestRealStraysOfAScopeRunAreStopped(t *testing.T) {
+	testRealScopeStray(t, false)
+}
+
+func TestRealRevokeStopsScopeStray(t *testing.T) {
+	testRealScopeStray(t, true)
+}
+
+func testRealScopeStray(t *testing.T, revoke bool) {
+	t.Helper()
 	h := newHarness(t)
 	if !insideUserManager() {
 		t.Skip("the test runs outside user@.service; the user manager cannot move it into a scope")
@@ -43,9 +58,20 @@ func TestRealStraysOfAScopeRunAreStopped(t *testing.T) {
 	if !running() {
 		t.Fatal("the setsid child is not running after hostres run returned")
 	}
-	h.eventually(wait, "draining", func() bool { return h.state(l.id) == "draining/client_release" })
+	livewait.Until(t, "draining", func() bool { return h.state(l.id) == "draining/client_release" })
 	drained := time.Now()
-	h.eventually(wait, "released after the stray stop", func() bool { return h.state(l.id) == "released/client_release" })
+	terminal := "released/client_release"
+	if revoke {
+		admin, err := client.NewAdmin(client.Options{Endpoint: "unix://" + filepath.Join(h.cfg.SocketDir, "admin.sock")})
+		must(t, err)
+		view, err := admin.Revoke(livewait.Context(t), uuid.MustParse(l.id), contractv1.RevokeRequest{Actor: "cli", ReasonCode: contractv1.ReasonCodeOperatorRequest})
+		must(t, err)
+		if view.State != contractv1.LeaseStateDraining {
+			t.Fatalf("revoke with live scope child returned %s", view.State)
+		}
+		terminal = "revoked/operator_revoke"
+	}
+	livewait.Until(t, terminal+" after the stray stop", func() bool { return h.state(l.id) == terminal })
 	if d := time.Since(drained); d < 8*time.Second {
 		t.Errorf("lease released %v after it drained, before stray_grace_s (10 s)", d)
 	}

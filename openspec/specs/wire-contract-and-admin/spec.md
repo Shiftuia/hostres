@@ -68,11 +68,24 @@ The only switches SHALL be `cpu_capacity_tokens` (default 12, 1–256) and `paus
 - **THEN** one row (actor, reason code, time, note) per change and `status.switches` lists each key once as `row` or `default`; `invalid_request` and nothing changes
 
 ### Requirement: Revoke (FR-73)
-Revoke SHALL end a `queued` or `draining` lease without killing anything and SHALL refuse a `granted` one.
+Revoke SHALL end a queued lease, refuse a granted lease, and end a draining lease as `revoked/operator_revoke` only when the writer observes its slice empty or absent.
 
 #### Scenario: Revoke (TestRevoke)
 - **WHEN** queued, granted and ended leases are revoked
 - **THEN** only the queued one is `revoked`; `invalid_transition`; the tombstone
+
+#### Scenario: Revoke with strays (TestRevokeStopsStrays, TestRevokedStrayStopAcrossRestart, TestRevokedDrainSliceGoneAtReclaim)
+- **WHEN** the operator revokes a draining lease with processes still in its slice
+- **THEN** the reply shows the charged drain with its current end reason. Revoke preserves the S-16 grace deadline. Its warning, metric and unit stops apply.
+- **AND** the accepted revoke survives restart, also when the slice is gone at reclaim. Once the writer observes empty or absent, it commits the terminal usage and `lease_revoked` event and releases the charge.
+
+#### Scenario: Empty drain (TestRevokeEmptyDrain)
+- **WHEN** the last process exits before revoke and the writer still sees a draining lease
+- **THEN** revoke immediately returns the terminal view and releases the charge without a stray warning or stray stop
+
+#### Scenario: Failed stop (TestRevokedDrainStopFailureIsLoud)
+- **WHEN** the stray stop fails while enforcing an accepted revoke
+- **THEN** the S-16 retry and lease-scoped `enforcement_error` apply. The lease stays draining and fully charged while its slice is populated.
 
 ### Requirement: Operator CLI (FR-75)
 The CLI `status`, `metrics`, `pause`, `resume`, `switch set` and `revoke` SHALL call the API with actor `cli` and reason `operator_request` by default.

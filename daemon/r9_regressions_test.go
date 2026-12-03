@@ -42,7 +42,11 @@ func TestR9_RecoveryGateAndRevokeIdentity(t *testing.T) {
 		t.Fatalf("release = %d %v, want draining", code, rel)
 	}
 
-	// Simulate cgroup directory replacement via updated stored identity and verify revoke discards counters.
+	// The replacement has emptied without a watch hint. Revoke may end it now,
+	// but the receipt must discard the replacement's counters.
+	h.host.mu.Lock()
+	h.host.cgFiles[sliceRelPath(slice)+"/cgroup.events"] = []byte("populated 0\nfrozen 0\n")
+	h.host.mu.Unlock()
 	h.d.ws.leaseCgroupID[lid] = cgroupIdentity{valid: true, path: "replaced-prior-path"}
 	resp := h.d.sendWriter(context.Background(), writerReq{
 		kind:      cmdRevokeLease,

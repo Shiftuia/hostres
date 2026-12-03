@@ -70,6 +70,9 @@ func (d *Daemon) releaseDrain(ctx context.Context, leaseID, sliceName string, ob
 			return err
 		}
 		toState, er := drainingFinalState(cur.EndReason.String)
+		if cur.RevokePending != 0 {
+			toState, er = contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke
+		}
 		if err := d.endGrantedLeaseWithObservationTx(ctx, tx, idSrc, &next, cur, toState, er, nil, obs, true, nowBootMs, nowWall.UnixMilli()); err != nil {
 			return err
 		}

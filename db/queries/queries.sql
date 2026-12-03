@@ -40,7 +40,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        counters_lost, enforcement_failed, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
-       zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
+       zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms, revoke_pending
 FROM leases
 WHERE id = ?;
 
@@ -51,7 +51,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        counters_lost, enforcement_failed, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
-       zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
+       zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms, revoke_pending
 FROM leases
 WHERE session_id = ? AND request_id = ?;
 
@@ -62,7 +62,7 @@ SELECT seq, id, session_id, tenant, request_id, request_sha256, holder_label, cl
        wait_mark_boot_ms, published_reasons_json, final_wait_json,
        verified_epoch, mode, cpu_weight, mem_high_mib, mem_max_mib,
        counters_lost, enforcement_failed, cgroup_dev, cgroup_ino, mem_high_baseline, mem_max_baseline, retry_at_boot_ms,
-       zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms
+       zombie_alerted_at_ms, hold_overdue_alerted_at_ms, wait_long_alerted_at_ms, mem_throttle_alerted_at_ms, revoke_pending
 FROM leases
 WHERE state IN ('queued', 'granted', 'draining')
 ORDER BY seq ASC;

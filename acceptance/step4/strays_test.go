@@ -7,6 +7,7 @@ package acceptance_test
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,6 +78,15 @@ func wantStraysPayload(t *testing.T, ev map[string]any, f sess) {
 // with the slice's usage; the empty slice is stopped as after any drain.
 // S-16
 func TestStraysOfAClientUnitAreStopped(t *testing.T) {
+	testStrayStop(t, false)
+}
+
+func TestRevokeStopsStrays(t *testing.T) {
+	testStrayStop(t, true)
+}
+
+func testStrayStop(t *testing.T, revoke bool) {
+	t.Helper()
 	h := newHarness(t, strayGrace)
 	f := h.open("client-a", 600)
 	before := h.maxEventSeq()
@@ -84,23 +94,49 @@ func TestStraysOfAClientUnitAreStopped(t *testing.T) {
 	L, slice := strayDrain(t, h, f)
 	h.host.setUsage(slice, usage{cpuUsec: 900, peak: 4096, cpuPSI: 7, memPSI: 3})
 
-	h.clk.Advance(9 * time.Second)
+	state, reason, event := "released", "client_release", "lease_released"
+	h.clk.Advance(5 * time.Second)
+	if revoke {
+		wantState(t, h.revoke(L).obj, "draining", "client_release")
+		state, reason, event = "revoked", "operator_revoke", "lease_revoked"
+	}
+	h.clk.Advance(4 * time.Second)
 	h.wantNotStopped(before, mark, f, L, "9 s into the drain, before stray_grace_s")
+	// Hold the stop while the unit still owns its processes.
+	stop := make(chan struct{})
+	finishStop := sync.OnceFunc(func() { close(stop) })
+	defer finishStop()
+	h.host.setPlan(strayUnit, jobPlan{stopGate: stop})
 	h.clk.Advance(time.Second)
+	h.host.awaitCall(t, mark, "StopUnit", strayUnit, false)
+	wantStraysPayload(t, one(t, h.strays(before, L), "strays_killed before StopUnit returns"), f)
+	h.wantCapacityCharge(2, 256, nil)
+	finishStop()
 	h.host.awaitStopped(t, mark, strayUnit)
-	view := h.awaitState(f, L, "released")
-	wantState(t, view, "released", "client_release")
+	view := h.awaitState(f, L, state)
+	wantState(t, view, state, reason)
+	h.wantCapacityCharge(0, 0, nil)
 	measuredUsage(t, view["usage"], usage{cpuUsec: 900, peak: 4096, cpuPSI: 7, memPSI: 3})
-	checkTerminalEvent(t, h, f, L, "lease_released", "draining")
-	wantStraysPayload(t, one(t, h.strays(before, L), "strays_killed"), f)
+	checkTerminalEvent(t, h, f, L, event, "draining")
 	if n := num(t, h.metrics(), "alerts", "strays_killed"); n != 1 {
 		t.Fatalf("metrics alerts.strays_killed = %d, want 1", n)
 	}
 	h.host.awaitStopped(t, mark, slice)
 }
 
-// TestStraysSparedWhileGranted: a granted lease's populated slice is never stopped however long it holds, and a
-// lease revoked while draining is not stopped afterwards (its slice becomes an orphan).
+func TestRevokeEmptyDrain(t *testing.T) {
+	h := newHarness(t, strayGrace)
+	f := h.open("client-a", 600)
+	id, slice := strayDrain(t, h, f)
+	h.host.unitExitsUnseen(slice, strayUnit)
+	wantState(t, h.revoke(id).obj, "revoked", "operator_revoke")
+	h.wantCapacityCharge(0, 0, nil)
+	if len(h.strays(0, id)) != 0 || len(h.host.callsSince(0, "StopUnit", strayUnit)) != 0 {
+		t.Fatal("empty revoke triggered a stray stop")
+	}
+}
+
+// A populated grant is outside the stray stop even after several grace periods.
 // S-16
 // INV-8
 func TestStraysSparedWhileGranted(t *testing.T) {
@@ -110,22 +146,16 @@ func TestStraysSparedWhileGranted(t *testing.T) {
 	mark := h.host.mark()
 	held := h.acquire(f, leaseReq("held", "work", 1, 0, "none"))
 	h.placeIn(held, "client-a-held.service")
-	R, _ := strayDrain(t, h, f)
-	if r := h.revoke(R); r.obj["state"] != "revoked" {
-		t.Fatalf("revoke of the draining lease: %v", r)
-	}
 	for range 6 {
 		h.clk.Advance(10 * time.Second)
 		ok2xx(t, h.heartbeat(f), "heartbeat")
 	}
 	h.status()
 	if evs := eventsOf(h.eventsSince(before), "strays_killed", ""); len(evs) != 0 {
-		t.Fatalf("strays_killed for a granted or revoked lease: %s", dump(evs))
+		t.Fatalf("strays_killed for a granted lease: %s", dump(evs))
 	}
-	for _, u := range []string{"client-a-held.service", strayUnit} {
-		if cs := h.host.callsSince(mark, "StopUnit", u); len(cs) != 0 {
-			t.Fatalf("StopUnit(%s): a granted or revoked lease's unit was stopped", u)
-		}
+	if cs := h.host.callsSince(mark, "StopUnit", "client-a-held.service"); len(cs) != 0 {
+		t.Fatal("a granted lease's unit was stopped")
 	}
 	wantState(t, h.getLease(f, str(t, held, "lease_id")), "granted", "")
 }
@@ -134,21 +164,67 @@ func TestStraysSparedWhileGranted(t *testing.T) {
 // stray_grace_s after the start, with one strays_killed.
 // S-16
 func TestStrayStopAcrossRestart(t *testing.T) {
+	testStrayStopAcrossRestart(t, false)
+}
+
+// TestRevokedStrayStopAcrossRestart: a revoke accepted during the grace survives a crash restart; the grace
+// re-arms from the start, the lease stays charged until the units are stopped once, then ends revoked.
+func TestRevokedStrayStopAcrossRestart(t *testing.T) {
+	testStrayStopAcrossRestart(t, true)
+}
+
+func testStrayStopAcrossRestart(t *testing.T, revoke bool) {
+	t.Helper()
 	h := newHarness(t, strayGrace)
 	f := h.open("client-a", 600)
 	before := h.maxEventSeq()
 	L, _ := strayDrain(t, h, f)
+	state, reason, event := "released", "client_release", "lease_released"
 	h.clk.Advance(5 * time.Second)
+	if revoke {
+		wantState(t, h.revoke(L).obj, "draining", "client_release")
+		state, reason, event = "revoked", "operator_revoke", "lease_revoked"
+	}
 	h.restart(time.Second)
 	mark := h.host.mark()
 	h.clk.Advance(9 * time.Second) // 15 s into the drain, 9 s after the start
 	h.wantNotStopped(before, mark, f, L, "9 s after the restart, before stray_grace_s")
+	h.wantCapacityCharge(2, 256, nil)
 	h.clk.Advance(time.Second)
 	h.host.awaitStopped(t, mark, strayUnit)
-	wantState(t, h.awaitState(f, L, "released"), "released", "client_release")
+	wantState(t, h.awaitState(f, L, state), state, reason)
+	h.wantCapacityCharge(0, 0, nil)
+	checkTerminalEvent(t, h, f, L, event, "draining")
 	wantStraysPayload(t, one(t, h.strays(before, L), "strays_killed"), f)
 	if cs := h.host.callsSince(mark, "StopUnit", strayUnit); len(cs) != 1 {
 		t.Fatalf("%d StopUnit(%s), want one", len(cs), strayUnit)
+	}
+}
+
+// TestRevokedDrainSliceGoneAtReclaim: the slice of an accepted revoke disappears while the daemon is down; after
+// reclaim_done the drain rule ends the lease revoked/operator_revoke with a reset receipt and releases the
+// charge, without a stray warning or stop.
+func TestRevokedDrainSliceGoneAtReclaim(t *testing.T) {
+	h := newHarness(t, strayGrace)
+	f := h.open("client-a", 600)
+	before := h.maxEventSeq()
+	L, slice := strayDrain(t, h, f)
+	wantState(t, h.revoke(L).obj, "draining", "client_release")
+	h.stop()
+	h.host.removeSlice(slice) // while the daemon is down
+	h.clk.Advance(3 * time.Second)
+	mark := h.host.mark()
+	h.start()
+	reclaimed := h.awaitPhaseB()
+	wantNoReclaimedLeaseEnds(t, reclaimed)
+	lv := h.awaitState(f, L, "revoked")
+	wantState(t, lv, "revoked", "operator_revoke")
+	resetUsage(t, lv["usage"])
+	h.wantCapacityCharge(0, 0, nil)
+	checkTerminalEvent(t, h, f, L, "lease_revoked", "draining")
+	wantEventAfterReclaim(t, reclaimed, one(t, eventsOf(h.allEvents(), "lease_revoked", L), "lease_revoked"))
+	if len(h.strays(before, L)) != 0 || len(h.host.callsSince(mark, "StopUnit", strayUnit)) != 0 {
+		t.Fatal("a revoked drain whose slice is gone got a stray stop")
 	}
 }
 
@@ -157,12 +233,25 @@ func TestStrayStopAcrossRestart(t *testing.T) {
 // units are stopped and the lease ends, with strays_killed still committed only once.
 // S-16
 func TestStrayStopFailureIsLoud(t *testing.T) {
+	testFailedStrayStop(t, false)
+}
+
+func TestRevokedDrainStopFailureIsLoud(t *testing.T) {
+	testFailedStrayStop(t, true)
+}
+
+func testFailedStrayStop(t *testing.T, revoke bool) {
+	t.Helper()
 	h := newHarness(t, strayGrace)
 	f := h.open("client-a", 600)
 	before := h.maxEventSeq()
 	L, _ := strayDrain(t, h, f)
-	charged := h.chargedTokens()
+	state, reason := "released", "client_release"
 	h.host.setFailStop(true)
+	if revoke {
+		wantState(t, h.revoke(L).obj, "draining", "client_release")
+		state, reason = "revoked", "operator_revoke"
+	}
 	mark := h.host.mark()
 	h.clk.Advance(10 * time.Second)
 	h.host.awaitCall(t, mark, "StopUnit", strayUnit, true)
@@ -175,9 +264,7 @@ func TestStrayStopFailureIsLoud(t *testing.T) {
 	}
 	one(t, h.strays(before, L), "strays_killed") // committed before the first stop
 	wantState(t, h.getLease(f, L), "draining", "client_release")
-	if got := h.chargedTokens(); got != charged {
-		t.Fatalf("charged tokens %d after the failed stop, want %d (still charged)", got, charged)
-	}
+	h.wantCapacityCharge(2, 256, nil)
 
 	retry := h.host.mark()
 	h.clk.Advance(10 * time.Second)
@@ -198,7 +285,7 @@ func TestStrayStopFailureIsLoud(t *testing.T) {
 	after := h.host.mark()
 	h.clk.Advance(10 * time.Second)
 	h.host.awaitStopped(t, after, strayUnit)
-	wantState(t, h.awaitState(f, L, "released"), "released", "client_release")
+	wantState(t, h.awaitState(f, L, state), state, reason)
 	one(t, h.strays(before, L), "strays_killed")
 }
 

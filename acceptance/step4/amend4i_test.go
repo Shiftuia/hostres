@@ -214,6 +214,7 @@ func TestRevokeDuringSliceReplacementReturnsResetReceipt(t *testing.T) {
 	slice := h.placeIn(l, "original.scope")
 	h.host.setUsage(slice, usage{cpuUsec: 900, peak: 8192})
 	wantState(t, h.release(f, id, "success").obj, "draining", "client_release")
+	h.host.unitExitsUnseen(slice, "original.scope")
 	gate := h.host.gateCgroupRead(slicePath(slice) + "/cpu.stat")
 	resume := sync.OnceFunc(func() { close(gate.resume) })
 	defer resume()
@@ -232,10 +233,10 @@ func TestRevokeDuringSliceReplacementReturnsResetReceipt(t *testing.T) {
 
 	r := recv(t, done, "revoke after slice replacement")
 	ok2xx(t, r, "revoke")
-	wantState(t, r.obj, "revoked", "operator_revoke")
-	resetUsage(t, r.obj["usage"])
+	wantState(t, r.obj, "draining", "client_release")
+	h.wantCapacityCharge(2, 1024, nil)
+	h.host.unitExits(slice, "replacement.scope")
+	wantState(t, h.awaitState(f, id, "revoked"), "revoked", "operator_revoke")
 	v := checkTerminalEvent(t, h, f, id, "lease_revoked", "draining")
-	if !jsonEqual(r.obj["usage"], v["usage"]) {
-		t.Fatalf("revoke receipt usage %s differs from durable usage %s", dump(r.obj["usage"]), dump(v["usage"]))
-	}
+	resetUsage(t, v["usage"])
 }

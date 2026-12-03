@@ -242,7 +242,7 @@ func (d *Daemon) runPhaseA(ctx context.Context, bootID string, peerProbe peerPro
 					wallMs = max(int64(0), nowWallMs-l.GrantedAtMs.Int64)
 				}
 				if _, err := tx.ExecContext(ctx, `
-					UPDATE leases SET state = 'expired', end_reason = 'host_reboot', ended_at_ms = ?, rev = rev + 1
+					UPDATE leases SET state = 'expired', end_reason = 'host_reboot', ended_at_ms = ?, revoke_pending = 0, rev = rev + 1
 					WHERE id = ? AND state IN ('granted', 'draining')`, nowWallMs, l.ID); err != nil {
 					return err
 				}

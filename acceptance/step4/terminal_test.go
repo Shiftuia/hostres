@@ -108,7 +108,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		f := h.open("client-a", 600)
-		L, _ := drainingLease(t, h, f)
+		L, slice := drainingLease(t, h, f)
 		snap := h.snapshotTables()
 		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
@@ -120,11 +120,11 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 			t.Fatal("a failed revoke left state, receipt or event visible")
 		}
 		h.restartAfterCrash(time.Second)
-		if r := h.revoke(L); r.status != http.StatusOK || r.obj["state"] != "revoked" {
-			t.Fatalf("revoke of a draining lease on fresh daemon: %v", r)
-		}
+		wantState(t, h.revoke(L).obj, "draining", "client_release")
+		h.host.unitExits(slice, "client-a-run.service")
+		h.awaitState(f, L, "revoked")
 		lv := checkTerminalEvent(t, h, f, L, "lease_revoked", "draining")
-		measuredUsage(t, lv["usage"], u) // read from the still populated slice, which is never stopped
+		measuredUsage(t, lv["usage"], u)
 	})
 
 	t.Run("step 2: no other transition carries usage", func(t *testing.T) {

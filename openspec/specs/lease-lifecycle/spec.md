@@ -60,7 +60,7 @@ In cgroup mode after `reclaim_done`, the daemon SHALL stop every unit in the sli
 #### Scenario: S-16 strays stopped (TestStraysOfAScopeRunAreStopped, TestStraysOfAClientUnitAreStopped, TestStraysOfAKilledRunAreStopped)
 - **WHEN** a `--scope` run's command exits leaving a `setsid` child; a client unit with `Slice=` is released running; `hostres run` is SIGKILLed and its session expires `peer_exited`
 - **THEN** not before `stray_grace_s` (10), one `strays_killed` warning (`holder_label`, class, units, `process_count`, at most 16 `{pid, comm}`) commits, then each unit gets `StopUnit`; the lease ends `released` or `expired` with usage
-- **AND** a granted lease, an orphan, a revoked lease and slots mode are never stopped
+- **AND** the stray stop applies to a draining lease even after an accepted revoke. A granted lease, an orphan and slots mode are exempt
 
 #### Scenario: Restarts and failed stops (TestStrayStopAcrossRestart, TestStrayStopFailureIsLoud, TestSlowStrayStopIsNotAFailure)
 - **WHEN** the daemon restarts during the grace; a stray `StopUnit` fails, its job ends other than `done`, or its unit is neither `deactivating` nor stopped 10 s after the call

@@ -506,15 +506,23 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 	mem := d.readMemInWriter()
 
+	// The same evidence-reading rule as a client release decides whether a draining lease's slice is
+	// already empty or absent: an already empty drain ends here; a populated or unknown one only gets
+	// its pending operator decision recorded, so the existing stray-stop grace and drain rule finish it
+	// (S-16), keeping the original draining reason until then.
+	var sliceName string
 	var revokeObs terminalObs
-	if d.cfg.Mode == contractv1.ModeCgroup && contractv1.LeaseState(leaseRow.State) == contractv1.LeaseStateDraining {
-		sliceName := leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
-		revokeObs = d.observeSliceForRevokeInWriter(sliceName)
+	draining := contractv1.LeaseState(leaseRow.State) == contractv1.LeaseStateDraining
+	if d.cfg.Mode == contractv1.ModeCgroup && draining {
+		sliceName = leaseSliceName(enum.Class(leaseRow.Class), leaseRow.ID)
+		revokeObs = d.observeSliceForReleaseInWriter(sliceName)
 	}
+	finishNow := !draining || revokeObs.pop == popEmpty || revokeObs.pop == popAbsent
 
 	next := d.ws.clone()
 	var view contractv1.LeaseView
 	var committedSnap *readSnapshot
+	var stopAfterCommit, needReconcile bool
 
 	err = d.storeWrite(req.ctx, func(tx store.Tx) error {
 		switch contractv1.LeaseState(leaseRow.State) {
@@ -523,14 +531,40 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 				return err
 			}
 		case contractv1.LeaseStateDraining:
-			if d.cfg.Mode == contractv1.ModeCgroup {
-				if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, revokeObs, false, nowBootMs, nowWallMs); err != nil {
-					return err
-				}
-			} else {
+			switch {
+			case d.cfg.Mode != contractv1.ModeCgroup:
 				if err := d.endGrantedLeaseTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, nowBootMs, nowWallMs); err != nil {
 					return err
 				}
+			case !finishNow:
+				// Record the pending operator decision durably; the lease stays draining under its
+				// original reason and deadline until the writer observes the slice empty or absent.
+				if revokeObs.identityReplaced || (revokeObs.cgID.valid && next.leaseCgroupID[leaseRow.ID].replacedBy(revokeObs.cgID)) {
+					next.leaseCountersLost[leaseRow.ID] = true
+					if err := persistLeaseCountersLostTx(req.ctx, tx, leaseRow.ID); err != nil {
+						return err
+					}
+					if revokeObs.cgID.valid {
+						next.leaseCgroupID[leaseRow.ID] = revokeObs.cgID
+						if err := persistLeaseCgroupIDTx(req.ctx, tx, leaseRow.ID, revokeObs.cgID); err != nil {
+							return err
+						}
+					}
+					// A replaced slice's watch may be stale or gone (lost its own notification, like any
+					// other unseen replacement); only the unconditional periodic reinspect re-arms it (the
+					// live reconcile skips a lease it already considers verified).
+					needReconcile = true
+				}
+				if _, err := tx.ExecContext(req.ctx, `
+					UPDATE leases SET revoke_pending = 1
+					WHERE id = ? AND state = 'draining' AND revoke_pending = 0`, leaseRow.ID); err != nil {
+					return err
+				}
+			default:
+				if err := d.endGrantedLeaseWithObservationTx(req.ctx, tx, idSrc, &next, leaseRow, contractv1.LeaseStateRevoked, enum.EndReasonOperatorRevoke, nil, revokeObs, true, nowBootMs, nowWallMs); err != nil {
+					return err
+				}
+				stopAfterCommit = revokeObs.pop == popEmpty
 			}
 		default:
 			return errors.New("unexpected lease state")
@@ -564,6 +598,13 @@ func (d *Daemon) handleRevokeLease(req writerReq) writerResp {
 	d.pruneTerminalInMem(committedSnap)
 	d.setDBWritable(true)
 	d.broadcast()
+	if stopAfterCommit {
+		d.enqueueStopSlice(cleanupReq{sliceName: sliceName})
+	}
+	if needReconcile {
+		d.markLeaseUnverifiedInMem(leaseRow.ID)
+		d.triggerPeriodicReinspect()
+	}
 	d.launchPrepIfPending()
 	return writerResp{status: http.StatusOK, body: view}
 }
@@ -681,7 +722,7 @@ func (d *Daemon) endGrantedLeaseTx(
 		outcomeNull = sql.NullString{String: string(*outcome), Valid: true}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE leases SET state = ?, end_reason = ?, outcome = ?, ended_at_ms = ?, rev = rev + 1
+		UPDATE leases SET state = ?, end_reason = ?, outcome = ?, ended_at_ms = ?, revoke_pending = 0, rev = rev + 1
 		WHERE id = ? AND state IN ('granted', 'draining')`,
 		string(toState), string(endReason), outcomeNull, nowWallMs, l.ID); err != nil {
 		return err
