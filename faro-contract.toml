@@ -1,0 +1,13 @@
+# hostres's repo contract: how faro's dev work types develop hostres on the host.
+contract = "faro.repo-contract.v1"
+repo_id = "hostres"
+env = []
+
+[dev]
+toolchain = "go"
+protected_paths = ["acceptance", "tools", "testdata", "contracts"]
+scratch_mib = 4096
+
+[dev.check]
+argv = ["make", "check"]
+timeout_s = 1800
