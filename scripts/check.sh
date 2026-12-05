@@ -10,6 +10,10 @@ warn_check_time() {
 }
 trap warn_check_time EXIT
 
+# Fetch modules up front, quietly: in a fresh toolchain container the first `go run`
+# would print "go: downloading ...", which the output-sensitive steps below treat as warnings.
+go mod download
+
 # First, so a schema change without a version decision fails before any slow step.
 make -s check-contract-manifest
 
