@@ -95,7 +95,7 @@ The page SHALL show a header and headline, meter cards per resource, one leases 
 - **THEN** CPU, memory, GPU and PSI cards; badges `running` (spinner), `granted`, `draining`, `waiting` `#n` in roles run, needs, block, wait; 4 events, switches and history in closed `<details>`, unique ids
 
 ### Requirement: Page refresh
-Without scripting the page SHALL be complete and refresh every 10 s; its script does so by swapping in a fetched `data-refresh-s` element, keeping sort, open `<details>` and scroll, and sorts leases on header click.
+Without scripting the page SHALL be complete and refresh every 10 s; its script does so by swapping in a fetched `data-refresh-s` element, keeping sort, open `<details>` and scroll, never while the tab is hidden and at once when it shows again (restarting the period), and sorts leases on header click.
 
 #### Scenario: Script (TestUIScriptProgressiveEnhancementAndRefreshCost)
 - **WHEN** the page and assets are fetched

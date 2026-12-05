@@ -161,9 +161,19 @@
     }
     wireSorting(root);
     const seconds = parseInt(root.getAttribute("data-refresh-s"), 10) || 10;
-    setInterval(function () {
+    const tick = function () {
       refresh(root);
-    }, seconds * 1000);
+    };
+    let timer = setInterval(tick, seconds * 1000);
+    // Hidden ticks fetch nothing, so a returning tab shows stale data unless it refreshes now; restarting the period keeps the next tick a full period away.
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        return;
+      }
+      clearInterval(timer);
+      timer = setInterval(tick, seconds * 1000);
+      tick();
+    });
   }
 
   if (document.readyState === "loading") {
