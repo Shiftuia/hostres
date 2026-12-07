@@ -30,7 +30,7 @@
   - X-5 A release races resumption after a crash during session close: the release can win, still checks population and ends `client_release` with its own outcome. Fix: define precedence over the stored close outcome.
   - X-6 A writer turn over 1 s only when due work and command are added: each segment is measured alone, so no `writer_stall`. Fix: carry the first segment into the command measurement.
   - X-7 An external SQLite write lock past the 5 s busy timeout: commits fail and restart crash-only; admission can pause. Fix: tell lock contention from other errors.
-  - X-8 A peer exit races shutdown, repeated sessions hold pidfds until exit, or the pidfd poller stops on a non-EINTR error: the end can wait for restart or TTL and descriptors can grow. Fix: check the lifecycle at handoff, share peer watches, surface poller failure.
+  - X-8 A peer exit races shutdown: the end can wait for restart or TTL. Fix: check the lifecycle at handoff.
 
 ## Not verified
 `make check` uses fake host ports and no wall-clock budget (`make perf` measures the fake-systemd grant p99 on a quiet host); `make realproc` runs an in-process daemon against the real user systemd. `H` is `curl -s -H 'Hostres-Contract: 1.0' --unix-socket "$XDG_RUNTIME_DIR/hostres/hostres.sock"`.

@@ -1537,15 +1537,19 @@ type fakePidWatcher struct{ f *fakeHost }
 
 var _ daemon.PidWatcher = fakePidWatcher{}
 
-// Open succeeds for a live process whose start ticks match; its channel is never closed (no peer exits here).
-func (p fakePidWatcher) Open(pid int, startTicks int64) (<-chan struct{}, error) {
+// Open succeeds for a live process whose start ticks match; its channel is never closed (no peer exits here)
+// and its release holds nothing.
+func (p fakePidWatcher) Open(pid int, startTicks int64) (<-chan struct{}, func(), error) {
 	f := p.f
 	f.guard(fmt.Sprintf("PidWatcher.Open %d", pid))
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pidCalls++
 	if ticks, ok := f.pids[pid]; !ok || ticks != startTicks {
-		return nil, fmt.Errorf("pid %d: no process with start ticks %d", pid, startTicks)
+		return nil, nil, fmt.Errorf("pid %d: no process with start ticks %d", pid, startTicks)
 	}
-	return make(chan struct{}), nil
+	return make(chan struct{}), func() {}, nil
 }
+
+// Failed never fires: the poller does not fail here.
+func (p fakePidWatcher) Failed() <-chan error { return nil }

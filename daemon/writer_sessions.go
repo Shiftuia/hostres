@@ -20,10 +20,16 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 	nowBootMs := d.opts.Clock.Boot().Milliseconds()
 
 	in := req.sessionOpen
+	watched := false
+	defer func() {
+		if req.peer.release != nil && !watched {
+			req.peer.release()
+		}
+	}()
 	if in.TTLS == 0 {
 		in.TTLS = enum.DefaultTTLSeconds
 	}
-	if in.BindPeer && req.peerExit == nil {
+	if in.BindPeer && req.peer.exited == nil {
 		return writerResp{apiErr: &apiError{status: http.StatusBadRequest, code: contractv1.ErrorCodeInvalidRequest, message: "missing verified session peer"}}
 	}
 
@@ -91,7 +97,8 @@ func (d *Daemon) handleOpenSession(req writerReq) writerResp {
 	d.ws = next
 	d.snap.Store(committedSnap)
 	if in.BindPeer {
-		d.watchPeer(sid, req.peerExit)
+		watched = true
+		d.watchPeer(sid, req.peer)
 	}
 	d.setDBWritable(true)
 	d.broadcast()

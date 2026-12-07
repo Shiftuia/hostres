@@ -23,28 +23,66 @@ func peerRunning(exited <-chan struct{}) bool {
 	}
 }
 
-func (d *Daemon) openPeer(cred peerCred) (int64, <-chan struct{}, error) {
+// peerWatch is one session's open pidfd: the channel closes when the peer exits, release frees the descriptor.
+type peerWatchHandle struct {
+	cancel  context.CancelFunc
+	release func()
+}
+
+type peerWatch struct {
+	exited  <-chan struct{}
+	release func()
+}
+
+func (p peerProbeResult) releaseAll() {
+	for _, w := range p.liveSessions {
+		w.release()
+	}
+}
+
+func (d *Daemon) openPeer(cred peerCred) (int64, peerWatch, error) {
 	if d.opts.PidWatcher == nil || !cred.pin.alive(cred.pid) {
-		return 0, nil, errors.New("peer pidfd unavailable")
+		return 0, peerWatch{}, errors.New("peer pidfd unavailable")
 	}
 	ticks, err := readProcStartTicks(d.opts.ProcFS, cred.pid)
 	if err != nil {
-		return 0, nil, err
+		return 0, peerWatch{}, err
 	}
-	exited, err := d.opts.PidWatcher.Open(cred.pid, ticks)
+	exited, release, err := d.opts.PidWatcher.Open(cred.pid, ticks)
 	if err != nil {
-		return 0, nil, err
+		return 0, peerWatch{}, err
 	}
 	// The socket pin must still refer to a live caller after both PID-based reads.
 	if !peerRunning(exited) || !cred.pin.alive(cred.pid) {
-		return 0, nil, errors.New("session peer exited during verification")
+		release()
+		return 0, peerWatch{}, errors.New("session peer exited during verification")
 	}
-	return ticks, exited, nil
+	return ticks, peerWatch{exited: exited, release: release}, nil
 }
 
-func (d *Daemon) watchPeer(sid string, exited <-chan struct{}) {
+// watchPidWatcherFailure turns the watcher's own failure into a daemon exit: without its poller no peer exit is seen
+// (INV-2); sessions stay as they are and startup reconciles them.
+func (d *Daemon) watchPidWatcherFailure() {
+	if d.opts.PidWatcher == nil {
+		return
+	}
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		select {
+		case <-d.lifeCtx.Done():
+		case err := <-d.opts.PidWatcher.Failed():
+			if err != nil && !d.isStopping() {
+				d.triggerFatal(fmt.Errorf("daemon: pidfd watcher stopped: %w", err))
+			}
+		}
+	}()
+}
+
+func (d *Daemon) watchPeer(sid string, w peerWatch) {
+	exited := w.exited
 	ctx, cancel := context.WithCancel(d.lifeCtx)
-	d.peerWatches[sid] = cancel
+	d.peerWatches[sid] = peerWatchHandle{cancel: cancel, release: w.release}
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
@@ -60,9 +98,10 @@ func (d *Daemon) watchPeer(sid string, exited <-chan struct{}) {
 }
 
 func (d *Daemon) prunePeerWatches() {
-	for sid, cancel := range d.peerWatches {
+	for sid, h := range d.peerWatches {
 		if _, active := d.ws.sessionDeadlines[sid]; !active {
-			cancel()
+			h.cancel()
+			h.release()
 			delete(d.peerWatches, sid)
 		}
 	}

@@ -390,19 +390,24 @@ func newFakePids() *fakePids {
 	return &fakePids{alive: map[int]int64{selfPID: selfTicks, mgrPID: mgrTicks}, chans: map[int][]chan struct{}{}}
 }
 
-func (p *fakePids) Open(pid int, ticks int64) (<-chan struct{}, error) {
+var _ daemon.PidWatcher = (*fakePids)(nil)
+
+func (p *fakePids) Open(pid int, ticks int64) (<-chan struct{}, func(), error) {
 	if onStack(storeWriteFn) {
 		panic("PidWatcher.Open was called inside a store write transaction (S-15)")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if got, ok := p.alive[pid]; !ok || got != ticks {
-		return nil, fmt.Errorf("fake pidfd: no process %d with start ticks %d", pid, ticks)
+		return nil, nil, fmt.Errorf("fake pidfd: no process %d with start ticks %d", pid, ticks)
 	}
 	ch := make(chan struct{})
 	p.chans[pid] = append(p.chans[pid], ch)
-	return ch, nil
+	return ch, func() {}, nil
 }
+
+// Failed never fires: the poller does not fail here.
+func (p *fakePids) Failed() <-chan error { return nil }
 
 // ---- Systemd ----
 

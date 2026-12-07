@@ -50,5 +50,8 @@ type CgroupWatcher interface {
 
 // PidWatcher tracks peer-bound session processes by (pid, startTicks) using pidfds.
 type PidWatcher interface {
-	Open(pid int, startTicks int64) (exited <-chan struct{}, err error)
+	// Open watches pid; release frees the watch's pidfd once its session ended and is safe after exit and twice.
+	Open(pid int, startTicks int64) (exited <-chan struct{}, release func(), err error)
+	// Failed delivers the error when the watcher stops on its own; after it no peer exit is ever seen (INV-2).
+	Failed() <-chan error
 }

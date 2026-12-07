@@ -195,7 +195,7 @@ func TestSeamRuleHook(t *testing.T) {
 		_, _ = (procFS{h.host}).Open(strconv.Itoa(selfPID) + "/cgroup") // unpinned
 		_, _ = (cgroupFS{h.host}).Open("init.scope/cgroup.procs")
 		_, _ = (fakeSystemd{h.host}).ListUnits(ctx)
-		_, _ = (fakePidWatcher{h.host}).Open(mgrPID, mgrTicks)
+		_, _, _ = (fakePidWatcher{h.host}).Open(mgrPID, mgrTicks)
 		return nil
 	})
 	if err != nil {

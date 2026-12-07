@@ -409,7 +409,7 @@ type writerReq struct {
 	switchSet        contractv1.SwitchSet
 	revokeReq        contractv1.RevokeRequest
 	peerStartTicks   int64
-	peerExit         <-chan struct{}
+	peer             peerWatch // the writer owns its release once the request is queued
 	gpuScanRes       gpuScanResultPayload
 	lease            leaseHint
 	discoverOrphans  discoverOrphansStepReq
@@ -462,13 +462,20 @@ func (d *Daemon) readMemInWriter() memSnapshot {
 }
 
 func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
+	// Until queued the writer does not own the peer watch, so a request that never gets there releases it here.
+	unqueued := func(r writerResp) writerResp {
+		if req.peer.release != nil {
+			req.peer.release()
+		}
+		return r
+	}
 	if d.isStopping() {
-		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
+		return unqueued(writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}})
 	}
 	// Drain pending watcher events through eventWorkerLoop before mutating HTTP calls.
 	if isExternalHTTPCmd(req.kind) && d.cfg.Mode == contractv1.ModeCgroup && d.opts.Watcher != nil {
 		if err := d.syncHostEvents(ctx); err != nil {
-			return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
+			return unqueued(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}})
 		}
 	}
 
@@ -480,9 +487,9 @@ func (d *Daemon) sendWriter(ctx context.Context, req writerReq) writerResp {
 			d.onCmdQueued()
 		}
 	case <-d.stopCh:
-		return writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}}
+		return unqueued(writerResp{apiErr: &apiError{status: http.StatusServiceUnavailable, code: contractv1.ErrorCodeDaemonRecovering, message: "daemon stopping", retryAfterS: 1}})
 	case <-ctx.Done():
-		return writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}}
+		return unqueued(writerResp{apiErr: &apiError{status: http.StatusInternalServerError, code: contractv1.ErrorCodeInternal, message: "request canceled"}})
 	}
 	// Once queued to the writer, never answer daemon_recovering: only the committed result or internal.
 	var res writerResp

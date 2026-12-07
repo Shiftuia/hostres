@@ -375,18 +375,29 @@ type pidOpen struct {
 	ticks int64
 }
 
-type fakePids struct {
-	mu    sync.Mutex
-	alive map[int]int64
-	chans map[int][]chan struct{}
-	opens []pidOpen
+// pidHandle is one successful Open: its pidfd is held until the daemon calls the release Open returned.
+type pidHandle struct {
+	pidOpen
+	released int
 }
+
+type fakePids struct {
+	mu      sync.Mutex
+	alive   map[int]int64
+	chans   map[int][]chan struct{}
+	opens   []pidOpen
+	handles []*pidHandle
+	failed  chan error
+}
+
+var _ daemon.PidWatcher = (*fakePids)(nil)
 
 func newFakePids() *fakePids {
-	return &fakePids{alive: map[int]int64{selfPID: selfTicks, mgrPID: mgrTicks}, chans: map[int][]chan struct{}{}}
+	return &fakePids{alive: map[int]int64{selfPID: selfTicks, mgrPID: mgrTicks}, chans: map[int][]chan struct{}{},
+		failed: make(chan error, 1)}
 }
 
-func (p *fakePids) Open(pid int, ticks int64) (<-chan struct{}, error) {
+func (p *fakePids) Open(pid int, ticks int64) (<-chan struct{}, func(), error) {
 	if onStack(storeWriteFn) {
 		panic("PidWatcher.Open was called inside a store write transaction (docs/SPEC.md S-15 step 7)")
 	}
@@ -394,12 +405,23 @@ func (p *fakePids) Open(pid int, ticks int64) (<-chan struct{}, error) {
 	defer p.mu.Unlock()
 	p.opens = append(p.opens, pidOpen{pid, ticks})
 	if got, ok := p.alive[pid]; !ok || got != ticks {
-		return nil, fmt.Errorf("fake pidfd: no process %d with start ticks %d", pid, ticks)
+		return nil, nil, fmt.Errorf("fake pidfd: no process %d with start ticks %d", pid, ticks)
 	}
 	ch := make(chan struct{})
 	p.chans[pid] = append(p.chans[pid], ch)
-	return ch, nil
+	hd := &pidHandle{pidOpen: pidOpen{pid, ticks}}
+	p.handles = append(p.handles, hd)
+	return ch, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		hd.released++
+	}, nil
 }
+
+// Failed is the poller-failure signal of the port; fail feeds it.
+func (p *fakePids) Failed() <-chan error { return p.failed }
+
+func (p *fakePids) fail(err error) { p.failed <- err }
 
 // exit ends process pid: every channel handed out for it closes, and it cannot be opened again.
 func (p *fakePids) exit(pid int) {
@@ -416,6 +438,32 @@ func (p *fakePids) opened() []pidOpen {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.opens)
+}
+
+// handleCount is the number of successful Opens so far; released reports whether handle i was released.
+func (p *fakePids) handleCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.handles)
+}
+
+func (p *fakePids) released(i int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.handles[i].released > 0
+}
+
+// held counts the handles from index from on that are not released yet.
+func (p *fakePids) held(from int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, hd := range p.handles[from:] {
+		if hd.released == 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // ---- Systemd ----

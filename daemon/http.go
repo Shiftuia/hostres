@@ -464,12 +464,12 @@ func (d *Daemon) httpOpenSession(w http.ResponseWriter, r *http.Request) {
 	wreq := writerReq{kind: cmdOpenSession, sessionOpen: req}
 	if req.BindPeer {
 		cred, _ := peerCredFromRequest(r)
-		ticks, exited, err := d.openPeer(cred)
+		ticks, watch, err := d.openPeer(cred)
 		if err != nil {
 			writeAPIError(w, &apiError{status: http.StatusBadRequest, code: contractv1.ErrorCodeInvalidRequest, message: "cannot verify session peer"})
 			return
 		}
-		wreq.peerPID, wreq.peerStartTicks, wreq.peerExit = cred.pid, ticks, exited
+		wreq.peerPID, wreq.peerStartTicks, wreq.peer = cred.pid, ticks, watch
 	}
 	res := d.sendWriter(r.Context(), wreq)
 	if res.apiErr != nil {

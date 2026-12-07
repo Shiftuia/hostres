@@ -51,6 +51,7 @@ type harness struct {
 	cli   *http.Client
 	adm   *http.Client
 	stopF func()
+	d     *daemon.Daemon // the running daemon, for its Fatal channel
 }
 
 type opts struct {
@@ -136,6 +137,7 @@ func (h *harness) start() {
 	}
 	d, err := daemon.New(h.cfg, o)
 	must(h.t, err)
+	h.d = d
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()

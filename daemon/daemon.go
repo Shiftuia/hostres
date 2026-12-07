@@ -134,7 +134,7 @@ type Daemon struct {
 	// ws is owned exclusively by the writer goroutine (and Phase A before it starts).
 	ws writerState
 
-	peerWatches map[string]context.CancelFunc // owned by the writer
+	peerWatches map[string]peerWatchHandle // owned by the writer
 
 	// Paged cgroupfs directory discovery cursor owned exclusively by the writer goroutine.
 	orphanDirCursor      cgroupDirCursor
@@ -432,7 +432,7 @@ func readPhaseAHostFacts(mode contractv1.Mode, bootID string, procFS, devFS, cgF
 
 type peerProbeResult struct {
 	deadSessions map[string]bool
-	liveSessions map[string]<-chan struct{}
+	liveSessions map[string]peerWatch
 }
 
 func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) error {
@@ -502,7 +502,7 @@ func (d *Daemon) checkModeSwitchConflict(ctx context.Context, bootID string) err
 func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error) {
 	res := peerProbeResult{
 		deadSessions: make(map[string]bool),
-		liveSessions: make(map[string]<-chan struct{}),
+		liveSessions: make(map[string]peerWatch),
 	}
 	var peerSessions []store.Session
 	err := d.opts.Store.Read(ctx, func(tx store.Tx) error {
@@ -525,12 +525,17 @@ func (d *Daemon) probePeerSessions(ctx context.Context) (peerProbeResult, error)
 			res.deadSessions[s.ID] = true
 			continue
 		}
-		exited, err := d.opts.PidWatcher.Open(int(s.PeerPid.Int64), s.PeerStartTicks.Int64)
-		if err != nil || !peerRunning(exited) {
+		exited, release, err := d.opts.PidWatcher.Open(int(s.PeerPid.Int64), s.PeerStartTicks.Int64)
+		if err != nil {
 			res.deadSessions[s.ID] = true
 			continue
 		}
-		res.liveSessions[s.ID] = exited
+		if !peerRunning(exited) {
+			release()
+			res.deadSessions[s.ID] = true
+			continue
+		}
+		res.liveSessions[s.ID] = peerWatch{exited: exited, release: release}
 	}
 	return res, nil
 }
@@ -669,18 +674,21 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return fmt.Errorf("daemon: probe peer sessions: %w", err)
 	}
 	if err := startCtx.Err(); err != nil {
+		peerProbe.releaseAll()
 		cleanup()
 		return err
 	}
 
 	facts, err := d.runPhaseA(startCtx, bootID, peerProbe)
 	if err != nil {
+		peerProbe.releaseAll()
 		d.setStartupFailure(err.Error())
 		cleanup()
 		return fmt.Errorf("daemon: phase A: %w", err)
 	}
 
 	if err := startCtx.Err(); err != nil {
+		peerProbe.releaseAll()
 		cleanup()
 		return err
 	}
@@ -689,13 +697,16 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.managerPID = facts.managerPID
 	d.managerStartTicks = facts.managerStartTicks
 
+	d.watchPidWatcherFailure()
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		d.peerWatches = make(map[string]context.CancelFunc)
-		for sid, exited := range peerProbe.liveSessions {
+		d.peerWatches = make(map[string]peerWatchHandle)
+		for sid, w := range peerProbe.liveSessions {
 			if _, active := d.ws.sessionDeadlines[sid]; active {
-				d.watchPeer(sid, exited)
+				d.watchPeer(sid, w)
+			} else {
+				w.release()
 			}
 		}
 		d.writerLoop()
