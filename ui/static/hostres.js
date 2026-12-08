@@ -22,6 +22,10 @@
       } else {
         cmp = ka.text.localeCompare(kb.text);
       }
+      // Keyless cells stay last in both directions, so only the keyed comparison flips.
+      if (ka.hasKey !== kb.hasKey) {
+        return cmp;
+      }
       return ascending ? cmp : -cmp;
     };
   }
@@ -50,7 +54,9 @@
       if (!table.tHead || !table.tHead.rows.length) {
         return;
       }
-      Array.from(table.tHead.rows[0].cells).forEach(function (th) {
+      Array.from(table.tHead.rows[0].cells).forEach(function (th, i) {
+        // The id lets the refresh give focus back to the same header after the swap.
+        th.id = "hostres-sort-" + i;
         th.setAttribute("tabindex", "0");
         th.addEventListener("click", function () {
           sortBy(table, th);
@@ -65,11 +71,24 @@
     });
   }
 
-  function captureState(root) {
-    const scrolls = [];
-    root.querySelectorAll(".scroll").forEach(function (el) {
-      scrolls.push(el.scrollLeft);
+  function wireFocusIds(root) {
+    // Summaries and period links are focusable but carry no id; the refresh needs one to return focus.
+    root.querySelectorAll("details[id] > summary").forEach(function (el) {
+      el.id = el.parentNode.id + "-summary";
     });
+    root.querySelectorAll("a.period").forEach(function (el, i) {
+      el.id = "hostres-period-" + i;
+    });
+  }
+
+  function captureState(root) {
+    // Keyed by data-scroll-id: an index shifts when a block appears or disappears.
+    const scrolls = {};
+    root.querySelectorAll(".scroll[data-scroll-id]").forEach(function (el) {
+      scrolls[el.getAttribute("data-scroll-id")] = el.scrollLeft;
+    });
+    const active = document.activeElement;
+    const focusId = active && active !== document.body && root.contains(active) && active.id ? active.id : null;
     const openDetails = [];
     root.querySelectorAll("details[id]").forEach(function (el) {
       if (el.open) {
@@ -82,20 +101,20 @@
       const headerCells = Array.from(sortedTh.parentNode.children);
       sortState = { index: headerCells.indexOf(sortedTh), dir: sortedTh.getAttribute("aria-sort") };
     }
-    return { windowY: window.scrollY, scrolls: scrolls, openDetails: openDetails, sort: sortState };
+    return { windowY: window.scrollY, scrolls: scrolls, focusId: focusId, openDetails: openDetails, sort: sortState };
   }
 
   function restoreState(root, state) {
-    const scrollEls = root.querySelectorAll(".scroll");
-    scrollEls.forEach(function (el, i) {
-      if (i < state.scrolls.length) {
-        el.scrollLeft = state.scrolls[i];
-      }
-    });
     state.openDetails.forEach(function (id) {
       const el = root.querySelector("#" + id);
       if (el) {
         el.open = true;
+      }
+    });
+    root.querySelectorAll(".scroll[data-scroll-id]").forEach(function (el) {
+      const left = state.scrolls[el.getAttribute("data-scroll-id")];
+      if (left !== undefined) {
+        el.scrollLeft = left;
       }
     });
     if (state.sort) {
@@ -108,13 +127,25 @@
         }
       }
     }
+    if (state.focusId) {
+      const el = document.getElementById(state.focusId);
+      if (el) {
+        el.focus({ preventScroll: true });
+      }
+    }
     window.scrollTo(0, state.windowY);
+  }
+
+  function selectionActive() {
+    const sel = window.getSelection && window.getSelection();
+    return !!sel && !sel.isCollapsed && sel.toString() !== "";
   }
 
   let refreshing = false;
 
   function refresh(root) {
-    if (document.hidden || refreshing) {
+    // Swapping the DOM would drop a selection the owner is reading or copying.
+    if (document.hidden || refreshing || selectionActive()) {
       return;
     }
     refreshing = true;
@@ -135,6 +166,10 @@
         if (!next) {
           return;
         }
+        // A selection begun while the fetch was in flight must survive too.
+        if (document.hidden || selectionActive()) {
+          return;
+        }
         const state = captureState(root);
         while (root.firstChild) {
           root.removeChild(root.firstChild);
@@ -144,6 +179,7 @@
         }
         root.classList.remove("stale");
         wireSorting(root);
+        wireFocusIds(root);
         restoreState(root, state);
       })
       .catch(function () {
@@ -160,6 +196,7 @@
       return;
     }
     wireSorting(root);
+    wireFocusIds(root);
     const seconds = parseInt(root.getAttribute("data-refresh-s"), 10) || 10;
     const tick = function () {
       refresh(root);

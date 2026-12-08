@@ -33,6 +33,7 @@ go test -race ./acceptance/step6/ -v
 - K-26. `TestUIHistoryRowNamesAt375px` checks row identity in the first column under the mobile stylesheet rule.
 - K-27. `TestUIHeadlineWithZeroEligibleWait/fresh_queue` and `TestUIHeadlineWithZeroEligibleWait/just_unpaused` cover a real zero eligible wait and its primary reason.
 - K-28. `TestUINotableEventShowsEndedLeaseSource` checks the summary contract and rendered source for a labeled or unlabeled ended lease.
+- K-30. `TestUIScrollBlocksHaveStableIDs` checks that every `.scroll` block has a unique `data-scroll-id` that stays the same when another block appears or disappears. `TestUIScriptNamesScrollFocusAndSelectionHooks` checks that the script uses `data-scroll-id`, `activeElement` and `getSelection`. Keyless cells sorting last in both directions, and focus and selection surviving the swap, are checked only in a browser.
 
 1. Round 2. The headline is one named value with a typed state, tone and ordered parts, including the period suffix. `TestUIHeadlineHasSingleProducer` checks its view model and sole Go producer. `TestUIHeadlineUsesOneTemplatePath` checks the template consumes that value once in order.
 2. Round 2. `TestUIHeadlineWithZeroEligibleWait/just_unpaused` checks the paused headline before unpausing. `TestUIHeadlineRulesAndPrecedence/rule7_running_and_waiting_with_summary_suffix` checks the full order of the base clause, longest wait and period suffix.

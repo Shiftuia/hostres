@@ -57,7 +57,7 @@
 
 <section class="leases">
 {{if .Leases}}
-<div class="scroll">
+<div class="scroll" data-scroll-id="leases">
 <table class="leases">
 <thead><tr>
 <th tabindex="0">Status</th>
@@ -105,7 +105,7 @@
 {{if .SummaryError}}<p class="block-error">{{.SummaryError}}</p>
 {{else}}
 {{if .Notable}}
-<div class="scroll">
+<div class="scroll" data-scroll-id="events">
 <table>
 <thead><tr><th>At</th><th>Kind</th><th>Severity</th><th>Lease / host</th><th>Details</th></tr></thead>
 <tbody>
@@ -117,7 +117,7 @@
 {{if .NotableRest}}
 <details id="events-more">
 <summary>{{.NotableRestN}} more</summary>
-<div class="scroll">
+<div class="scroll" data-scroll-id="events-more">
 <table>
 <thead><tr><th>At</th><th>Kind</th><th>Severity</th><th>Lease / host</th><th>Details</th></tr></thead>
 <tbody>
@@ -135,7 +135,7 @@
 
 {{if .Switches}}<details id="switches">
 <summary>Switches</summary>
-<div class="scroll">
+<div class="scroll" data-scroll-id="switches">
 <table>
 <thead><tr><th>Key</th><th class="num">Value</th><th>Source</th><th>Actor</th><th>Reason</th><th>Note</th><th>At</th></tr></thead>
 <tbody>
@@ -148,7 +148,7 @@
 
 {{if not .SummaryError}}<details id="history">
 <summary>History by tenant and label</summary>
-<div class="scroll">
+<div class="scroll" data-scroll-id="history">
 <table>
 <thead><tr><th>Name</th><th class="opt">Tenant</th><th class="num">Leases</th><th class="num">Wait median</th><th class="num opt">Wait p95</th><th class="num">Wait max</th><th>Hold</th><th>Ended as</th><th class="num">Warnings</th><th class="num">Alerts</th></tr></thead>
 <tbody>

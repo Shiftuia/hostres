@@ -1,6 +1,7 @@
 package acceptance_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -201,5 +202,150 @@ func TestUINotableEventShowsEndedLeaseSource(t *testing.T) {
 			}
 			t.Fatal("notable events table missing its source column")
 		})
+	}
+}
+
+// scrollBlocks maps each .scroll element of a page to its data-scroll-id, keyed by what the block
+// holds: the id of its enclosing <details> (empty outside one) and the headers of its table.
+func scrollBlocks(t *testing.T, label, doc string) map[string]string {
+	t.Helper()
+	tags := scanHTMLTags(doc)
+	blocks := map[string]string{}
+	seenIDs := map[string]string{}
+	var open []htmlTag // open non-void elements, outermost first
+	for i, tag := range tags {
+		if tag.closing {
+			for j := len(open) - 1; j >= 0; j-- {
+				if open[j].name == tag.name {
+					open = open[:j]
+					break
+				}
+			}
+			continue
+		}
+		if tag.hasClass("scroll") {
+			details := ""
+			for j := len(open) - 1; j >= 0; j-- {
+				if open[j].name == "details" {
+					details, _ = open[j].attr("id")
+					break
+				}
+			}
+			var headers []string
+			if tables := extractTables(elementInnerHTML(doc, tags, i)); len(tables) > 0 {
+				for _, h := range tables[0].headers {
+					headers = append(headers, h.text)
+				}
+			}
+			key := details + "/" + strings.Join(headers, ",")
+			id, ok := tag.attr("data-scroll-id")
+			switch {
+			case !ok || strings.TrimSpace(id) == "":
+				t.Errorf("%s: .scroll block %q has no data-scroll-id", label, key)
+			case seenIDs[id] != "":
+				t.Errorf("%s: data-scroll-id %q is used by both %q and %q; it must be unique", label, id, seenIDs[id], key)
+			default:
+				seenIDs[id] = key
+			}
+			if _, dup := blocks[key]; dup {
+				t.Errorf("%s: two .scroll blocks hold the same table %q", label, key)
+			}
+			blocks[key] = id
+		}
+		if !htmlVoidTags[tag.name] {
+			open = append(open, tag)
+		}
+	}
+	return blocks
+}
+
+// Scroll offsets are restored by a stable id, so every .scroll block carries a unique
+// data-scroll-id that names the block, not its position: the same table keeps its id when
+// another block appears or disappears between two refreshes.
+func TestUIScrollBlocksHaveStableIDs(t *testing.T) {
+	render := func(t *testing.T, leases, events int) string {
+		sObj := baseStatusObj()
+		ls := []any{}
+		for i := 1; i <= leases; i++ {
+			ls = append(ls, makeSyntheticGrantedLease(i, fmt.Sprintf("0193a6e9-2222-7aaa-8bbb-ccccdddd%04d", i), "client-a", "work", "scroll-job", 1, 64, "none", true, nil))
+		}
+		sObj["leases"] = ls
+		sumObj := baseSummaryObj("24h")
+		notable := []any{}
+		for i := events; i >= 1; i-- {
+			notable = append(notable, map[string]any{
+				"seq": 100 + i, "event_id": fmt.Sprintf("0193a6f3-aaaa-7bbb-8ccc-dddddddd%04d", i),
+				"at":          t0Wall.Add(-time.Duration(events+1-i) * time.Minute).Format("2006-01-02T15:04:05.000Z"),
+				"instance_id": fixInstanceID, "host_id": testHostID, "kind": "writer_stall", "severity": "warning",
+				"payload": map[string]any{"stall_ms": 1000 + i, "sessions_extended": 1},
+			})
+		}
+		sumObj["notable"], sumObj["notable_total"] = notable, events
+		sumObj["host"] = map[string]any{"warnings": events, "alerts": 0}
+		api := newFakeReadAPI(t, baseHealthObj(), sObj, baseMetricsObj(), sumObj)
+		r := renderHandler(t, ui.New(api, newFakeClock()), http.MethodGet, "/ui/", nil)
+		if r.status != http.StatusOK {
+			t.Fatalf("render = %d, want 200", r.status)
+		}
+		return r.body
+	}
+
+	// Before: no leases table, 9 events (5 shown, 4 in <details id="events-more">).
+	// After: the leases table appears and the collapsed events disappear.
+	before := scrollBlocks(t, "before", render(t, 0, 9))
+	after := scrollBlocks(t, "after", render(t, 1, 2))
+
+	var shared, onlyBefore, onlyAfter []string
+	for key, id := range before {
+		afterID, ok := after[key]
+		if !ok {
+			onlyBefore = append(onlyBefore, key)
+			continue
+		}
+		shared = append(shared, key)
+		if id != afterID {
+			t.Errorf("block %q has data-scroll-id %q before and %q after another block appeared; it must be stable", key, id, afterID)
+		}
+	}
+	for key := range after {
+		if _, ok := before[key]; !ok {
+			onlyAfter = append(onlyAfter, key)
+		}
+	}
+	if len(shared) < 2 || len(onlyBefore) == 0 || len(onlyAfter) == 0 {
+		t.Fatalf("fixture must keep at least 2 blocks and add and drop one: shared %v, only before %v, only after %v", shared, onlyBefore, onlyAfter)
+	}
+	// The same id must not name a different block in the other render (an index-based id would).
+	byID := map[string]string{}
+	for _, blocks := range []map[string]string{before, after} {
+		for key, id := range blocks {
+			if id == "" {
+				continue
+			}
+			if other, ok := byID[id]; ok && other != key {
+				t.Errorf("data-scroll-id %q names %q in one render and %q in the other", id, other, key)
+			}
+			byID[id] = key
+		}
+	}
+}
+
+// The refresh swap restores scroll by data-scroll-id, puts keyboard focus back on the element
+// with the focused id, and does not swap while a text selection is active. The script runs only
+// in a browser, so this pins that it names each hook.
+func TestUIScriptNamesScrollFocusAndSelectionHooks(t *testing.T) {
+	handler := ui.New(newFakeReadAPI(t, baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")), newFakeClock())
+	js := renderHandler(t, handler, http.MethodGet, "/ui/static/hostres.js", nil)
+	if js.status != http.StatusOK {
+		t.Fatalf("script = %d, want 200", js.status)
+	}
+	for _, want := range []struct{ hook, why string }{
+		{"data-scroll-id", "scroll offsets must be saved and restored by the block's stable id"},
+		{"activeElement", "the swap must remember which element had keyboard focus"},
+		{"getSelection", "the swap must be skipped while a text selection is active"},
+	} {
+		if !strings.Contains(js.body, want.hook) {
+			t.Errorf("script does not use %q: %s", want.hook, want.why)
+		}
 	}
 }
