@@ -84,13 +84,28 @@ func runDaemon(ctx context.Context) error {
 	if err := d.Start(ctx); err != nil {
 		return err
 	}
-	runErr := waitDaemon(ctx, d, watchdog)
+	runErr := waitDaemon(ctx, d, watchdog, realTicker)
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return errors.Join(runErr, d.Stop(stopCtx))
 }
 
-func waitDaemon(ctx context.Context, d *daemon.Daemon, watchdog time.Duration) error {
+// watchedDaemon is the part of the daemon waitDaemon needs; tests hold the writer through it.
+type watchedDaemon interface {
+	Fatal() <-chan error
+	WaitForWriter(ctx context.Context) error
+}
+
+// realTicker is the production watchdog ticker; tests inject their own to advance time by hand.
+func realTicker(period time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTicker(period)
+	return t.C, t.Stop
+}
+
+// waitDaemon pings the watchdog only after the writer answers, so a hung writer stops the pings
+// and systemd restarts the daemon.
+func waitDaemon(ctx context.Context, d watchedDaemon, watchdog time.Duration,
+	newTicker func(time.Duration) (<-chan time.Time, func())) error {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -100,9 +115,9 @@ func waitDaemon(ctx context.Context, d *daemon.Daemon, watchdog time.Duration) e
 	}
 	var ping <-chan time.Time
 	if notified && watchdog > 0 {
-		ticker := time.NewTicker(watchdog / 2)
-		defer ticker.Stop()
-		ping = ticker.C
+		var stop func()
+		ping, stop = newTicker(watchdog / 2)
+		defer stop()
 	}
 	for {
 		select {
