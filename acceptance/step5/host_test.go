@@ -326,7 +326,7 @@ func (p procFS) Open(name string) (fs.File, error) {
 	f := p.f
 	pid, file, _ := strings.Cut(name, "/")
 	if pid == strconv.Itoa(selfPID) && file == "stat" && onStack(storeWriteFn) {
-		f.t.Errorf("the peer's /proc stat was read inside a store write transaction (docs/SPEC.md S-15 step 7)")
+		f.t.Errorf("the peer's /proc stat was read inside a store write transaction (S-15 in openspec/specs/crash-recovery)")
 	}
 	f.mu.Lock()
 	var gate *readGate
@@ -399,7 +399,7 @@ func newFakePids() *fakePids {
 
 func (p *fakePids) Open(pid int, ticks int64) (<-chan struct{}, func(), error) {
 	if onStack(storeWriteFn) {
-		panic("PidWatcher.Open was called inside a store write transaction (docs/SPEC.md S-15 step 7)")
+		panic("PidWatcher.Open was called inside a store write transaction (S-15 in openspec/specs/crash-recovery)")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

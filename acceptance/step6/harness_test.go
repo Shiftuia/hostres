@@ -58,7 +58,7 @@ func setOptionField(t testing.TB, o *daemon.Options, name string, val any) {
 	t.Helper()
 	f := reflect.ValueOf(o).Elem().FieldByName(name)
 	if !f.IsValid() || !f.CanSet() {
-		t.Fatalf("daemon.Options lacks exported field %s (see ADR 0021)", name)
+		t.Fatalf("daemon.Options lacks exported field %s (see the read-only UI entry in openspec/decisions.md)", name)
 	}
 	rv := reflect.ValueOf(val)
 	if !rv.Type().AssignableTo(f.Type()) {
@@ -71,7 +71,7 @@ func daemonReadHandler(t testing.TB, d *daemon.Daemon) http.Handler {
 	t.Helper()
 	m := reflect.ValueOf(d).MethodByName("ReadHandler")
 	if !m.IsValid() {
-		t.Fatalf("*daemon.Daemon lacks ReadHandler() http.Handler method (see ADR 0021)")
+		t.Fatalf("*daemon.Daemon lacks ReadHandler() http.Handler method (see the read-only UI entry in openspec/decisions.md)")
 	}
 	res := m.Call(nil)
 	if len(res) != 1 {
