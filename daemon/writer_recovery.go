@@ -42,7 +42,7 @@ func (d *Daemon) verifyLease(ctx context.Context, l store.Lease, h leaseHint) wr
 	}
 	if !limitsOK {
 		switch {
-		case l.EnforcementFailed != 0:
+		case l.EnforcementFailed != 0 && !h.retry:
 			return d.enforcementFailed(ctx, l, h, cgCheck, "")
 		case !h.verify:
 			return unusable

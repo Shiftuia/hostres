@@ -28,6 +28,7 @@ func (d *Daemon) runDueWorkIfNeeded(ctx context.Context) error {
 	// 10-minute live reconcile trigger (cgroup mode, no DB write needed here).
 	if d.cfg.Mode == contractv1.ModeCgroup && !d.ws.recovering && nowBootMs-d.ws.lastReconcileBootMs >= liveReconcileIntervalMs {
 		d.ws.lastReconcileBootMs = nowBootMs
+		d.startEnforcementRetryRound()
 		d.publishSnapshotNoTx()
 		d.triggerReconcile()
 		if !d.hasDueWork(nowBootMs) {

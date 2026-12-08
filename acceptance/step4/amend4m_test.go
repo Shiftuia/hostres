@@ -258,8 +258,9 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 			h.wantCapacityCharge(3, 1024, id)
 			wantState(t, h.getLease(v, nextID), "queued", "")
 			one(t, alerts(), "one alert across periodic inspections and restart")
-			if n := len(h.host.callsSince(mark, "SetUnitProperties", slice)); n != 1 {
-				t.Errorf("failed lease received %d correction calls without a fresh recheck, want 1", n)
+			// The periodic ticks never correct; each daemon start retries the failed lease once.
+			if n := len(h.host.callsSince(mark, "SetUnitProperties", slice)); n != 2 {
+				t.Errorf("failed lease received %d correction calls across two starts, want one per start (2)", n)
 			}
 
 			h.host.setFailSet(false)

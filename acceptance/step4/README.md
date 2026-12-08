@@ -43,7 +43,7 @@ Step 3's rules hold. What the fakes model (`acceptance/step4/host_test.go`): Sys
 25. **Fenced observations.** A stale absence observation cannot erase a newer charged orphan; a revoke across a cgroup identity change returns a reset receipt; a terminal release records throttle growth after phase B's sample.
 26. **Elapsed deadlines and in-flight charges.** A heartbeat cannot renew an elapsed TTL during recovery; a running preparation stays charged through cancellation and cleanup.
 27. **No recovery batches.** A drain's slice is read, decided and committed before the next slice is read; every empty drain at restart ends within the first pass.
-28. **Kernel-limit mismatch** gets one `SetUnitProperties`; if it survives, one `enforcement_error(set_property)` and no second correction.
+28. **Kernel-limit mismatch** gets one `SetUnitProperties`; if it survives, one `enforcement_error(set_property)` and no second correction until the next daemon start or 10 min reconcile, which retry it once without a new alert.
 29. **Charged orphans use the 10 s pass:** an orphan that empties after the first steady-state pass is stopped and its charge released by the next 10 s reinspection.
 
 `hostres exec` (`cli.Exec`): argv after `--`, env from `ExecOptions.Env`, the Go client's confirm at `HOSTRES_ENDPOINT`, then the `Exec` seam (a supervised child in production); exits 2, 77 and 69 as in FR-21.

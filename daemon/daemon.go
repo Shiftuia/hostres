@@ -109,6 +109,10 @@ type Daemon struct {
 	unverifiedInMem      map[string]bool
 	invalidationPending  map[string]bool
 	verifiedRescanGen    map[string]uint64
+	// An enforcement_failed lease gets one forced correction per retry round: the first round is phase B of
+	// this start, each later one a 10 min live reconcile. retriedRound is the round a lease last tried.
+	retryRound   uint64
+	retriedRound map[string]uint64
 
 	// Monotonic generation counter for GPU scan worker results.
 	gpuScanGenSeq atomic.Uint64
@@ -204,6 +208,8 @@ func New(cfg Config, opts Options) (*Daemon, error) {
 		unverifiedInMem:     make(map[string]bool),
 		invalidationPending: make(map[string]bool),
 		verifiedRescanGen:   make(map[string]uint64),
+		retryRound:          1,
+		retriedRound:        make(map[string]uint64),
 		notifyCh:            make(chan struct{}),
 		dbWritable:          true,
 		uiSem:               make(chan struct{}, uiConcurrencyCap),

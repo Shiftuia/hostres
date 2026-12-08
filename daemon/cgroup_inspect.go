@@ -64,9 +64,17 @@ func (d *Daemon) inspectLeasePropsDBus(l store.Lease) leaseHint {
 // inspectLease inspects one charged lease for recovery or live reconcile (kind), and runs the one
 // forced correction the writer may ask for. ok is false when the pass has to stop.
 func (d *Daemon) inspectLease(kind writerCmdKind, l store.Lease, listedActive, fullRescan bool) (leaseReply, bool) {
-	force, allow := false, l.EnforcementFailed == 0
+	retry := l.EnforcementFailed != 0 && d.enforcementRetryOwed(l.ID)
+	force, allow := false, l.EnforcementFailed == 0 || retry
 	for {
+		// Spent before the call so no concurrent pass sees the round as owed while systemd is being asked
+		// given back below when the pass never reached SetUnitProperties.
+		spent := d.spendEnforcementRetry(l.ID)
 		hint, fail := d.inspectChargedLeaseDBus(l, listedActive, force, allow)
+		hint.retry = retry
+		if !hint.kernelCorrected {
+			d.refundEnforcementRetry(l.ID, spent)
+		}
 		if d.lifeCtx.Err() != nil || (fail && kind == cmdRecoverLease) {
 			return leaseReply{}, false
 		}
@@ -413,7 +421,7 @@ func (d *Daemon) runLiveReconcileOnce() {
 	for _, l := range d.chargedLeases() {
 		handled := d.isLeaseVerifiedForRescan(l.ID, rgenBefore) &&
 			((l.VerifiedEpoch.Valid && l.VerifiedEpoch.Int64 == snap.epoch && !d.isLeaseUnverifiedInMem(l.ID)) ||
-				l.EnforcementFailed != 0)
+				(l.EnforcementFailed != 0 && !d.enforcementRetryOwed(l.ID)))
 		sn := leaseSliceName(enum.Class(l.Class), l.ID)
 		if active[sn] && handled && !fullRescan {
 			continue

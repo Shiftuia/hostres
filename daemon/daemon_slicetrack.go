@@ -295,6 +295,7 @@ func (d *Daemon) pruneLeaseInMem(leaseID, sliceName string) {
 		delete(d.unverifiedInMem, leaseID)
 		delete(d.invalidationPending, leaseID)
 		delete(d.verifiedRescanGen, leaseID)
+		delete(d.retriedRound, leaseID)
 	}
 	if sliceName != "" {
 		if st, ok := d.sliceTrack[sliceName]; ok && !st.prepActive && !st.stopActive && d.canPruneSliceTrackLocked(sliceName) {
@@ -312,7 +313,7 @@ func (d *Daemon) pruneTerminalInMem(snap *readSnapshot) {
 	}
 	d.sliceMu.Lock()
 	defer d.sliceMu.Unlock()
-	if len(d.unverifiedInMem) == 0 && len(d.invalidationPending) == 0 && len(d.verifiedRescanGen) == 0 && len(d.sliceTrack) == 0 {
+	if len(d.unverifiedInMem) == 0 && len(d.invalidationPending) == 0 && len(d.verifiedRescanGen) == 0 && len(d.retriedRound) == 0 && len(d.sliceTrack) == 0 {
 		return
 	}
 	activeIDs := make(map[string]bool, len(snap.activeLeases)+2)
@@ -344,9 +345,49 @@ func (d *Daemon) pruneTerminalInMem(snap *readSnapshot) {
 			delete(d.verifiedRescanGen, lid)
 		}
 	}
+	for lid := range d.retriedRound {
+		if !activeIDs[lid] {
+			delete(d.retriedRound, lid)
+		}
+	}
 	for sn, st := range d.sliceTrack {
 		if !activeSlices[sn] && !st.prepActive && !st.stopActive {
 			delete(d.sliceTrack, sn)
 		}
 	}
+}
+
+// enforcementRetryOwed reports whether a failed lease has not yet had its correction in this round.
+func (d *Daemon) enforcementRetryOwed(leaseID string) bool {
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	return d.retriedRound[leaseID] != d.retryRound
+}
+
+// spendEnforcementRetry spends the lease's correction of this round and returns what it replaced, so the
+// retry cannot loop even for a lease that first fails in this round.
+func (d *Daemon) spendEnforcementRetry(leaseID string) (prev uint64) {
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	prev = d.retriedRound[leaseID]
+	d.retriedRound[leaseID] = d.retryRound
+	return prev
+}
+
+// refundEnforcementRetry restores a spend whose pass never reached systemd, leaving the correction owed.
+func (d *Daemon) refundEnforcementRetry(leaseID string, prev uint64) {
+	d.sliceMu.Lock()
+	defer d.sliceMu.Unlock()
+	if prev == 0 {
+		delete(d.retriedRound, leaseID)
+		return
+	}
+	d.retriedRound[leaseID] = prev
+}
+
+// startEnforcementRetryRound opens the next round: the 10 min live reconcile owes every failed lease one.
+func (d *Daemon) startEnforcementRetryRound() {
+	d.sliceMu.Lock()
+	d.retryRound++
+	d.sliceMu.Unlock()
 }

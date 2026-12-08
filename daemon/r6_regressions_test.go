@@ -47,6 +47,7 @@ type r6FakeHost struct {
 	getPropsErr        map[string]error
 	getPropsHook       func(ctx context.Context, name string) (map[string]any, error, bool)
 	setPropsErr        map[string]error
+	setPropsCalls      map[string]int // SetUnitProperties calls per unit, refused ones included
 	stopErr            map[string]error
 	stopJobRes         map[string]string
 	stopHook           func(ctx context.Context, name, mode string, ch chan<- string) (bool, error)
@@ -86,6 +87,7 @@ func newR6FakeHost() *r6FakeHost {
 		startErr:      make(map[string]error),
 		getPropsErr:   make(map[string]error),
 		setPropsErr:   make(map[string]error),
+		setPropsCalls: make(map[string]int),
 		stopErr:       make(map[string]error),
 		stopJobRes:    make(map[string]string),
 		watches:       make(map[string]bool),
@@ -325,6 +327,7 @@ func (h *r6FakeHost) StopUnit(ctx context.Context, name, mode string, ch chan<- 
 func (h *r6FakeHost) SetUnitProperties(_ context.Context, name string, _ bool, props ...UnitProperty) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.setPropsCalls[name]++
 	if err, ok := h.setPropsErr[name]; ok && err != nil {
 		return err
 	}

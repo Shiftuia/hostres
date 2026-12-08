@@ -100,6 +100,7 @@ type leaseHint struct {
 	watchErr        bool
 	recreated       bool
 	kernelCorrected bool
+	retry           bool // an enforcement_failed lease whose one correction of this round is being tried
 	setPropErr      string
 }
 

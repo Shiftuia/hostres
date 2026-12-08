@@ -53,7 +53,9 @@ func TestRecoveryFinishesAfterPostCorrectionReadTimesOut(t *testing.T) {
 	}
 
 	// With the effective limits still wrong, the next daemon must remember the
-	// failed correction and allow an eligible peer to proceed.
+	// failed correction and allow an eligible peer to proceed. Its one retry of
+	// the correction reads back at once and leaves the limits wrong.
+	h.host.setPlan(slice, jobPlan{})
 	h.restart(time.Second)
 	h.host.setCaller(sliceCgroup(slice) + "/payload.scope")
 	wantUnverifiedConfirm(t, h, f, id)
@@ -62,8 +64,11 @@ func TestRecoveryFinishesAfterPostCorrectionReadTimesOut(t *testing.T) {
 	queued := h.getLease(g, nextID)
 	wantState(t, queued, "queued", "")
 	wantReason(t, primary(t, queued), "gpu_held", "gpu", 1, id)
-	if n := len(h.host.callsSince(mark, "SetUnitProperties", slice)); n != 1 {
-		t.Errorf("got %d correction calls across two recoveries, want 1", n)
+	if n := len(h.host.callsSince(mark, "SetUnitProperties", slice)); n != 2 {
+		t.Errorf("got %d correction calls across two recoveries, want one per start (2)", n)
+	}
+	if n := h.dbInt("SELECT count(*) FROM events WHERE kind = 'enforcement_error' AND lease_id = ?", id); n != 1 {
+		t.Errorf("got %d enforcement_error alerts across two recoveries, want 1", n)
 	}
 }
 

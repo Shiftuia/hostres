@@ -47,8 +47,12 @@ Phase B SHALL verify every kept slice and charge or report every unmanaged one b
 
 #### Scenario: Phase B and S-13b (TestPhaseBSliceRule, TestS13ResetReceipt, TestFailedLimitCorrectionRefusesOnlyAffectedLease)
 - **WHEN** phase B meets kept, missing, empty and populated unmanaged slices and an unresolved preparation; a draining slice vanished while down; one correction fails
-- **THEN** keep, re-create, stop, report `orphan_slice` (charged only for a never-granted lease of its class), restore a cleanup hold; charged until a reset receipt in the first steady pass; `enforcement_failed`, charged, and only that lease refuses confirm, across restarts
+- **THEN** keep, re-create, stop, report `orphan_slice` (charged only for a never-granted lease of its class), restore a cleanup hold; charged until a reset receipt in the first steady pass; `enforcement_failed`, charged, and only that lease refuses confirm, until a later correction succeeds
 - **AND** a later inspection with matching properties and kernel limits clears `enforcement_failed`; there is no operator clear, so fix the limits or revoke
+
+#### Scenario: Failed lease retry (TestEnforcementFailedLeaseIsCorrectedOnRestart, TestEnforcementFailedLeaseRetriesOncePerStartAndTenMinuteReconcile)
+- **WHEN** a lease flagged `enforcement_failed` has an active slice with wrong properties or kernel limits at a daemon start or a 10 min live reconcile
+- **THEN** exactly one forced correction runs per start and per 10 min reconcile, never from the 10 s tick or another reconcile; success verifies the lease, clears the flag and confirm answers 200; a refusal raises no new alert
 
 #### Scenario: S-15 confirm waits for verification (TestS15ConfirmWaitsForSliceVerification)
 - **WHEN** a slice re-created with defaults is confirmed in recovery; 15b phase B passes 30 s; 15c a live removal is seen
