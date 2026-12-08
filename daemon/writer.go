@@ -240,6 +240,13 @@ func (ws writerState) clone() writerState {
 		cp.paused[k] = v
 	}
 	cp.switches = slices.Clone(ws.switches)
+	for i := range cp.switches {
+		// SwitchSeq is a pointer: slices.Clone alone would share it between snapshots (INV-1).
+		if sq := cp.switches[i].SwitchSeq; sq != nil {
+			v := *sq
+			cp.switches[i].SwitchSeq = &v
+		}
+	}
 	cp.sessionHolders = make(map[string]string, len(ws.sessionHolders))
 	for k, v := range ws.sessionHolders {
 		cp.sessionHolders[k] = v
