@@ -20,7 +20,6 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/contractv1/enum"
@@ -466,16 +465,13 @@ func TestS2dEndToEndReservationAndNotPlaced(t *testing.T) {
 	}
 
 	// Wait for Phase B recovery to complete.
-	deadline := time.Now().Add(livewait.Limit())
-	for {
-		stCode, health := doJSON(http.MethodGet, "/v1/health", "", nil)
-		if stCode == http.StatusOK && health["recovering"] == false {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Phase B never completed: %v", health)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var health map[string]any
+	if !livewait.Poll(context.Background(), livewait.Limit(), func() bool {
+		var stCode int
+		stCode, health = doJSON(http.MethodGet, "/v1/health", "", nil)
+		return stCode == http.StatusOK && health["recovering"] == false
+	}) {
+		t.Fatalf("Phase B never completed: %v", health)
 	}
 
 	fCode, fSess := doJSON(http.MethodPost, "/v1/sessions", "", map[string]any{

@@ -270,25 +270,26 @@ func (h *harness) start() {
 	go func() { done <- runResult{err: d.Run(ctx)} }()
 	h.runCancel, h.runDone = cancel, done
 
-	deadline := time.Now().Add(livenessLimit)
-	for {
+	var exited *runResult
+	ready := livewait.Poll(context.Background(), livenessLimit, func() bool {
 		select {
 		case res := <-done:
-			cancel()
-			h.runCancel, h.runDone = nil, nil
-			h.t.Fatalf("daemon Run exited during start: %v", res.err)
+			exited = &res
+			return true
 		default:
 		}
-		if h.statusReady() {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			<-done
-			h.runCancel, h.runDone = nil, nil
-			h.t.Fatalf("daemon did not become ready within %v", livenessLimit)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return h.statusReady()
+	})
+	if exited != nil {
+		cancel()
+		h.runCancel, h.runDone = nil, nil
+		h.t.Fatalf("daemon Run exited during start: %v", exited.err)
+	}
+	if !ready {
+		cancel()
+		<-done
+		h.runCancel, h.runDone = nil, nil
+		h.t.Fatalf("daemon did not become ready within %v", livenessLimit)
 	}
 	if h.cfg.Mode == contractv1.ModeCgroup && !h.host.isDown() && !h.opts.noPhaseB {
 		h.awaitPhaseB()
@@ -474,15 +475,8 @@ func (h *harness) dbString(query string, args ...any) string {
 
 func eventually(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(livenessLimit)
-	for {
-		if cond() {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !livewait.Poll(context.Background(), livenessLimit, cond) {
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/internal/livewait"
@@ -67,9 +66,8 @@ func TestD104_CloseFinishesAfterClientDisconnects(t *testing.T) {
 	}
 
 	// No clock moves, so no steady-state tick can finish the leases: only the close itself can.
-	deadline := time.Now().Add(livewait.Limit())
-	for {
-		var ended int
+	var ended int
+	if !livewait.Poll(context.Background(), livewait.Limit(), func() bool {
 		if err := h.st.Read(context.Background(), func(tx store.Tx) error {
 			return tx.QueryRowContext(context.Background(), `
 				SELECT count(*) FROM leases WHERE session_id = ?
@@ -77,12 +75,8 @@ func TestD104_CloseFinishesAfterClientDisconnects(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if ended == 3 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of 3 leases ended session_closed with outcome abandoned", ended)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return ended == 3
+	}) {
+		t.Fatalf("%d of 3 leases ended session_closed with outcome abandoned", ended)
 	}
 }

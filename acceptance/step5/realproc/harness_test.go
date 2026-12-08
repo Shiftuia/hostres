@@ -337,12 +337,8 @@ func (h *harness) awaitReclaim() {
 
 func (h *harness) eventually(limit time.Duration, what string, cond func() bool) {
 	h.t.Helper()
-	deadline := time.Now().Add(limit)
-	for !cond() {
-		if time.Now().After(deadline) {
-			h.t.Fatalf("not reached within %v: %s", limit, what)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !livewait.Poll(context.Background(), limit, cond) {
+		h.t.Fatalf("not reached within %v: %s", limit, what)
 	}
 }
 

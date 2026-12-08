@@ -85,3 +85,24 @@ func (c *fakeClock) Advance(d time.Duration) {
 		}
 	}
 }
+
+// AdvanceToTimerWithin moves both clocks to the earliest armed timer due within d and fires it; with no such
+// timer it moves nothing and reports false. A wait for a retry that is not armed yet polls this instead of
+// moving the clock blindly, so no unrelated deadline (a session TTL) is crossed while it waits.
+func (c *fakeClock) AdvanceToTimerWithin(d time.Duration) bool {
+	c.mu.Lock()
+	limit := c.boot + d
+	next, found := time.Duration(0), false
+	for ft := range c.timers {
+		if ft.deadline <= limit && (!found || ft.deadline < next) {
+			next, found = ft.deadline, true
+		}
+	}
+	step := next - c.boot
+	c.mu.Unlock()
+	if !found {
+		return false
+	}
+	c.Advance(step)
+	return true
+}

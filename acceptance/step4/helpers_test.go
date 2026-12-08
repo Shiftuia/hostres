@@ -218,23 +218,24 @@ func (h *harness) start() {
 	go func() {
 		done <- runResult{err: d.Run(runCtx)}
 	}()
-	deadline := time.Now().Add(callTimeout)
-	for {
+	var exited *runResult
+	ready := livewait.Poll(context.Background(), callTimeout, func() bool {
 		select {
 		case res := <-done:
-			cancel()
-			h.t.Fatalf("daemon Run exited during start: %v", res.err)
+			exited = &res
+			return true
 		default:
 		}
-		if h.statusReady() {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			<-done
-			h.t.Fatalf("daemon Run did not become ready within %v", callTimeout)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return h.statusReady()
+	})
+	if exited != nil {
+		cancel()
+		h.t.Fatalf("daemon Run exited during start: %v", exited.err)
+	}
+	if !ready {
+		cancel()
+		<-done
+		h.t.Fatalf("daemon Run did not become ready within %v", callTimeout)
 	}
 	h.d, h.runCancel, h.runDone = d, cancel, done
 	if !h.host.isDown() {

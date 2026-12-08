@@ -198,9 +198,8 @@ func (h *harness) restoreDBus() {
 		if h.dbInt("SELECT count(*) FROM events WHERE kind = 'reclaim_done' AND epoch = (SELECT max(epoch) FROM daemon_starts)") == 1 {
 			return true
 		}
-		// The retry timer may not be armed yet when the clock first moves; move it again.
-		h.clk.Advance(5 * time.Second)
-		time.Sleep(20 * time.Millisecond)
+		// The retry timer may not be armed yet: move the clock only to a timer due within the 5 s retry.
+		h.clk.AdvanceToTimerWithin(5 * time.Second)
 		return false
 	})
 }
@@ -470,12 +469,8 @@ func (h *harness) sessionState(id string) string {
 func (h *harness) awaitLeaseState(id, want string) {
 	h.t.Helper()
 	var got string
-	deadline := time.Now().Add(livenessLimit)
-	for got = h.leaseState(id); got != want; got = h.leaseState(id) {
-		if time.Now().After(deadline) {
-			h.t.Fatalf("lease %s is %s, want %s", id, got, want)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !livewait.Poll(context.Background(), livenessLimit, func() bool { got = h.leaseState(id); return got == want }) {
+		h.t.Fatalf("lease %s is %s, want %s", id, got, want)
 	}
 }
 

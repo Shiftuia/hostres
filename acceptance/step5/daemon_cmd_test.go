@@ -7,7 +7,10 @@ package acceptance_test
 // The daemon runs on real time: WATCHDOG_USEC is a few seconds here. The tests share nothing and run in parallel.
 
 import (
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 const watchdog = 4 * time.Second
@@ -255,18 +260,37 @@ func TestDaemonServesAndRestarts(t *testing.T) {
 	}
 	w.health()
 
-	// A long poll and an event stream are open while SIGTERM arrives.
-	waiting := make(chan struct{}, 2)
+	// A long poll and an event stream are open while SIGTERM arrives. Both requests are written before the
+	// health check connects, and the daemon accepts in arrival order: once health answers, both are accepted.
+	written, ended := make(chan struct{}, 4), make(chan struct{}, 2)
+	reqCtx := livewait.Context(t)
 	for _, path := range []string{"/v1/leases/" + queued + "?wait_s=60&since_rev=1000", "/v1/events?since=0"} {
 		go func() {
-			_, _ = api.try(api.cli, "GET", path, s.secret, nil)
-			waiting <- struct{}{}
+			defer func() { ended <- struct{}{} }()
+			trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
+				select {
+				case written <- struct{}{}:
+				default:
+				}
+			}}
+			req, err := http.NewRequestWithContext(httptrace.WithClientTrace(reqCtx, trace), "GET", "http://hostres"+path, nil)
+			if err != nil {
+				return
+			}
+			req.Header.Set("Hostres-Contract", "1.0")
+			req.Header.Set("Authorization", "Bearer "+s.secret)
+			if resp, err := api.cli.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
 		}()
 	}
-	time.Sleep(300 * time.Millisecond)
+	livewait.Recv(t, written, "the first open request written")
+	livewait.Recv(t, written, "the second open request written")
+	w.health()
 	terminate(p)
-	<-waiting
-	<-waiting
+	livewait.Recv(t, ended, "the first open request ends with the daemon")
+	livewait.Recv(t, ended, "the second open request ends with the daemon")
 	if conn, err := net.Dial("unix", w.clientSock()); err == nil {
 		_ = conn.Close()
 		t.Fatal("the client socket still accepts after the daemon exited")

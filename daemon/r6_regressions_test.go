@@ -555,14 +555,10 @@ func (h *r6Harness) startCgroup(waitPhaseB bool) error {
 
 func (h *r6Harness) waitPhaseBDone() {
 	h.t.Helper()
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
-		if snap := h.d.snap.Load(); snap != nil && !snap.recovering {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	h.t.Fatal("timed out waiting for Phase B to finish")
+	livewait.Until(h.t, "Phase B to finish", func() bool {
+		snap := h.d.snap.Load()
+		return snap != nil && !snap.recovering
+	})
 }
 
 func (h *r6Harness) mustStartCgroup() {
@@ -625,17 +621,15 @@ func (h *r6Harness) openClient(ttlS int) (string, string) {
 
 func (h *r6Harness) awaitLeaseState(secret, id, want string) map[string]any {
 	h.t.Helper()
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
-		code, m := h.getLeaseJSON(secret, id)
-		if code == http.StatusOK && m["state"] == want {
-			return m
-		}
-		time.Sleep(10 * time.Millisecond)
+	var m map[string]any
+	if !livewait.Poll(context.Background(), livewait.Limit(), func() bool {
+		var code int
+		code, m = h.getLeaseJSON(secret, id)
+		return code == http.StatusOK && m["state"] == want
+	}) {
+		h.t.Fatalf("lease %s did not reach state %q (last=%v)", id, want, m)
 	}
-	_, m := h.getLeaseJSON(secret, id)
-	h.t.Fatalf("lease %s did not reach state %q (last=%v)", id, want, m)
-	return nil
+	return m
 }
 
 // R6-1: Unreadable or malformed cgroup.events fails closed on release, expiry, and reclaim.
@@ -718,21 +712,18 @@ func TestR6_2_PopulatedLeftoverNotAdopted(t *testing.T) {
 	h.releaseLeaseJSON(sec, l1["lease_id"].(string), "success")
 
 	// Wait for L2's failed prep to settle: MUST stay queued (enforcement_unavailable), NOT granted, NOT stopped.
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
+	livewait.Until(t, "L2's failed prep to leave it queued with enforcement_unavailable", func() bool {
 		_, cur := h.getLeaseJSON(sec, l2ID)
 		if cur["state"] == "granted" {
 			t.Fatal("populated leftover slice was wrongly adopted into a new grant!")
 		}
-		if w, ok := cur["wait"].(map[string]any); ok {
-			if rs, ok := w["reasons"].([]any); ok && len(rs) > 0 {
-				if rs[0].(map[string]any)["reason"] == "enforcement_unavailable" {
-					break
-				}
-			}
+		w, ok := cur["wait"].(map[string]any)
+		if !ok {
+			return false
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		rs, ok := w["reasons"].([]any)
+		return ok && len(rs) > 0 && rs[0].(map[string]any)["reason"] == "enforcement_unavailable"
+	})
 	h.host.mu.Lock()
 	stopped := slices.Contains(h.host.stoppedSlices, l2Slice)
 	h.host.mu.Unlock()
@@ -860,14 +851,10 @@ func TestR6_4_PeriodicReinspectAndWatcherRescan(t *testing.T) {
 		h.host.mu.Unlock()
 		h.d.triggerReconcile()
 
-		deadline := time.Now().Add(livewait.Limit())
-		for time.Now().Before(deadline) {
-			if c, _ := h.confirmLeaseJSON(lid); c == http.StatusOK {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatal("confirm did not recover after rescan reconcile")
+		livewait.Until(t, "confirm to recover after the rescan reconcile", func() bool {
+			c, _ := h.confirmLeaseJSON(lid)
+			return c == http.StatusOK
+		})
 	})
 }
 
@@ -904,21 +891,16 @@ func TestR6_5_StopUnitModeFailAndConsistsOf(t *testing.T) {
 	h.host.mu.Unlock()
 	h.releaseLeaseJSON(sec, lid, "success")
 
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
+	var modes []string
+	livewait.Until(t, "the slice to be stopped after release", func() bool {
 		h.host.mu.Lock()
-		ok := slices.Contains(h.host.stoppedSlices, slice)
-		modes := slices.Clone(h.host.stopModes)
-		h.host.mu.Unlock()
-		if ok {
-			if !slices.Contains(modes, "fail") || slices.Contains(modes, "replace") {
-				t.Fatalf("stop modes = %v, want only 'fail'", modes)
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+		defer h.host.mu.Unlock()
+		modes = slices.Clone(h.host.stopModes)
+		return slices.Contains(h.host.stoppedSlices, slice)
+	})
+	if !slices.Contains(modes, "fail") || slices.Contains(modes, "replace") {
+		t.Fatalf("stop modes = %v, want only 'fail'", modes)
 	}
-	t.Fatal("slice was not stopped after release")
 }
 
 // R6-6: Mode change while incompatible leases survive is refused without mutating DB;
@@ -1119,8 +1101,8 @@ func TestR6_10_PhaseBFailsClosedOnInspectError(t *testing.T) {
 	if err := h.startCgroup(false); err != nil {
 		t.Fatal(err)
 	}
-	// Give phase B one attempt to run and fail closed.
-	time.Sleep(50 * time.Millisecond)
+	// Phase B arms its 5 s retry only after the failed inspection, so the timer proves the attempt ran and failed closed.
+	h.clk.WaitTimerDeadline(h.clk.Boot() + 5*time.Second)
 	if snap := h.d.snap.Load(); snap == nil || !snap.recovering {
 		t.Fatal("Phase B exited recovery despite failed slice inspection!")
 	}
@@ -1336,7 +1318,8 @@ func TestR6_13_FailedTryOnceEndsWithoutRetryLoop(t *testing.T) {
 		return tx.QueryRowContext(context.Background(), "SELECT count(*) FROM events").Scan(&evBefore)
 	})
 	h.clk.Advance(30 * time.Second)
-	time.Sleep(50 * time.Millisecond)
+	// The writer re-arms only after it has handled the wake-up, so its new timer means the steady-state pass is done.
+	h.clk.waitTimerBeyondNow()
 	var evAfter int
 	_ = h.st.Read(context.Background(), func(tx store.Tx) error {
 		return tx.QueryRowContext(context.Background(), "SELECT count(*) FROM events").Scan(&evAfter)
@@ -1440,16 +1423,12 @@ func TestR6_15_ReceiptFromSurvivingCounters(t *testing.T) {
 		// Remove slice while granted -> live reconcile recreates it and marks counters lost.
 		h.host.removeSlice(slice, true)
 		_ = h.d.syncHostEvents(context.Background())
-		deadline := time.Now().Add(livewait.Limit())
-		for time.Now().Before(deadline) {
+		livewait.Until(t, "the slice to be back and confirm unblocked", func() bool {
 			h.host.mu.Lock()
 			_, back := h.host.units[slice]
 			h.host.mu.Unlock()
-			if back && !h.d.isConfirmBlockedInMem(lid) {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return back && !h.d.isConfirmBlockedInMem(lid)
+		})
 
 		_, rel := h.releaseLeaseJSON(sec, lid, "success")
 		usage := rel["usage"].(map[string]any)
@@ -1549,17 +1528,11 @@ func TestR6_20_FailedPrepRunsCleanupPass(t *testing.T) {
 	slice := leaseSliceName(enum.ClassWork, lv["lease_id"].(string))
 
 	// Cleanup pass MUST stop the leftover empty slice!
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
+	livewait.Until(t, "the leftover slice "+slice+" to be stopped after failed prep", func() bool {
 		h.host.mu.Lock()
-		stopped := slices.Contains(h.host.stoppedSlices, slice)
-		h.host.mu.Unlock()
-		if stopped {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("leftover slice %s was not stopped after failed prep", slice)
+		defer h.host.mu.Unlock()
+		return slices.Contains(h.host.stoppedSlices, slice)
+	})
 }
 
 // R6-21: A StopUnit job returning "failed" counts as failed (not stopped) and leaves watches intact.

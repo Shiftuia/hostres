@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Shiftuia/hostres/contractv1/enum"
 	"github.com/Shiftuia/hostres/internal/livewait"
@@ -216,11 +215,8 @@ func reconcileSwapTestSlice(t *testing.T, h *r6Harness) {
 	if err := h.d.syncHostEvents(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for h.d.isWatcherRescanPending() {
-		if ctx.Err() != nil {
-			t.Fatal("live reconcile did not acknowledge the watcher rescan")
-		}
-		time.Sleep(time.Millisecond)
+	if !livewait.Poll(ctx, livewait.Limit(), func() bool { return !h.d.isWatcherRescanPending() }) {
+		t.Fatal("live reconcile did not acknowledge the watcher rescan")
 	}
 }
 

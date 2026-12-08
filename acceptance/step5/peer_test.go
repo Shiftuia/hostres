@@ -172,28 +172,32 @@ func TestPeerBindingAndTTL(t *testing.T) {
 	t.Run("TTL first", func(t *testing.T) {
 		h := newHarness(t, slotsMode())
 		s := h.open("adhoc", 10, true)
+		witness := h.open("adhoc", 600, true)
 		h.clk.Advance(10 * time.Second)
 		h.awaitSession(s, "expired/ttl_elapsed")
 		h.exitPeer()
-		time.Sleep(200 * time.Millisecond) // give a wrong second ending a chance to commit
+		h.awaitSession(witness, "expired/peer_exited") // the exit has reached the writer
 		h.wantSessionEnded(s, "ttl_elapsed")
 		h.wantOneExpiry(s, "ttl_elapsed")
 	})
 	t.Run("closed first", func(t *testing.T) {
 		h := newHarness(t, slotsMode())
 		s := h.open("adhoc", 60, true)
+		witness := h.open("adhoc", 600, true)
 		r := h.do(h.cli, "POST", "/v1/sessions/"+s.id+"/close", s.secret, "session-close.schema.json",
 			map[string]any{"outcome": "success"}, "session.schema.json")
 		if r.status != http.StatusOK {
 			t.Fatalf("close: %v", r)
 		}
 		h.exitPeer()
-		time.Sleep(200 * time.Millisecond)
+		h.awaitSession(witness, "expired/peer_exited") // the exit has reached the writer
 		if got := h.sessionState(s.id); got != "closed/client_close" {
 			t.Fatalf("session %s", got)
 		}
-		if n := len(eventsOf(h.events(), "session_expired")); n != 0 {
-			t.Fatalf("%d session_expired after a close", n)
+		for _, e := range eventsOf(h.events(), "session_expired") {
+			if e["session_id"] == s.id {
+				t.Fatalf("session_expired after a close: %v", e)
+			}
 		}
 	})
 }
@@ -245,10 +249,16 @@ func TestPeerExitDuringRecovery(t *testing.T) {
 	h.start()
 
 	h.exitPeer()
-	time.Sleep(200 * time.Millisecond) // give a premature ending a chance to commit
+	// The exit is recorded durably and its ending waits for phase B; an ending before phase B also stops the wait.
+	eventually(t, "the peer exit recorded", func() bool {
+		return h.dbInt("SELECT count(*) FROM sessions WHERE id = ? AND (state != 'active' OR pending_end_reason IS NOT NULL)", s.id) == 1
+	})
 	h.wantLease(id, "granted")
 	if got := h.sessionState(s.id); got != "active" {
 		t.Fatalf("session %s before phase B, want the expiry deferred", got)
+	}
+	if got := h.dbString("SELECT coalesce(pending_end_reason, '') FROM sessions WHERE id = ?", s.id); got != "peer_exited" {
+		t.Fatalf("pending_end_reason %q before phase B, want peer_exited", got)
 	}
 	h.restoreDBus()
 	h.clk.Advance(time.Second)

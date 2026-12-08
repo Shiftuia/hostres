@@ -15,10 +15,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/Shiftuia/hostres/contractv1"
 )
@@ -242,13 +242,13 @@ func TestRunInteractiveCtrlC(t *testing.T) {
 			id := c.cliLease(p)
 			p.ctrlC()
 			eventually(t, "the command sees SIGINT", func() bool { _, ok := pl.signaled(); return ok })
-			time.Sleep(300 * time.Millisecond) // a run that gave up would have released by now
 			if p.exited() {
 				_, stderr := p.output()
 				t.Fatalf("hostres run ended on Ctrl-C while its command runs; stderr:\n%s", stderr)
 			}
 			c.h.wantLease(id, "granted")
 			pl.finish()
+			// A run that gave up on Ctrl-C ends with 130 whatever its command does; 7 is the command's own code.
 			p.wantCode(7)
 			c.h.wantOutcome(id, "released/client_release", "failure")
 		})
@@ -267,10 +267,11 @@ func TestRunCancelledWhileQueued(t *testing.T) {
 				held := c.h.submit(holder, leaseReq("held", "work", 12, 0, "none"))
 				c.h.awaitLeaseState(held, "granted")
 				pl := c.newPayload(payloadSpec{})
-				p := c.startRun(m, pl.argv())
+				endpoint, reads := leaseReadProxy(t, c.h)
+				p := c.run(c.env("HOSTRES_ENDPOINT="+endpoint), runArgs(append(resources("work", 1, 0, "none"), m.flags...), pl.argv())...)
 				id := c.cliLease(p)
 				c.h.wantLease(id, "queued")
-				time.Sleep(300 * time.Millisecond) // let the submit reply arrive: the run is now waiting
+				eventually(t, "hostres run reads its queued lease", func() bool { return reads(id) > 0 })
 				switch how {
 				case "Ctrl-C":
 					p.ctrlC()
@@ -372,5 +373,38 @@ func TestRunSlotsConfirmDenied(t *testing.T) {
 				return c.h.dbInt("SELECT count(*) FROM leases WHERE state IN ('queued', 'granted', 'draining')") == 0
 			})
 		})
+	}
+}
+
+// leaseReadProxy forwards everything to the daemon and counts the reads of each lease (GET /v1/leases/{id},
+// with or without wait_s). A run that reads its own queued lease has its submit reply and is waiting for the
+// grant, so a test waits for that read instead of giving the run time.
+func leaseReadProxy(t *testing.T, h *harness) (string, func(id string) int) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "hr5r")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "p.sock")
+	ln, err := net.Listen("unix", path)
+	must(t, err)
+	forward := &httputil.ReverseProxy{Transport: h.cli.Transport, Rewrite: func(r *httputil.ProxyRequest) {
+		r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "hostres", "hostres"
+	}}
+	var mu sync.Mutex
+	reads := map[string]int{}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/leases/"); ok && r.Method == http.MethodGet && !strings.Contains(id, "/") {
+			mu.Lock()
+			reads[id]++
+			mu.Unlock()
+		}
+		forward.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return "unix://" + path, func(id string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return reads[id]
 	}
 }

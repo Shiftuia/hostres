@@ -160,19 +160,15 @@ func TestR9_AbortedPrepDurableOwnership(t *testing.T) {
 	close(stopResume)
 	<-subDone
 
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
+	livewait.Poll(context.Background(), livewait.Limit(), func() bool {
 		if err := h.st.Read(context.Background(), func(tx store.Tx) error {
 			return tx.QueryRowContext(context.Background(),
 				"SELECT count(*) FROM slice_preparations WHERE unit = ?", slice).Scan(&prepCount)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if prepCount == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return prepCount == 0
+	})
 	if prepCount != 0 {
 		t.Fatalf("slice_preparations count after stop = %d, want 0", prepCount)
 	}

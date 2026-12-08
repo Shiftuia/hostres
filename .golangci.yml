@@ -6,6 +6,7 @@ linters:
     - depguard
     - errcheck
     - exhaustive
+    - forbidigo
     - govet
     - staticcheck
   settings:
@@ -40,6 +41,10 @@ linters:
               desc: "NFR-15: policy core must not log"
             - pkg: time
               desc: "NFR-15: policy core uses boot-clock milliseconds, not package time"
+    forbidigo:
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: tests wait on an injected clock or an internal/livewait condition, never on real time
     exhaustive:
       default-signifies-exhaustive: true
   exclusions:

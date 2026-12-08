@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/Shiftuia/hostres/contractv1/enum"
 	"github.com/Shiftuia/hostres/internal/livewait"
@@ -39,22 +38,17 @@ func TestD102_RepairedLimitsClearEnforcementFailed(t *testing.T) {
 	}
 	awaitFailed := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(livewait.Limit())
-		for {
-			var got int
+		var got int
+		if !livewait.Poll(context.Background(), livewait.Limit(), func() bool {
 			if err := h.st.Read(context.Background(), func(tx store.Tx) error {
 				return tx.QueryRowContext(context.Background(),
 					"SELECT enforcement_failed FROM leases WHERE id = ?", lid).Scan(&got)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got == want {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("enforcement_failed = %d, want %d", got, want)
-			}
-			time.Sleep(5 * time.Millisecond)
+			return got == want
+		}) {
+			t.Fatalf("enforcement_failed = %d, want %d", got, want)
 		}
 	}
 
@@ -68,15 +62,11 @@ func TestD102_RepairedLimitsClearEnforcementFailed(t *testing.T) {
 	setWeight(200, nil)
 	h.d.runPeriodicReinspectOnce()
 	awaitFailed(0)
-	deadline := time.Now().Add(livewait.Limit())
-	for {
-		code, body := h.confirmLeaseJSON(lid)
-		if code == http.StatusOK {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("confirm after the repair = %d %v, want 200", code, body)
-		}
-		time.Sleep(5 * time.Millisecond)
+	var body map[string]any
+	if !livewait.Poll(context.Background(), livewait.Limit(), func() bool {
+		code, body = h.confirmLeaseJSON(lid)
+		return code == http.StatusOK
+	}) {
+		t.Fatalf("confirm after the repair = %d %v, want 200", code, body)
 	}
 }

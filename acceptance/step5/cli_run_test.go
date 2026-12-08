@@ -3,6 +3,7 @@ package acceptance_test
 // hostres run (S-1 step 3).
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 // runArgs is `run <flags> -- <payload argv>`.
@@ -198,10 +201,11 @@ func TestRunWaitsForItsGrant(t *testing.T) {
 	held := c.h.submit(holder, leaseReq("held", "work", 12, 0, "none"))
 	c.h.awaitLeaseState(held, "granted")
 	pl := c.newPayload(payloadSpec{})
-	p := c.run(c.env(), runArgs(resources("work", 4, 0, "none"), pl.argv())...)
+	endpoint, reads := leaseReadProxy(t, c.h)
+	p := c.run(c.env("HOSTRES_ENDPOINT="+endpoint), runArgs(resources("work", 4, 0, "none"), pl.argv())...)
 	id := c.cliLease(p)
 	c.h.wantLease(id, "queued")
-	time.Sleep(300 * time.Millisecond) // a run that did not wait would have started by now
+	eventually(t, "hostres run reads its queued lease", func() bool { return reads(id) > 0 })
 	if pl.ran() || p.exited() || len(c.ctl.invocations()) != 0 {
 		t.Fatal("hostres run started its command before the grant")
 	}
@@ -305,13 +309,10 @@ func TestRunLeaseLost(t *testing.T) {
 		pl := c.newPayload(payloadSpec{})
 		c.ctl.setOnRun(func(msg ctlMsg) { // the unit is requested but has no process yet (S-2a)
 			c.h.clk.Advance(10 * time.Second)
-			deadline := time.Now().Add(livenessLimit)
-			for c.h.dbInt("SELECT count(*) FROM leases WHERE state = 'expired'") == 0 {
-				if time.Now().After(deadline) {
-					t.Error("the lease did not expire")
-					return
-				}
-				time.Sleep(5 * time.Millisecond)
+			if !livewait.Poll(context.Background(), livenessLimit, func() bool {
+				return c.h.dbInt("SELECT count(*) FROM leases WHERE state = 'expired'") > 0
+			}) {
+				t.Error("the lease did not expire")
 			}
 		})
 		p := c.run(c.env(), runArgs(append(resources("work", 2, 0, "none"), "--ttl", "10"), pl.argv())...)

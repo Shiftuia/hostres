@@ -96,11 +96,14 @@ func TestRealS15Step3(t *testing.T) {
 		out, _ := systemctl("is-active", l.slice)
 		return strings.TrimSpace(out) == "active"
 	})
-	time.Sleep(3 * time.Second)
+	// hostres exec retries its confirm on the real clock, so real time is the behaviour here: it is still
+	// waiting 3 s on, and a give-up fails at once instead of after the 3 s.
+	giveUp := time.NewTimer(3 * time.Second)
+	defer giveUp.Stop()
 	select {
 	case <-u.done:
 		t.Fatalf("hostres exec gave up within 3 s: exit %d\n%s", u.code, u.out)
-	default:
+	case <-giveUp.C:
 	}
 	if h.confirmed(l.id) || exists(marker) || h.events("lease_confirm_denied", l.id) != 0 {
 		t.Fatalf("confirmed %v, payload ran %v before verification", h.confirmed(l.id), exists(marker))

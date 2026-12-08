@@ -120,21 +120,16 @@ func TestR8_Principle1_DurableOrphansAndModeSwitch(t *testing.T) {
 	h.clk.Advance(time.Second)
 	h.mustStartCgroup()
 
-	deadline := time.Now().Add(livewait.Limit())
-	for {
+	if !livewait.Poll(context.Background(), livewait.Limit(), func() bool {
 		if err := h.st.Read(context.Background(), func(tx store.Tx) error {
 			return tx.QueryRowContext(context.Background(),
 				"SELECT count(*) FROM orphan_slices WHERE unit = ?", slice).Scan(&persisted)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if persisted == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("orphan_slices count after cleanup = %d, want 0", persisted)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return persisted == 0
+	}) {
+		t.Fatalf("orphan_slices count after cleanup = %d, want 0", persisted)
 	}
 }
 
@@ -161,16 +156,12 @@ func TestR8_Principle2_PersistedCountersLostAndThrottleBaseline(t *testing.T) {
 		// Remove slice while granted -> live reconcile recreates it and persists counters_lost=1.
 		h.host.removeSlice(slice, true)
 		_ = h.d.syncHostEvents(context.Background())
-		deadline := time.Now().Add(livewait.Limit())
-		for time.Now().Before(deadline) {
+		livewait.Until(t, "the slice to be back and confirm unblocked", func() bool {
 			h.host.mu.Lock()
 			_, back := h.host.units[slice]
 			h.host.mu.Unlock()
-			if back && !h.d.isConfirmBlockedInMem(lid) {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return back && !h.d.isConfirmBlockedInMem(lid)
+		})
 
 		// Restart daemon before releasing.
 		h.stop()

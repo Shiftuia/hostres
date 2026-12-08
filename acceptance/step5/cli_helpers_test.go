@@ -3,6 +3,7 @@ package acceptance_test
 // Running the real hostres binary against the in-process daemon (step-5 pinned rules).
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -16,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
 var (
@@ -357,16 +360,20 @@ func (p testPayload) ran() bool {
 // report waits for the payload to start.
 func (p testPayload) report(cli *proc) payloadReport {
 	p.t.Helper()
-	deadline := time.Now().Add(livenessLimit)
-	for !p.ran() {
-		if cli != nil && cli.exited() && !p.ran() {
-			_, errs := cli.output()
-			p.t.Fatalf("hostres exited %d without starting the payload; stderr:\n%s", cli.cmd.ProcessState.ExitCode(), errs)
+	gone := false
+	started := livewait.Poll(context.Background(), livenessLimit, func() bool {
+		if p.ran() {
+			return true
 		}
-		if time.Now().After(deadline) {
-			p.t.Fatalf("payload did not start within %v", livenessLimit)
-		}
-		time.Sleep(5 * time.Millisecond)
+		gone = cli != nil && cli.exited() && !p.ran()
+		return gone
+	})
+	if gone {
+		_, errs := cli.output()
+		p.t.Fatalf("hostres exited %d without starting the payload; stderr:\n%s", cli.cmd.ProcessState.ExitCode(), errs)
+	}
+	if !started {
+		p.t.Fatalf("payload did not start within %v", livenessLimit)
 	}
 	b, err := os.ReadFile(p.spec.Out)
 	must(p.t, err)

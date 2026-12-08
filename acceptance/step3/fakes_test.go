@@ -6,6 +6,7 @@ package acceptance_test
 // weaken them; the daemon and the client see only the interfaces of package clock and io/fs.
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"sync"
@@ -398,15 +399,11 @@ func (g *gateFS) blocked() bool {
 	return g.waiting > 0
 }
 
-// eventually polls cond every 5 ms of real time until it holds or limit passes. It is only for a monotone
-// condition that has no notification (a socket file appearing); limit is a liveness bound, not an outcome.
+// eventually polls cond until it holds or limit passes. It is only for a monotone condition that has no
+// notification (a socket file appearing); limit is a liveness bound, not an outcome.
 func eventually(t testing.TB, limit time.Duration, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(limit)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("not reached within %v: %s", limit, what)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !livewait.Poll(context.Background(), limit, cond) {
+		t.Fatalf("not reached within %v: %s", limit, what)
 	}
 }

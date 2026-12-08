@@ -65,6 +65,22 @@ func (c *testClock) notifyTimerLocked() {
 	}
 }
 
+// waitTimerBeyondNow blocks until an active timer is armed past the current boot time, which for the
+// writer's single wake timer means it has handled its last wake-up and re-armed.
+func (c *testClock) waitTimerBeyondNow() {
+	for {
+		c.mu.Lock()
+		for ft := range c.timers {
+			if !ft.done && ft.deadline > c.boot {
+				c.mu.Unlock()
+				return
+			}
+		}
+		c.mu.Unlock()
+		<-c.timerSig
+	}
+}
+
 // WaitTimerDeadline blocks until an active timer with the exact deadline want is armed on c.
 func (c *testClock) WaitTimerDeadline(want time.Duration) {
 	for {

@@ -17,7 +17,6 @@
 - **K-26** (minor, UI history). Two ended leases of one tenant can show the same history name when one has no label and the other is literally labeled `unlabeled`. The owner deferred it as near-zero probability on this host.
 - **Spec structure** (minor, docs). Several scenarios pack 3–8 cases into positional semicolon lists (exec, run, phase B, S-8), and some requirements still join several FR ids (`hostres exec`, `Lease slices`); split them into one case per scenario when the specs are next touched.
 - **Frozen debt: step 6 tests** (minor, tests). `acceptance/step6` carries a ~600-line HTML scanner, a second fake host and a 1,335-line markup test; cut them to the behaviour the UI spec names.
-- **Frozen debt: sleeps** (minor, tests). Tests call `time.Sleep` 127 times; replace them with injected clocks or conditions and add a forbidigo gate.
 - **Frozen debt: daemon shape** (minor, code). 59 raw SQL statements bypass sqlc, `Daemon` has 13 test hooks and `runPhaseA` is 518 lines; not touched while frozen.
 - **Rare failures handled generically** (crash-only restart or a held charge). The list is closed: a rare failure outside the single-user threat model is not added, one that matters becomes a defect above, and a fix deletes its line and keeps the test.
   - X-1 A commit fails after an in-memory change (disk full, I/O): restart and reconcile; seconds without grants. Fix: transactional in-memory state.

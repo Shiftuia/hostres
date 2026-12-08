@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Shiftuia/hostres/store"
 )
@@ -381,10 +380,12 @@ func TestWritesAreSerialized(t *testing.T) {
 	s, _ := migratedStore(t)
 	const writers = 8
 	var inside, maxInside atomic.Int32
-	var wg sync.WaitGroup
+	var wg, calling sync.WaitGroup
+	calling.Add(writers)
 	errs := make([]error, writers)
 	for i := range writers {
 		wg.Go(func() {
+			calling.Done()
 			errs[i] = s.Write(ctx, func(tx store.Tx) error {
 				n := inside.Add(1)
 				defer inside.Add(-1)
@@ -397,7 +398,8 @@ func TestWritesAreSerialized(t *testing.T) {
 				if _, err := insertSwitchTx(ctx, tx, "pause_bg", i%2); err != nil {
 					return err
 				}
-				time.Sleep(2 * time.Millisecond) // widen the window for an overlapping writer
+				// Hold the body until every writer is calling Write: an unserialized writer overlaps it then.
+				calling.Wait()
 				return nil
 			})
 		})

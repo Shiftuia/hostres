@@ -686,6 +686,7 @@ func TestR4_6_ReadViewsUseSingleConsistentSnapshot(t *testing.T) {
 	stopReaders := make(chan struct{})
 	errCh := make(chan error, 8)
 	var wg sync.WaitGroup
+	var reads, sawLockDelay atomic.Int64
 	for range 4 {
 		wg.Add(1)
 		go func() {
@@ -710,13 +711,19 @@ func TestR4_6_ReadViewsUseSingleConsistentSnapshot(t *testing.T) {
 					errCh <- errors.New("torn status read: GPU holder gone and lock_delay_until nil")
 					return
 				}
+				if s.Capacity.GPU.HolderLeaseID == nil {
+					sawLockDelay.Add(1)
+				}
+				reads.Add(1)
 			}
 		}()
 	}
 
-	time.Sleep(20 * time.Millisecond)
+	livewait.Until(t, "every reader to read status once", func() bool { return reads.Load() >= 4 })
 	h.clk.Advance(61 * time.Second)
-	time.Sleep(50 * time.Millisecond)
+	livewait.Until(t, "a reader to see the expired GPU holder under lock delay", func() bool {
+		return sawLockDelay.Load() > 0 || len(errCh) > 0
+	})
 	close(stopReaders)
 	wg.Wait()
 	close(errCh)
@@ -1164,7 +1171,9 @@ func TestR4_19_BodylessRoutesAndServerTimeouts(t *testing.T) {
 		pollDone <- status
 	}()
 	h.clk.WaitTimerDeadline(tPoll + 5*time.Second)
-	time.Sleep(220 * time.Millisecond) // > httpReadTimeout (150ms)
+	// The server read timeout is real time by design, so only real time shows the poll outlives it.
+	outlive := time.NewTimer(220 * time.Millisecond) // > httpReadTimeout (150ms)
+	<-outlive.C
 	h.clk.Advance(5 * time.Second)
 	if status := <-pollDone; status != http.StatusOK {
 		t.Fatalf("long-poll status = %d, want 200", status)

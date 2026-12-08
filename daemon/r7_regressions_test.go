@@ -448,19 +448,14 @@ func TestR7_3_MemEventsBaselineSurvivesRescanAndPhaseB(t *testing.T) {
 	h.host.signalRescan()
 	_ = h.d.syncHostEvents(context.Background())
 
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
+	livewait.Until(t, "lease_mem_throttled to survive the watcher overflow rescan", func() bool {
 		var n int
 		_ = h.st.Read(context.Background(), func(tx store.Tx) error {
 			return tx.QueryRowContext(context.Background(),
 				"SELECT count(*) FROM events WHERE lease_id = ? AND kind = 'lease_mem_throttled'", lid).Scan(&n)
 		})
-		if n == 1 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("lease_mem_throttled was lost across watcher overflow rescan")
+		return n == 1
+	})
 }
 
 // R7-4 / R6-9: Delegation loss publishes lease_wait_changed with enforcement_unavailable for queued leases.
@@ -640,13 +635,10 @@ func TestR7_6_RunExitsNonZeroOnFatalAndReleasesLock(t *testing.T) {
 	}()
 
 	// Wait for Phase B to finish.
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
-		if snap := d.snap.Load(); snap != nil && !snap.recovering {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	livewait.Until(t, "Phase B to finish", func() bool {
+		snap := d.snap.Load()
+		return snap != nil && !snap.recovering
+	})
 
 	// Trigger ErrManagerDisconnected -> Run MUST exit with ErrManagerDisconnected and release flock.
 	h.host.mu.Lock()
@@ -800,19 +792,14 @@ func TestR7_8_SlowGPUScanDoesNotDelayTimerSessionExpiry(t *testing.T) {
 	h.clk.Advance(10 * time.Second)
 
 	// Without any HTTP traffic triggering syncDueWork, the timer MUST expire the session in the background.
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
+	_ = sec
+	livewait.Until(t, "the session expiry timer to expire the session despite a blocked GPU scan (R7-8)", func() bool {
 		var state string
 		_ = h.st.Read(context.Background(), func(tx store.Tx) error {
 			return tx.QueryRowContext(context.Background(), "SELECT state FROM sessions WHERE id = ?", sid).Scan(&state)
 		})
-		if state == "expired" {
-			_ = sec
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("session expiry timer was delayed by blocked GPU scan (R7-8)")
+		return state == "expired"
+	})
 }
 
 // R7-9: In-memory tracking maps are pruned when leases reach terminal states.
@@ -832,18 +819,14 @@ func TestR7_9_InMemoryMapsPrunedAtTerminalCommits(t *testing.T) {
 	}
 
 	// Wait for post-commit StopUnit to finish so sliceTrack is also pruned.
-	deadline := time.Now().Add(livewait.Limit())
-	for time.Now().Before(deadline) {
+	livewait.Until(t, "the in-memory slice tracking to be pruned", func() bool {
 		h.d.sliceMu.Lock()
+		defer h.d.sliceMu.Unlock()
 		_, hasTrack := h.d.sliceTrack[slice]
 		_, hasUnv := h.d.unverifiedInMem[lid]
 		_, hasInv := h.d.invalidationPending[lid]
-		h.d.sliceMu.Unlock()
-		if !hasTrack && !hasUnv && !hasInv {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return !hasTrack && !hasUnv && !hasInv
+	})
 
 	h.d.sliceMu.Lock()
 	_, hasTrack := h.d.sliceTrack[slice]

@@ -309,10 +309,6 @@ func TestR6_19_ExecConfirmDeadlineExits69(t *testing.T) {
 			clk.AdvanceNext()
 		case <-deadline:
 			t.Fatal("Exec hung on silent accepted socket")
-		default:
-			if !clk.AdvanceNext() {
-				time.Sleep(5 * time.Millisecond)
-			}
 		}
 	}
 }
