@@ -27,6 +27,7 @@ Tests cite these as "pinned rule N".
 7. **Identities.** Every broker identity is `format: uuidv7` in the schema itself; `boot_id` stays `uuid`; no schema uses an `x-` keyword.
 8. **Tenant and clock rules.** `tenant` is a string of 1..64 characters with no enum, and the DDL bounds it to 1..256 bytes on `sessions` and `leases`. There is no `clock_rebased` event kind, metrics key, health check or DDL value anywhere.
 9. **Tooling.** `make contracts` reproduces `contractv1/` byte for byte, also in a copy without `.git` and offline once the pinned generator is cached. `scripts/check.sh` stops on the first failure and runs generation, the diff check, vet, lint, tests and `scripts/check-contracts.py` in that order. `.golangci.yml` forbids `regexp` and enables `exhaustive` for tests too.
+10. **Spec structure.** In `openspec/specs/*/spec.md` a requirement header carries at most one `INV-`, `FR-` or `NFR-` id; a scenario holds exactly one WHEN then one THEN line (AND lines after), neither with a `;`; its header ends in `(TestA, …)` naming existing `func Test` declarations. Every requirement id and scenario test name the specs carried at contract 2.4.0 stays (`spec_structure_test.go`).
 
 Not covered in step 1: the cross-field rules of `grant` (env `HOSTRES_SLICE` = `slice`, thread variables = `threads`), which the daemon tests check, and the client's lenient decoding.
 

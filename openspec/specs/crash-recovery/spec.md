@@ -5,21 +5,51 @@ How committed state stays authoritative through crashes, restarts, resets, mode 
 
 ## Requirements
 
-### Requirement: One daemon, one writer (INV-1, FR-64)
+### Requirement: One daemon (FR-64)
+A second daemon on the same state directory SHALL exit non-zero without writing.
+
+#### Scenario: Second daemon (TestSecondDaemonOnTheStateDirIsRefused)
+- **WHEN** a second daemon starts on the state directory
+- **THEN** it exits non-zero without writing
+
+### Requirement: One writer (INV-1)
 One daemon per state directory SHALL hold `$STATE_DIR/hostres.lock` from before it opens the store until it stops, and one SQLite writer SHALL serialize every mutation and publish an immutable snapshot per commit.
 
-#### Scenario: Single daemon and writer (TestSecondDaemonOnTheStateDirIsRefused, TestWritesAreSerialized, TestOnlyStoreOpensTheDatabase)
-- **WHEN** a second daemon starts; writes run concurrently; code outside `store/` and `db/` is inspected
-- **THEN** it exits non-zero without writing; bodies never overlap and all commit; nothing else opens a database
+#### Scenario: Serialized writes (TestWritesAreSerialized)
+- **WHEN** writes run concurrently
+- **THEN** bodies never overlap and all commit
 - **AND** a policy panic rolls back and fails health while unaffected reads continue
 
-### Requirement: Commit before publish, crash-only (INV-2, FR-65, FR-67)
-Replies, events and read snapshots SHALL show committed state only, and a failed commit or a lost or changed manager connection SHALL exit the daemon so the next start reconciles from committed state.
+#### Scenario: Only the store opens the database (TestOnlyStoreOpensTheDatabase)
+- **WHEN** code outside `store/` and `db/` is inspected
+- **THEN** nothing else opens a database
 
-#### Scenario: S-4 and failed commits (TestS4FailedGrantCommit, TestInjectedCommitFailureLeavesNothingVisible, TestCrashOnlyFailedCommit)
-- **WHEN** the grant commit fails; any commit fails after its statements; commits fail around preparations, cleanups, orphans or try-once holds
-- **THEN** exit with no further stop, grant or preparation; the restart cleans an empty leftover and grants or keeps a populated or unreadable one charged; nothing visible; the next start rebuilds the right state
+### Requirement: Commit before publish (INV-2)
+Replies, events and read snapshots SHALL show committed state only.
+
+#### Scenario: Failed commit leaves no snapshot (TestInjectedCommitFailureLeavesNothingVisible)
+- **WHEN** any commit fails after its statements
+- **THEN** no read snapshot shows its changes
+
+### Requirement: Commit before report (FR-65)
+Every state change SHALL be committed to SQLite before the reply or event that reports it.
+
+#### Scenario: Failed commit leaves no report (TestInjectedCommitFailureLeavesNothingVisible)
+- **WHEN** any commit fails after its statements
+- **THEN** no reply or event reports its changes
 - **AND** commits run under a cancellation-detached context, so a client disconnect can lose a reply but never restarts the daemon
+
+### Requirement: Crash-only (FR-67)
+A failed commit or a lost or changed manager connection SHALL exit the daemon so the next start reconciles from committed state.
+
+#### Scenario: S-4 failed grant commit (TestS4FailedGrantCommit)
+- **WHEN** the grant commit fails
+- **THEN** the daemon exits with no further stop, grant or preparation
+- **AND** the restart cleans an empty leftover and grants or keeps a populated or unreadable one charged
+
+#### Scenario: Failed commits around holds (TestCrashOnlyFailedCommit)
+- **WHEN** commits fail around preparations, cleanups, orphans or try-once holds
+- **THEN** the next start rebuilds the right state
 
 ### Requirement: Same-boot restart (FR-60)
 A start on the same boot and user manager SHALL renew each renewable active session's TTL and keep lease ownership, with a durably pending end winning over renewal or a later peer exit.
@@ -31,56 +61,152 @@ A start on the same boot and user manager SHALL renew each renewable active sess
 ### Requirement: Reboot and manager reset (FR-61)
 A start with a new boot id or user-manager identity SHALL end sessions `expired(host_reboot)`, queued leases `cancelled(host_reboot)` and charged leases `expired(host_reboot)` with a reset receipt.
 
-#### Scenario: S-13a reset (TestManagerRestartReset, TestS13ResetReceipt)
-- **WHEN** a new manager identity; a new boot id with a draining lease
-- **THEN** `host_reboot` everywhere and `daemon_started.reset_cause` says `manager_restarted`; reset receipts without slice reads or D-Bus, committed once, nothing published on failure, readiness after phase A alone
+#### Scenario: S-13a new manager identity (TestManagerRestartReset)
+- **WHEN** the daemon starts with a new manager identity
+- **THEN** sessions and leases end `host_reboot` and `daemon_started.reset_cause` says `manager_restarted`
 
-### Requirement: Recovery gate (INV-14, INV-15, FR-63)
-Same-boot recovery SHALL free no charge: phase A commits the start, reset or restore and the downtime fold without D-Bus, and slice-dependent endings wait for the durable `reclaim_done`.
+#### Scenario: S-13a new boot id (TestS13ResetReceipt)
+- **WHEN** the daemon starts with a new boot id and a draining lease
+- **THEN** the lease ends `host_reboot` with a reset receipt made without slice reads or D-Bus, committed once and nothing published on failure
+- **AND** readiness follows phase A alone
 
-#### Scenario: Gate and S-9 (TestCallsBeforePhaseACommitAnswerRecovering, TestS9RestartWhileDBusIsDown, TestRecoveryGatesSessionCloseAndTTL)
-- **WHEN** calls precede phase A; a restart meets failing manager calls; a close, TTL or peer expiry, release, revoke or drain completion precedes `reclaim_done`
-- **THEN** `503 daemon_recovering` with `retry_after_s`, then reads, sessions, heartbeats, submits and timeouts are served while grants and confirms wait for verification; health degrades, releases defer then use fresh evidence; nothing ends before `reclaim_done`, and a pending session end is durable before a reply reports it
+### Requirement: Recovery frees no charge (INV-14)
+Same-boot recovery SHALL free no charge, and steady state SHALL read, decide and commit one slice at a time.
+
+#### Scenario: S-9 failing manager calls (TestS9RestartWhileDBusIsDown)
+- **WHEN** a restart meets failing manager calls
+- **THEN** no charge is freed and health degrades
+
+### Requirement: Recovery gate (INV-15)
+Slice-dependent endings (release, revoke, session close, TTL and peer expiry, drain completion) SHALL wait for the durable `reclaim_done`, and a pending session end SHALL be durable before any reply reports it.
+
+#### Scenario: Endings before reclaim_done (TestRecoveryGatesSessionCloseAndTTL)
+- **WHEN** a close, TTL or peer expiry, release, revoke or drain completion precedes `reclaim_done`
+- **THEN** nothing ends before `reclaim_done`, and releases defer then use fresh evidence
+- **AND** a pending session end is durable before a reply reports it
+
+### Requirement: Phase A gate (FR-63)
+Phase A SHALL commit the start, reset or restore and the downtime fold without D-Bus before routes serve; until then routes answer `503 daemon_recovering` with `retry_after_s`.
+
+#### Scenario: Calls before phase A (TestCallsBeforePhaseACommitAnswerRecovering)
+- **WHEN** calls precede phase A
+- **THEN** they get `503 daemon_recovering` with `retry_after_s`
+
+#### Scenario: Service during recovery (TestS9RestartWhileDBusIsDown)
+- **WHEN** a restart meets failing manager calls
+- **THEN** reads, sessions, heartbeats, submits and timeouts are served while grants and confirms wait for verification
 
 ### Requirement: Phase B (FR-62)
 Phase B SHALL verify every kept slice and charge or report every unmanaged one before `reclaim_done`, stopping a slice only when freshly verified empty and never a parent or class slice.
 
-#### Scenario: Phase B and S-13b (TestPhaseBSliceRule, TestS13ResetReceipt, TestFailedLimitCorrectionRefusesOnlyAffectedLease)
-- **WHEN** phase B meets kept, missing, empty and populated unmanaged slices and an unresolved preparation; a draining slice vanished while down; one correction fails
-- **THEN** keep, re-create, stop, report `orphan_slice` (charged only for a never-granted lease of its class), restore a cleanup hold; charged until a reset receipt in the first steady pass; `enforcement_failed`, charged, and only that lease refuses confirm, until a later correction succeeds
-- **AND** a later inspection with matching properties and kernel limits clears `enforcement_failed`; there is no operator clear, so fix the limits or revoke
+#### Scenario: Kept slice (TestPhaseBSliceRule)
+- **WHEN** phase B meets the slice of a charged lease
+- **THEN** it keeps and verifies the slice
 
-#### Scenario: Failed lease retry (TestEnforcementFailedLeaseIsCorrectedOnRestart, TestEnforcementFailedLeaseRetriesOncePerStartAndTenMinuteReconcile)
+#### Scenario: Missing slice (TestPhaseBSliceRule)
+- **WHEN** phase B meets a granted lease whose slice is gone
+- **THEN** it re-creates the slice and verifies it
+
+#### Scenario: Empty unmanaged slice (TestPhaseBSliceRule)
+- **WHEN** phase B meets an empty lease slice with no lease
+- **THEN** it stops the slice
+
+#### Scenario: Populated unmanaged slice (TestPhaseBSliceRule)
+- **WHEN** phase B meets a populated lease slice with no lease
+- **THEN** it reports `orphan_slice` and never stops the slice
+- **AND** the charge applies only to a never-granted lease of its class
+
+#### Scenario: Unresolved preparation (TestS4FailedGrantCommit)
+- **WHEN** phase B meets the slice of a preparation left unresolved by a crash
+- **THEN** it cleans up the leftover slice and the lease is granted afresh
+
+#### Scenario: S-13b vanished drain (TestS13ResetReceipt)
+- **WHEN** a draining slice vanished while the daemon was down
+- **THEN** the lease stays charged until a reset receipt in the first steady pass
+
+#### Scenario: Failed limit correction (TestFailedLimitCorrectionRefusesOnlyAffectedLease)
+- **WHEN** one limit correction fails
+- **THEN** that lease is `enforcement_failed` and charged, and only it refuses confirm, until a later correction succeeds
+- **AND** a later inspection with matching properties and kernel limits clears `enforcement_failed`
+- **AND** there is no operator clear, so fix the limits or revoke
+
+#### Scenario: Retry once per start and reconcile (TestEnforcementFailedLeaseRetriesOncePerStartAndTenMinuteReconcile)
 - **WHEN** a lease flagged `enforcement_failed` has an active slice with wrong properties or kernel limits at a daemon start or a 10 min live reconcile
-- **THEN** exactly one forced correction runs per start and per 10 min reconcile, never from the 10 s tick or another reconcile; success verifies the lease, clears the flag and confirm answers 200; a refusal raises no new alert
+- **THEN** exactly one forced correction runs per start and per 10 min reconcile, never from the 10 s tick or another reconcile
 
-#### Scenario: S-15 confirm waits for verification (TestS15ConfirmWaitsForSliceVerification)
-- **WHEN** a slice re-created with defaults is confirmed in recovery; 15b phase B passes 30 s; 15c a live removal is seen
-- **THEN** 503 until phase B corrects it, then the exec retry succeeds; exit 69; unverified at once
-- **AND** only meminfo and the pinned peer's cgroup are read inside a write; a peer with other start ticks records `peer_exited` past phase B
+#### Scenario: Retry succeeds (TestEnforcementFailedLeaseIsCorrectedOnRestart)
+- **WHEN** the forced correction succeeds
+- **THEN** it verifies the lease, clears the flag and confirm answers 200
+
+#### Scenario: Retry refused (TestEnforcementFailedLeaseRetriesOncePerStartAndTenMinuteReconcile)
+- **WHEN** the forced correction is refused
+- **THEN** it raises no new alert
+
+#### Scenario: S-15 confirm in recovery (TestS15ConfirmWaitsForSliceVerification)
+- **WHEN** a slice re-created with defaults is confirmed in recovery
+- **THEN** the confirm gets 503 until phase B corrects it, then the exec retry succeeds
+- **AND** only meminfo and the pinned peer's cgroup are read inside a write
+- **AND** a peer with other start ticks records `peer_exited` past phase B
+
+#### Scenario: S-15b phase B passes 30 s (TestS15ConfirmWaitsForSliceVerification)
+- **WHEN** phase B passes 30 s
+- **THEN** exec exits 69
+
+#### Scenario: S-15c live removal (TestS15ConfirmWaitsForSliceVerification)
+- **WHEN** a live removal of the slice is seen
+- **THEN** it is unverified at once
 
 ### Requirement: Steady-state reconcile (FR-68)
 Surviving slices SHALL be reconciled after a failed preparation or restart and every 10 min, except the slice being prepared, one slice per writer turn.
 
-#### Scenario: Steady state (TestFirstSteadyStatePassReleasesEveryEmptyDrain, TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead, TestLiveReconcileOrphans, TestOrphanKeepsCapacityCharge)
-- **WHEN** recovered drains are empty; one repopulates during a later read; a late unit re-creates an ended lease's slice; an orphan's stops keep failing
-- **THEN** the first pass after `reclaim_done` covers every charged lease and orphan and releases them all; that one is kept; `orphan_slice`, stopped once empty; charged until cleanup confirms
+#### Scenario: Empty drains (TestFirstSteadyStatePassReleasesEveryEmptyDrain)
+- **WHEN** recovered drains are empty
+- **THEN** the first pass after `reclaim_done` covers every charged lease and orphan and releases them all
 - **AND** afterwards watcher hints and a 10 s pass cover charged leases and charged orphans; uncharged orphans wait for the 10 min pass
 
-### Requirement: Explicit mode (INV-17, FR-76)
-The mode SHALL come only from the config (`cgroup` or `slots`), stay fixed for the process and never switch on cgroup failures, and a start that would change mode while the other mode's same-boot granted or draining lease, preparation or charged orphan survives SHALL be refused before any mutation.
+#### Scenario: Repopulated drain (TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead)
+- **WHEN** one drained slice repopulates during a later read
+- **THEN** that one is kept
 
-#### Scenario: Mode (TestConfigRequiresMode, TestSlotsRestartRefusesSurvivingCgroupOrphan)
-- **WHEN** `mode` is missing; a slots start meets a charged same-boot cgroup orphan
-- **THEN** the load fails; refused before any mutation, naming the owners, until a cgroup pass drops the orphan
+#### Scenario: Late unit (TestLiveReconcileOrphans)
+- **WHEN** a late unit re-creates an ended lease's slice
+- **THEN** it is reported `orphan_slice` and stopped once empty
 
-### Requirement: Config and host failures (FR-72, FR-77)
+#### Scenario: Orphan stops fail (TestOrphanKeepsCapacityCharge)
+- **WHEN** an orphan's stops keep failing
+- **THEN** it stays charged until cleanup confirms
+
+### Requirement: Explicit mode (FR-76)
+The mode SHALL come only from the config (`cgroup` or `slots`) and a config without it SHALL fail to load.
+
+#### Scenario: Missing mode (TestConfigRequiresMode)
+- **WHEN** `mode` is missing
+- **THEN** the load fails
+
+### Requirement: Fixed mode (INV-17)
+The mode SHALL stay fixed for the process and never switch on cgroup failures, and a start that would change mode while the other mode's same-boot granted or draining lease, preparation or charged orphan survives SHALL be refused before any mutation.
+
+#### Scenario: Surviving cgroup orphan (TestSlotsRestartRefusesSurvivingCgroupOrphan)
+- **WHEN** a slots start meets a charged same-boot cgroup orphan
+- **THEN** it is refused before any mutation, naming the owners, until a cgroup pass drops the orphan
+
+### Requirement: Config load (FR-72)
 `$XDG_CONFIG_HOME/hostres/hostres.toml` SHALL be read once at start, and any invalid content SHALL fail the load before the daemon is ready.
 
 #### Scenario: Config (TestDaemonRejectsInvalidConfig)
 - **WHEN** the file is missing, or has an unknown or duplicate key, bad TOML, a wrong type or an out-of-range value
-- **THEN** exit non-zero, never READY
-- **AND** missing cgroup prerequisites degrade health and block affected grants; a failed initial bus dial exits before phase A; failing manager calls on a live bus retry phase B every 5 s; losing an established manager is fatal
+- **THEN** the daemon exits non-zero and is never READY
+
+### Requirement: Host failures (FR-77)
+Missing cgroup prerequisites SHALL degrade health and block affected grants, a failed initial bus dial SHALL exit before phase A, failing manager calls on a live bus SHALL retry phase B every 5 s, and losing an established manager SHALL be fatal.
+
+#### Scenario: Failing manager calls on a live bus (TestS9RestartWhileDBusIsDown)
+- **WHEN** manager calls fail on a live bus
+- **THEN** health degrades, grants are blocked and phase B retries every 5 s
+
+#### Scenario: Missing startup prerequisite (TestR7_10_StartupFailsWithoutPeerPidfd)
+- **WHEN** a startup prerequisite is missing
+- **THEN** the start fails before any database mutation
 
 ### Requirement: Installation interface
 `$STATE_DIR` SHALL be `$XDG_STATE_HOME/hostres` (default `$HOME/.local/state/hostres`, tenant tokens in `$STATE_DIR/tokens/`), and every config key SHALL take its default when unset and fail the load outside its range.
@@ -93,21 +219,34 @@ The mode SHALL come only from the config (`cgroup` or `slots`), stay fixed for t
 ### Requirement: Supervision (NFR-13)
 The unit SHALL run `hostres daemon` with `Type=notify` and `WatchdogSec=30`, `READY=1` after phase A and `WATCHDOG=1` every half interval while the writer responds.
 
-#### Scenario: Watchdog (TestDaemonWatchdog, TestDaemonServesAndRestarts)
-- **WHEN** a watchdog interval is set; the daemon restarts and gets SIGTERM with waiting clients
-- **THEN** pings at half the interval after READY; state survives and it exits 0
-- **AND** config is validated before host ports or state open; host configuration installs the user service with failure restart and an `OnFailure=` alert
+#### Scenario: Watchdog pings (TestDaemonWatchdog)
+- **WHEN** a watchdog interval is set
+- **THEN** pings come at half the interval after READY
+
+#### Scenario: Restart and SIGTERM (TestDaemonServesAndRestarts)
+- **WHEN** the daemon restarts and gets SIGTERM with waiting clients
+- **THEN** state survives and it exits 0
+- **AND** config is validated before host ports or state open
+- **AND** host configuration installs the user service with failure restart and an `OnFailure=` alert
 
 ### Requirement: Schema migrations (NFR-2)
 The schema SHALL change only by numbered forward goose migrations after the frozen `db/migrations/0001_init.sql`, each with a startup upgrade test and no compatibility code.
 
-#### Scenario: Migrations (TestMigrationsUpDownUp, TestMigration0002UpgradeQueryPlansAndSummaryCaps)
-- **WHEN** a fresh store migrates up, down and up; the daemon starts on a schema-1 database
-- **THEN** the latest schema each time; the latest schema with rows intact
+#### Scenario: Up, down, up (TestMigrationsUpDownUp)
+- **WHEN** a fresh store migrates up, down and up
+- **THEN** it is the latest schema each time
 
-#### Scenario: Legacy enforcement alerts (TestMigration0003BackfillsEnforcementErrorLeaseID, TestMigration0003KeepsEventsAppendOnly)
-- **WHEN** the daemon starts on a database holding `enforcement_error` rows without `lease_id`, one whose `payload.unit` names a stored lease's slice and one whose lease is gone
-- **THEN** the first gains that lease's `lease_id` and streams valid against `event.schema.json`; the second is deleted
+#### Scenario: Upgrade on start (TestMigration0002UpgradeQueryPlansAndSummaryCaps)
+- **WHEN** the daemon starts on a schema-1 database
+- **THEN** it is the latest schema with rows intact
+
+#### Scenario: Legacy alert backfilled (TestMigration0003BackfillsEnforcementErrorLeaseID)
+- **WHEN** the daemon starts on a database holding an `enforcement_error` row without `lease_id` whose `payload.unit` names a stored lease's slice
+- **THEN** the row gains that lease's `lease_id` and streams valid against `event.schema.json`
+
+#### Scenario: Legacy alert of a gone lease (TestMigration0003BackfillsEnforcementErrorLeaseID)
+- **WHEN** the daemon starts on a database holding an `enforcement_error` row without `lease_id` whose lease is gone
+- **THEN** the row is deleted
 
 ### Requirement: Failed run units
 The daemon SHALL reset every `failed` unit named `hostres-L…` after phase B lists the units and in each steady-state reconcile (the 10 min pass among them), logging each reset.
