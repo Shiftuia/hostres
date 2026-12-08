@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -34,8 +35,8 @@ func TestRecoveredGPUOrphanReappearsDuringLaterOrphanRead(t *testing.T) {
 	nextID := str(t, next, "lease_id")
 	wantState(t, next, "queued", "")
 	h.stop()
-	h.host.removeSliceUnseen(a)
-	h.host.removeSliceUnseen(b)
+	h.host.RemoveSliceUnseen(a)
+	h.host.RemoveSliceUnseen(b)
 	h.restartDown(time.Second)
 
 	epoch := h.epoch()
@@ -54,9 +55,9 @@ func TestRecoveredGPUOrphanReappearsDuringLaterOrphanRead(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("install reclaim charge probe: %v", err)
 	}
-	mark := h.host.mark()
-	aFile, bFile := slicePath(a)+"/cgroup.events", slicePath(b)+"/cgroup.events"
-	gate := h.host.gateLastCgroupReadWhen(map[string]bool{bFile: true}, func() bool {
+	mark := h.host.Mark()
+	aFile, bFile := fakehost.SlicePath(a)+"/cgroup.events", fakehost.SlicePath(b)+"/cgroup.events"
+	gate := h.host.GateLastCgroupReadWhen(map[string]bool{bFile: true}, func() bool {
 		// When recovery checks cgroupfs before looking up A on D-Bus, skip
 		// B's preliminary read and inject at the later writer validation.
 		// A startup pass that defers disposition to steady state can hit
@@ -65,12 +66,12 @@ func TestRecoveredGPUOrphanReappearsDuringLaterOrphanRead(t *testing.T) {
 		if ok && done == 1 {
 			return true
 		}
-		for _, call := range h.host.calls {
-			if call.seq <= mark || call.op != "GetUnitProperties" || call.unit != a || !call.done {
+		for _, call := range h.host.Calls() {
+			if call.Seq <= mark || call.Op != "GetUnitProperties" || call.Unit != a || !call.Done {
 				continue
 			}
-			for _, read := range h.host.cgReads {
-				if read.seq > call.doneSeq && read.path == aFile {
+			for _, read := range h.host.CgReads() {
+				if read.Seq > call.DoneSeq && read.Path == aFile {
 					return true
 				}
 			}
@@ -78,14 +79,14 @@ func TestRecoveredGPUOrphanReappearsDuringLaterOrphanRead(t *testing.T) {
 		}
 		return true
 	})
-	resume := sync.OnceFunc(func() { close(gate.resume) })
+	resume := gate.Release
 	defer resume()
 	startPhaseBRetry(t, h)
 	waitCgroupRead(t, gate)
 
 	heldAtRead := h.orphanCharged(a)
 	if heldAtRead {
-		h.host.placeUnitUnseen(a, "returned.scope")
+		h.host.PlaceUnitUnseen(a, "returned.scope")
 	} else if !phaseBCompleted(h, epoch) {
 		t.Error("orphan A lost its GPU charge before recovery committed")
 	}
@@ -131,13 +132,13 @@ func TestDrainThatEmptiesDuringRecoveryReleasesInFirstSteadyStatePass(t *testing
 	gate := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(gate) })
 	defer resume()
-	h.host.setPlan(bSlice, jobPlan{inspectGate: gate})
-	mark := h.host.mark()
+	h.host.SetPlan(bSlice, fakehost.JobPlan{InspectGate: gate})
+	mark := h.host.Mark()
 	startPhaseBRetry(t, h)
-	h.host.awaitCall(t, mark, "GetUnitProperties", bSlice, false)
+	h.host.AwaitCall(t, mark, "GetUnitProperties", bSlice, false)
 	h.awaitVerified(a.id)
 	h.wantLeaseDuringRecovery(a.id, "draining")
-	h.host.unitExitsUnseen(a.slice, a.unit)
+	h.host.UnitExitsUnseen(a.slice, a.unit)
 	resume()
 
 	reclaimed := h.awaitPhaseB()
@@ -184,7 +185,7 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 			bad := h.acquire(f, leaseReq("bad", "work", 2, 1024, "exclusive"))
 			id := str(t, bad, "lease_id")
 			slice := h.placeIn(bad, "payload.scope")
-			configured, _ := h.host.unitProps(slice)
+			configured, _ := h.host.UnitProps(slice)
 			caller := sliceCgroup(slice) + "/payload.scope"
 			var confirmedAt any
 			if tc.replay {
@@ -197,15 +198,15 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 			nextID := str(t, next, "lease_id")
 			wantState(t, next, "queued", "")
 			h.stop()
-			h.host.skewKernelLimits(slice, fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset})
-			h.host.setFailSet(tc.dbusError)
-			h.host.setKernelLimitsStuck(slice, !tc.dbusError)
+			h.host.SkewKernelLimits(slice, fakehost.Unit{CPUWeight: 100, MemoryHigh: fakehost.Unset, MemoryMax: fakehost.Unset})
+			h.host.SetFailSet(tc.dbusError)
+			h.host.SetKernelLimitsStuck(slice, !tc.dbusError)
 			h.restartDown(time.Second)
-			epoch, before, mark := h.epoch(), h.maxEventSeq(), h.host.mark()
+			epoch, before, mark := h.epoch(), h.maxEventSeq(), h.host.Mark()
 			startPhaseBRetry(t, h)
-			call := h.host.awaitCall(t, mark, "SetUnitProperties", slice, true)
-			if (call.err != nil) != tc.dbusError {
-				t.Fatalf("SetUnitProperties returned %v, want D-Bus error = %t", call.err, tc.dbusError)
+			call := h.host.AwaitCall(t, mark, "SetUnitProperties", slice, true)
+			if (call.Err != nil) != tc.dbusError {
+				t.Fatalf("SetUnitProperties returned %v, want D-Bus error = %t", call.Err, tc.dbusError)
 			}
 			advanceRetries(t, h, epoch, 3, "phase B finishes or schedules a retry after the correction")
 			alerts := func() []map[string]any {
@@ -228,10 +229,10 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 			if num(t, alert, "seq") >= num(t, reclaimed, "seq") {
 				t.Error("reclaim_done committed before the failed correction was recorded")
 			}
-			if weight := h.host.cgroupFile(slice, "cpu.weight"); weight != "100" {
+			if weight := h.host.CgroupFile(slice, "cpu.weight"); weight != "100" {
 				t.Errorf("cpu.weight = %s after the failed correction, want 100", weight)
 			}
-			h.host.setCaller(caller)
+			h.host.SetCaller(caller)
 			wantUnverifiedConfirm(t, h, f, id)
 
 			peer := h.acquire(v, leaseReq("fitting-peer", "work", 1, 0, "none"))
@@ -244,31 +245,31 @@ func TestFailedLimitCorrectionRefusesOnlyAffectedLease(t *testing.T) {
 			wantReason(t, primary(t, view), "gpu_held", "gpu", 1, id)
 
 			for range 2 {
-				tick := h.host.mark()
+				tick := h.host.Mark()
 				h.clk.Advance(10 * time.Second)
-				h.host.awaitCall(t, tick, "GetUnitProperties", peerSlice, true)
+				h.host.AwaitCall(t, tick, "GetUnitProperties", peerSlice, true)
 			}
 			h.restartDown(time.Second)
 			restartEpoch := h.epoch()
 			startPhaseBRetry(t, h)
 			advanceRetries(t, h, restartEpoch, 3, "phase B finishes or schedules a retry for the persisted failure")
 			h.awaitPhaseB()
-			h.host.setCaller(caller)
+			h.host.SetCaller(caller)
 			wantUnverifiedConfirm(t, h, f, id)
 			h.wantCapacityCharge(3, 1024, id)
 			wantState(t, h.getLease(v, nextID), "queued", "")
 			one(t, alerts(), "one alert across periodic inspections and restart")
 			// The periodic ticks never correct; each daemon start retries the failed lease once.
-			if n := len(h.host.callsSince(mark, "SetUnitProperties", slice)); n != 2 {
+			if n := len(h.host.CallsSince(mark, "SetUnitProperties", slice)); n != 2 {
 				t.Errorf("failed lease received %d correction calls across two starts, want one per start (2)", n)
 			}
 
-			h.host.setFailSet(false)
-			h.host.setKernelLimitsStuck(slice, false)
-			h.host.skewKernelLimits(slice, configured)
-			recheck := h.host.mark()
-			h.host.overflow() // request a fresh inspection after repairing the kernel limits
-			h.host.awaitCall(t, recheck, "GetUnitProperties", slice, true)
+			h.host.SetFailSet(false)
+			h.host.SetKernelLimitsStuck(slice, false)
+			h.host.SkewKernelLimits(slice, configured)
+			recheck := h.host.Mark()
+			h.host.Overflow() // request a fresh inspection after repairing the kernel limits
+			h.host.AwaitCall(t, recheck, "GetUnitProperties", slice, true)
 			var confirmed reply
 			eventually(t, "confirm succeeds after fresh verification", func() bool {
 				confirmed = h.confirm(id)
@@ -296,19 +297,19 @@ func TestConfirmRefusesLimitsThatDriftDuringRecovery(t *testing.T) {
 	gate := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(gate) })
 	defer resume()
-	h.host.setPlan(bSlice, jobPlan{inspectGate: gate})
-	mark := h.host.mark()
+	h.host.SetPlan(bSlice, fakehost.JobPlan{InspectGate: gate})
+	mark := h.host.Mark()
 	startPhaseBRetry(t, h)
-	h.host.awaitCall(t, mark, "GetUnitProperties", bSlice, false)
+	h.host.AwaitCall(t, mark, "GetUnitProperties", bSlice, false)
 	h.awaitVerified(aID)
-	limits, _ := h.host.unitProps(aSlice)
-	limits.memMax = unset
-	h.host.skewKernelLimits(aSlice, limits)
-	h.host.setKernelLimitsStuck(aSlice, true)
+	limits, _ := h.host.UnitProps(aSlice)
+	limits.MemoryMax = fakehost.Unset
+	h.host.SkewKernelLimits(aSlice, limits)
+	h.host.SetKernelLimitsStuck(aSlice, true)
 	resume()
 	h.awaitPhaseB()
 
-	h.host.setCaller(sliceCgroup(aSlice) + "/a.scope")
+	h.host.SetCaller(sliceCgroup(aSlice) + "/a.scope")
 	wantUnverifiedConfirm(t, h, f, aID)
 }
 
@@ -327,7 +328,7 @@ func TestConfirmRereadsEffectiveLimitsForFirstAndReplayedSuccess(t *testing.T) {
 				}
 				// No notification or timer fires when the file becomes
 				// unreadable. The confirm itself must discover the failure.
-				h.host.setUnreadable(slice, file)
+				h.host.SetUnreadable(slice, file)
 				wantUnverifiedConfirm(t, h, f, id)
 			})
 		}
@@ -346,7 +347,7 @@ func TestCrashAfterReclaimBeforeOrphanReleaseKeepsGPUCharged(t *testing.T) {
 	nextID := str(t, next, "lease_id")
 	wantState(t, next, "queued", "")
 	h.stop()
-	h.host.removeSliceUnseen(slice)
+	h.host.RemoveSliceUnseen(slice)
 	h.openStore()
 	ctx := ctxT(t)
 	// A deferred FK failure targets the first charge-deletion commit after

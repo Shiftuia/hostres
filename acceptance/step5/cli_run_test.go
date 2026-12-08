@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
@@ -85,7 +86,7 @@ func TestRunCgroup(t *testing.T) {
 	for file, want := range map[string]string{
 		"memory.high": "max", "memory.max": strconv.Itoa(384 << 20), "memory.swap.max": "0",
 	} {
-		data, err := os.ReadFile(filepath.Join(c.h.host.root, slicePath(slice), file))
+		data, err := os.ReadFile(filepath.Join(c.h.host.Dir(), fakehost.SlicePath(slice), file))
 		if got := strings.TrimSpace(string(data)); err != nil || got != want {
 			t.Errorf("running lease's %s = %q (%v), want %q", file, got, err, want)
 		}

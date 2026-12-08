@@ -18,8 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/cli"
 )
+
+// mib is one MiB in bytes.
+const mib = uint64(1 << 20)
 
 func ctxT(t testing.TB) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), livenessLimit)
@@ -34,15 +38,15 @@ func leaseHex(id string) string { return strings.ReplaceAll(id, "-", "") }
 func leaseSlice(class, id string) string { return "res-" + class + "-L" + leaseHex(id) + ".slice" }
 
 // sliceCgroup is the slice's path in the cgroup namespace, as /proc/<pid>/cgroup shows it.
-func sliceCgroup(slice string) string { return cgRoot + "/" + slicePath(slice) }
+func sliceCgroup(slice string) string { return fakehost.CgRoot + "/" + fakehost.SlicePath(slice) }
 
 // placeIn starts unit with Slice= the lease slice of view (a client's StartTransientUnit through the user
 // manager, not through hostres) and puts the test process, the caller of the next confirm, inside that unit.
 func (h *harness) placeIn(view map[string]any, unit string) string {
 	h.t.Helper()
 	slice := str(h.t, view, "grant", "slice")
-	h.host.placeUnit(slice, unit)
-	h.host.setCaller(sliceCgroup(slice) + "/" + unit)
+	h.host.PlaceUnit(slice, unit)
+	h.host.SetCaller(sliceCgroup(slice) + "/" + unit)
 	return slice
 }
 
@@ -356,21 +360,21 @@ func confirmDenied(t testing.TB, evs []map[string]any, leaseID, cause, state str
 	t.Helper()
 	ev := one(t, eventsOf(evs, "lease_confirm_denied", leaseID), "lease_confirm_denied")
 	p := obj(t, ev, "payload")
-	if p["cause"] != cause || p["lease_state"] != state || num(t, p, "peer_pid") != int64(selfPID) {
-		t.Fatalf("lease_confirm_denied payload %s, want {cause: %s, lease_state: %s, peer_pid: %d}", dump(p), cause, state, selfPID)
+	if p["cause"] != cause || p["lease_state"] != state || num(t, p, "peer_pid") != int64(fakehost.SelfPID) {
+		t.Fatalf("lease_confirm_denied payload %s, want {cause: %s, lease_state: %s, peer_pid: %d}", dump(p), cause, state, fakehost.SelfPID)
 	}
 }
 
 // measuredUsage checks a receipt read from the slice against what the fake slice reported.
-func measuredUsage(t testing.TB, got any, want usage) int64 {
+func measuredUsage(t testing.TB, got any, want fakehost.Usage) int64 {
 	t.Helper()
 	u, ok := got.(map[string]any)
 	if !ok || u["measured"] != true {
 		t.Fatalf("usage %s, want measured=true (read from the slice before it is stopped)", dump(got))
 	}
-	for k, w := range map[string]int64{"cpu_usec": want.cpuUsec, "mem_peak_bytes": want.peak, "mem_high_events": want.high,
-		"mem_max_events": want.max, "mem_oom_kills": want.oomKill, "cpu_pressure_some_usec": want.cpuPSI,
-		"mem_pressure_some_usec": want.memPSI} {
+	for k, w := range map[string]int64{"cpu_usec": want.CPUUsec, "mem_peak_bytes": want.Peak, "mem_high_events": want.High,
+		"mem_max_events": want.Max, "mem_oom_kills": want.OOMKill, "cpu_pressure_some_usec": want.CPUPSI,
+		"mem_pressure_some_usec": want.MemPSI} {
 		if num(t, u, k) != w {
 			t.Fatalf("usage.%s = %v, want %d from the slice's cgroup files: %s", k, u[k], w, dump(u))
 		}

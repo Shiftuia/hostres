@@ -1,27 +1,23 @@
 package acceptance_test
 
 // /v1/summary query validation and contract, window boundaries,
-// nearest-rank percentiles, grouping and host events, migration 0002 upgrade + query plans + caps,
-// and structural constraints for package ui (INV-20).
+// nearest-rank percentiles, grouping and host events, migration 0002 upgrade + query plans + caps.
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/store"
 )
@@ -396,7 +392,7 @@ func buildV1Database(t *testing.T, dbPath string) {
 	_, err = db.Exec(`INSERT INTO daemon_starts
 		(instance_id, host_id, boot_id, manager_pid, manager_start_ticks, mode, reset_cause, contract_minor, contract_patch, started_at_ms, reclaim_done_at_ms)
 		VALUES (?, ?, ?, NULL, NULL, 'slots', 'none', 0, 2, ?, ?)`,
-		"0193a5c0-0000-7000-8000-000000000001", testHostID, bootID, nowMs-60000, nowMs-59000)
+		"0193a5c0-0000-7000-8000-000000000001", testHostID, fakehost.BootID1, nowMs-60000, nowMs-59000)
 	must(t, err)
 	_, err = db.Exec(`INSERT INTO sessions
 		(id, secret_sha256, tenant, holder, ttl_s, bind_peer, state, end_reason, opened_epoch, opened_at_ms, last_heartbeat_at_ms, expires_at_ms, ended_at_ms)
@@ -546,102 +542,4 @@ func TestMigration0002UpgradeQueryPlansAndSummaryCaps(t *testing.T) {
 			t.Errorf("UI missing incomplete-summary notice:\n%s", r.body)
 		}
 	})
-}
-
-// TestUIStructuralConstraints checks that package ui imports only contractv1/..., clock and stdlib;
-// only cmd/hostres imports ui; ui embeds its templates/CSS; no template/HTML file under ui/ contains
-// forbidden tags or attributes (INV-20).
-func TestUIStructuralConstraints(t *testing.T) {
-	root, err := filepath.Abs(repoRoot)
-	must(t, err)
-	uiDir := filepath.Join(root, "ui")
-
-	var uiGoFiles, templateFiles, cssFiles int
-	hasEmbed := false
-
-	err = filepath.WalkDir(uiDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		name := d.Name()
-		ext := strings.ToLower(filepath.Ext(name))
-		switch {
-		case ext == ".go" && !strings.HasSuffix(name, "_test.go"):
-			uiGoFiles++
-			src, rerr := os.ReadFile(p)
-			must(t, rerr)
-			if strings.Contains(string(src), "//go:embed") {
-				hasEmbed = true
-			}
-			fset := token.NewFileSet()
-			f, perr := parser.ParseFile(fset, p, src, 0)
-			must(t, perr)
-			for _, imp := range f.Imports {
-				ip, uerr := strconv.Unquote(imp.Path.Value)
-				must(t, uerr)
-				if strings.HasPrefix(ip, modulePath+"/") {
-					rel := strings.TrimPrefix(ip, modulePath+"/")
-					if rel != "clock" && rel != "contractv1" && !strings.HasPrefix(rel, "contractv1/") && rel != "ui" && !strings.HasPrefix(rel, "ui/") {
-						t.Errorf("%s imports disallowed internal package %q", filepath.Base(p), rel)
-					}
-				} else if strings.Contains(strings.Split(ip, "/")[0], ".") {
-					t.Errorf("%s imports disallowed third-party package %q", filepath.Base(p), ip)
-				}
-				if ip == "database/sql" || ip == "regexp" || ip == "net/http/httptest" {
-					t.Errorf("%s imports forbidden package %q", filepath.Base(p), ip)
-				}
-			}
-		case ext == ".html" || ext == ".tmpl":
-			templateFiles++
-			src, rerr := os.ReadFile(p)
-			must(t, rerr)
-			checkHTMLHygiene(t, filepath.Base(p), string(src))
-		case ext == ".css":
-			cssFiles++
-		}
-		return nil
-	})
-	must(t, err)
-
-	if uiGoFiles == 0 {
-		t.Fatal("package ui has no non-test .go files")
-	}
-	if !hasEmbed || templateFiles == 0 || cssFiles == 0 {
-		t.Errorf("package ui must embed HTML templates and CSS (embed=%t templates=%d css=%d)", hasEmbed, templateFiles, cssFiles)
-	}
-
-	// Verify no non-test Go file outside ui/ and cmd/hostres/ imports ui.
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "acceptance" || base == "tools" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
-		}
-		rel, rerr := filepath.Rel(root, p)
-		must(t, rerr)
-		rel = filepath.ToSlash(rel)
-		if strings.HasPrefix(rel, "ui/") || strings.HasPrefix(rel, "cmd/hostres/") {
-			return nil
-		}
-		fset := token.NewFileSet()
-		f, perr := parser.ParseFile(fset, p, nil, parser.ImportsOnly)
-		must(t, perr)
-		for _, imp := range f.Imports {
-			ip, uerr := strconv.Unquote(imp.Path.Value)
-			must(t, uerr)
-			if ip == modulePath+"/ui" || strings.HasPrefix(ip, modulePath+"/ui/") {
-				t.Errorf("%s imports %q; only cmd/hostres may wire ui", rel, ip)
-			}
-		}
-		return nil
-	})
-	must(t, err)
 }

@@ -1,6 +1,8 @@
 package acceptance_test
 
 // One daemon in-process on unix sockets, with the fake clock and fake host, and a store the test opens itself.
+// The fake host (acceptance/fakehost) mirrors its cgroup tree into a directory, so the real inotify adapter
+// and os.DirFS read it.
 // Every request sent and reply received is validated against contracts/v1. No regex.
 
 import (
@@ -19,6 +21,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/adapters/inotify"
 	"github.com/Shiftuia/hostres/adapters/pidfd"
 	"github.com/Shiftuia/hostres/contractv1"
@@ -41,9 +44,8 @@ var clientCToken = strings.Repeat("7a", 16)
 type harness struct {
 	t     *testing.T
 	clk   *fakeClock
-	host  *fakeHost
-	pids  *fakePids // nil with real peers
-	real  bool      // peer verification with the real pidfd adapter and the real /proc (CLI tests)
+	host  *fakehost.Host
+	real  bool // peer verification with the real pidfd adapter and the real /proc (CLI tests)
 	cfg   daemon.Config
 	root  string // XDG_RUNTIME_DIR; the sockets are in root/hostres
 	db    string
@@ -72,12 +74,11 @@ func newHarness(t *testing.T, o opts) *harness {
 		t.Fatalf("temp dir %q is too long for a unix socket path; set TMPDIR to a shorter directory", root)
 	}
 	state := t.TempDir()
-	h := &harness{t: t, clk: newFakeClock(), host: newFakeHost(t), root: root, real: o.realPeers,
+	clk := newFakeClock()
+	h := &harness{t: t, clk: clk, host: fakehost.NewOnDisk(t, clk), root: root, real: o.realPeers,
 		db: filepath.Join(state, "hostres.db")}
 	if o.realPeers {
-		h.host.realProc = true
-	} else {
-		h.pids = newFakePids()
+		h.host.UseRealProc()
 	}
 	must(t, os.MkdirAll(filepath.Join(state, "tokens"), 0o700))
 	for tenant, tok := range map[string]string{"client-a": clientAToken, "client-c": clientCToken} {
@@ -94,9 +95,17 @@ func newHarness(t *testing.T, o opts) *harness {
 	h.cli = unixClient(h.clientSock())
 	h.adm = unixClient(filepath.Join(h.cfg.SocketDir, "admin.sock"))
 	t.Cleanup(h.stop)
-	t.Cleanup(h.host.finish) // runs first
+	t.Cleanup(h.host.Finish) // runs first
 	h.start()
 	return h
+}
+
+// must fails the test on err.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *harness) clientSock() string { return filepath.Join(h.cfg.SocketDir, "hostres.sock") }
@@ -119,21 +128,21 @@ func (h *harness) start() {
 	must(h.t, err)
 	h.st = st
 	var devfs fs.FS = fstest.MapFS{"dri/renderD128": {Mode: fs.ModeDevice | fs.ModeCharDevice}}
-	o := daemon.Options{Store: st, Clock: h.clk, ProcFS: procFS{h.host}, DevFS: devfs}
+	o := daemon.Options{Store: st, Clock: h.clk, ProcFS: h.host.ProcFS(), DevFS: devfs}
 	var closers []func()
 	if h.real {
-		w, err := pidfd.New(procFS{h.host})
+		w, err := pidfd.New(h.host.ProcFS())
 		must(h.t, err)
 		o.PidWatcher = w
 		closers = append(closers, func() { _ = w.Close() })
 	} else {
-		o.PidWatcher = h.pids
+		o.PidWatcher = h.host.PidWatcher()
 	}
 	if h.cfg.Mode == contractv1.ModeCgroup {
-		w, err := inotify.New(h.host.root)
+		w, err := inotify.New(h.host.Dir())
 		must(h.t, err)
 		closers = append(closers, func() { _ = w.Close() })
-		o.Systemd, o.CgroupFS, o.CgroupRoot, o.Watcher = fakeSystemd{h.host}, os.DirFS(h.host.root), cgRoot, w
+		o.Systemd, o.CgroupFS, o.CgroupRoot, o.Watcher = h.host.Systemd(), os.DirFS(h.host.Dir()), fakehost.CgRoot, w
 	}
 	d, err := daemon.New(h.cfg, o)
 	must(h.t, err)
@@ -171,7 +180,7 @@ func (h *harness) start() {
 		_ = resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	})
-	if h.cfg.Mode == contractv1.ModeCgroup && !h.host.isDown() {
+	if h.cfg.Mode == contractv1.ModeCgroup && !h.host.IsDown() {
 		h.awaitReclaim()
 	}
 }
@@ -193,7 +202,7 @@ func (h *harness) awaitReclaim() {
 // restoreDBus brings the fake user manager back and moves the clock to phase B's 5 s retry until it commits.
 func (h *harness) restoreDBus() {
 	h.t.Helper()
-	h.host.setDown(false)
+	h.host.SetDown(false)
 	eventually(h.t, "reclaim_done after D-Bus returned", func() bool {
 		if h.dbInt("SELECT count(*) FROM events WHERE kind = 'reclaim_done' AND epoch = (SELECT max(epoch) FROM daemon_starts)") == 1 {
 			return true

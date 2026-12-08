@@ -9,11 +9,13 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 )
 
 // exitPeer ends the test process as the daemon's PidWatcher sees it and moves the clock by the 1 s peer-exit bound.
 func (h *harness) exitPeer() {
-	h.pids.exit(selfPID)
+	h.host.ExitPid(fakehost.SelfPID)
 	h.clk.Advance(time.Second)
 }
 
@@ -58,12 +60,12 @@ func TestPeerBoundOpen(t *testing.T) {
 				t.Fatalf("stored bind_peer = %d", got)
 			}
 			if pid, ticks := h.dbInt("SELECT peer_pid FROM sessions WHERE id = ?", s.id),
-				h.dbInt("SELECT peer_start_ticks FROM sessions WHERE id = ?", s.id); pid != int64(selfPID) || ticks != selfTicks {
+				h.dbInt("SELECT peer_start_ticks FROM sessions WHERE id = ?", s.id); pid != int64(fakehost.SelfPID) || ticks != fakehost.SelfTicks {
 				t.Fatalf("stored peer (%d, %d), want the socket caller (%d, %d) from SO_PEERCRED/SO_PEERPIDFD and ProcFS",
-					pid, ticks, selfPID, selfTicks)
+					pid, ticks, fakehost.SelfPID, fakehost.SelfTicks)
 			}
-			if !slices.Contains(h.pids.opened(), pidOpen{selfPID, selfTicks}) {
-				t.Fatalf("PidWatcher.Open calls %v, want one for (%d, %d)", h.pids.opened(), selfPID, selfTicks)
+			if !slices.Contains(h.host.PidOpens(), fakehost.PidOpen{Pid: fakehost.SelfPID, Ticks: fakehost.SelfTicks}) {
+				t.Fatalf("PidWatcher.Open calls %v, want one for (%d, %d)", h.host.PidOpens(), fakehost.SelfPID, fakehost.SelfTicks)
 			}
 			opened := eventsOf(h.events(), "session_opened")
 			if len(opened) != 1 || opened[0]["payload"].(map[string]any)["bind_peer"] != true {
@@ -91,16 +93,12 @@ func TestPeerBoundOpen(t *testing.T) {
 // A peer that cannot be verified opens no session (fail closed).
 func TestPeerVerificationFailsClosed(t *testing.T) {
 	cases := map[string]func(*harness){
-		"pidfd refuses the process": func(h *harness) { h.pids.exit(selfPID) },
+		"pidfd refuses the process": func(h *harness) { h.host.ExitPid(fakehost.SelfPID) },
 		"start ticks differ": func(h *harness) {
-			h.pids.mu.Lock()
-			h.pids.alive[selfPID] = selfTicks + 1
-			h.pids.mu.Unlock()
+			h.host.SetPidTicks(fakehost.SelfPID, fakehost.SelfTicks+1)
 		},
 		"proc stat unreadable": func(h *harness) {
-			h.host.mu.Lock()
-			delete(h.host.proc, strconv.Itoa(selfPID)+"/stat")
-			h.host.mu.Unlock()
+			h.host.SetProc(strconv.Itoa(fakehost.SelfPID)+"/stat", nil)
 		},
 	}
 	for name, breakPeer := range cases {
@@ -155,14 +153,14 @@ func TestPeerExitCgroup(t *testing.T) {
 	waiting := h.submit(bound, leaseReq("waiting", "work", 1, 0, "none"))
 	h.awaitLeaseState(empty, "granted")
 	h.awaitLeaseState(busy, "granted")
-	h.host.placeUnit(leaseSlice("work", busy), "payload.service", 0)
+	h.host.PlaceUnit(leaseSlice("work", busy), "payload.service")
 
 	h.exitPeer()
 	h.awaitSession(bound, "expired/peer_exited")
 	h.awaitLeaseState(empty, "expired/session_expired")
 	h.awaitLeaseState(waiting, "cancelled/session_expired")
 	h.awaitLeaseState(busy, "draining/session_expired") // populated: charged until the slice empties
-	h.host.unitExits(leaseSlice("work", busy), "payload.service")
+	h.host.UnitExits(leaseSlice("work", busy), "payload.service")
 	h.awaitLeaseState(busy, "expired/session_expired")
 	h.wantOneExpiry(bound, "peer_exited")
 }
@@ -209,11 +207,11 @@ func TestPeerBoundRestart(t *testing.T) {
 		s := h.open("adhoc", 60, true)
 		id := h.submit(s, leaseReq("L", "work", 2, 0, "none"))
 		h.stop()
-		before := len(h.pids.opened())
+		before := len(h.host.PidOpens())
 		h.clk.Advance(time.Second)
 		h.start()
-		if got := h.pids.opened()[before:]; !slices.Contains(got, pidOpen{selfPID, selfTicks}) {
-			t.Fatalf("PidWatcher.Open calls of the restart %v, want (%d, %d)", got, selfPID, selfTicks)
+		if got := h.host.PidOpens()[before:]; !slices.Contains(got, fakehost.PidOpen{Pid: fakehost.SelfPID, Ticks: fakehost.SelfTicks}) {
+			t.Fatalf("PidWatcher.Open calls of the restart %v, want (%d, %d)", got, fakehost.SelfPID, fakehost.SelfTicks)
 		}
 		if r := h.heartbeat(s); r.status != http.StatusOK {
 			t.Fatalf("heartbeat after restart: %v", r)
@@ -229,7 +227,7 @@ func TestPeerBoundRestart(t *testing.T) {
 		s := h.open("adhoc", 60, true)
 		id := h.submit(s, leaseReq("L", "work", 2, 0, "none"))
 		h.stop()
-		h.pids.exit(selfPID)
+		h.host.ExitPid(fakehost.SelfPID)
 		h.start()
 		h.clk.Advance(time.Second)
 		h.awaitSession(s, "expired/peer_exited")
@@ -244,7 +242,7 @@ func TestPeerExitDuringRecovery(t *testing.T) {
 	id := h.submit(s, leaseReq("L", "work", 2, 0, "none"))
 	h.awaitLeaseState(id, "granted")
 	h.stop()
-	h.host.setDown(true)
+	h.host.SetDown(true)
 	h.clk.Advance(time.Second)
 	h.start()
 

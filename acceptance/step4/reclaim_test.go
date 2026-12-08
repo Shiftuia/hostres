@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -21,7 +22,7 @@ import (
 func (h *harness) restartDown(downtime time.Duration) {
 	h.t.Helper()
 	h.stop()
-	h.host.setDown(true)
+	h.host.SetDown(true)
 	h.clk.Advance(downtime)
 	h.start()
 }
@@ -86,17 +87,17 @@ func TestS9RestartWhileDBusIsDown(t *testing.T) {
 	cancelled := cancelQueued()
 	wantS9ReleaseReceipt(t, cancelled, m, "cancelled", "client_cancel", "abandoned")
 	h.awaitState(f, N, "granted")
-	mark := h.host.mark()
+	mark := h.host.Mark()
 	rel := h.release(f, L, "success")
 	wantS9ReleaseReceipt(t, rel, l, "draining", "client_release", "success")
 	wantState(t, h.getLease(f, L), "draining", "client_release")
 	if !h.verifiedInThisStart(L) {
 		t.Fatal("phase B did not record L's slice verified")
 	}
-	if cs := h.host.callsSince(mark, "", ""); len(cs) != 0 {
+	if cs := h.host.CallsSince(mark, "", ""); len(cs) != 0 {
 		t.Fatalf("release made D-Bus calls: %v", opsOn(cs))
 	}
-	if len(h.host.cgReadsSince(mark, slicePath(slice)+"/cgroup.events")) == 0 {
+	if len(h.host.CgReadsSince(mark, fakehost.SlicePath(slice)+"/cgroup.events")) == 0 {
 		t.Fatal("release did not read L's population from cgroupfs")
 	}
 	events := h.eventsSince(before)
@@ -151,9 +152,9 @@ func TestS13ResetReceipt(t *testing.T) {
 
 		h.stop()
 		h.clk.Reboot(30 * time.Second)
-		h.host.reboot(bootID2)
+		h.host.Reboot(fakehost.BootID2)
 		resetWall := h.clk.Wall()
-		mark := h.host.mark()
+		mark := h.host.Mark()
 
 		h.openStore() // step 3: the phase A commit fails once
 		h.st.FailNextCommit(errInjected)
@@ -199,10 +200,10 @@ func TestS13ResetReceipt(t *testing.T) {
 			if h.dbInt("SELECT count(*) FROM usage_receipts WHERE lease_id = ?", c.id) != 1 {
 				t.Fatal("want exactly one receipt")
 			}
-			if cs := h.host.callsSince(mark, "", leaseSlice("work", c.id)); len(cs) != 0 {
+			if cs := h.host.CallsSince(mark, "", leaseSlice("work", c.id)); len(cs) != 0 {
 				t.Fatalf("D-Bus calls for a lease ended by the reset: %v", opsOn(cs))
 			}
-			if rs := h.host.cgReadsSince(mark, leaseHex(c.id)); len(rs) != 0 {
+			if rs := h.host.CgReadsSince(mark, leaseHex(c.id)); len(rs) != 0 {
 				t.Fatalf("cgroupfs reads for a lease ended by the reset: %v", rs)
 			}
 		}
@@ -221,7 +222,7 @@ func TestS13ResetReceipt(t *testing.T) {
 			t.Fatalf("release of D: %v, want draining", r)
 		}
 		h.stop()
-		h.host.removeSlice(slice) // while the daemon is down
+		h.host.RemoveSlice(slice) // while the daemon is down
 		h.clk.Advance(3 * time.Second)
 		h.start()
 		reclaimed := h.awaitPhaseB()
@@ -246,8 +247,8 @@ func TestS13ResetReceipt(t *testing.T) {
 		if r := h.release(f, D, "success"); r.obj["state"] != "draining" {
 			t.Fatalf("release of D: %v, want draining", r)
 		}
-		h.host.setUnreadable(slice, "cpu.stat")
-		h.host.unitExits(slice, "client-a-D.service")
+		h.host.SetUnreadable(slice, "cpu.stat")
+		h.host.UnitExits(slice, "client-a-D.service")
 		lv := h.awaitState(f, D, "released")
 		wantState(t, lv, "released", "client_release")
 		resetUsage(t, lv["usage"])
@@ -267,11 +268,11 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 			t.Fatal("the grant commit did not record L's slice verified")
 		}
 		h.stop()
-		h.host.removeSlice(slice)
+		h.host.RemoveSlice(slice)
 		h.restartDown(2 * time.Second) // step 2
 		wantState(t, h.getLease(f, L), "granted", "")
 		h.placeIn(l, "client-a-run.service") // step 3: systemd re-creates the slice with defaults
-		if u, _ := h.host.unitProps(slice); u.cpuWeight != 100 || u.memHigh != unset {
+		if u, _ := h.host.UnitProps(slice); u.CPUWeight != 100 || u.MemoryHigh != fakehost.Unset {
 			t.Fatalf("test bug: the re-created slice has %+v, want defaults", u)
 		}
 		return h, f, l, L, slice
@@ -305,7 +306,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		// still see 503, and the next one comes after phase B committed.
 		d.until(func() bool {
 			if !restored {
-				h.host.setDown(false)
+				h.host.SetDown(false)
 				restored, restoredAt = true, h.clk.Boot()
 			}
 			if !phaseB {
@@ -333,7 +334,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		if !has(h.getLease(f, L), "confirmed_at") {
 			t.Fatal("no confirmed_at after the 200")
 		}
-		if u, _ := h.host.unitProps(slice); u.cpuWeight != 200 || u.memHigh != unset || u.memMax != 6144*mib {
+		if u, _ := h.host.UnitProps(slice); u.CPUWeight != 200 || u.MemoryHigh != fakehost.Unset || u.MemoryMax != 6144*mib {
 			t.Fatalf("slice after phase B %+v, want CPUWeight 200, MemoryHigh=infinity, MemoryMax 6144 MiB", u)
 		}
 	})
@@ -367,9 +368,9 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		l := h.acquire(f, leaseReq("L", "work", 2, 4096, "none"))
 		L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 		gate := make(chan struct{})
-		h.host.setPlan(slice, jobPlan{gate: gate, inspectGate: gate}) // hold the live rule's D-Bus work on the slice
+		h.host.SetPlan(slice, fakehost.JobPlan{Gate: gate, InspectGate: gate}) // hold the live rule's D-Bus work on the slice
 		before := h.maxEventSeq()
-		h.host.removeSlice(slice)
+		h.host.RemoveSlice(slice)
 		h.placeIn(l, "client-a-run.service") // client-a's unit re-creates it with defaults meanwhile
 		r := h.confirm(L)                    // the removal is handled before this call (pinned rule 4)
 		wantErr(t, r, "daemon_recovering")
@@ -382,7 +383,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		if n := len(eventsOf(h.eventsSince(before), "lease_confirm_denied", L)); n != 0 {
 			t.Fatal("lease_confirm_denied for an unverified slice")
 		}
-		if u, _ := h.host.unitProps(slice); u.cpuWeight != 200 || u.memHigh != unset || u.memMax != 6144*mib {
+		if u, _ := h.host.UnitProps(slice); u.CPUWeight != 200 || u.MemoryHigh != fakehost.Unset || u.MemoryMax != 6144*mib {
 			t.Fatalf("slice after the live rule %+v, want its properties corrected", u)
 		}
 	})
@@ -397,9 +398,9 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		// directly): P1's process is alive with its start ticks; P2's pid now belongs to another process.
 		p1 := insertPeerSession(t, h, ep, "0193a5c0-0000-7000-8000-000000003301", 3301, 777)
 		p2 := insertPeerSession(t, h, ep, "0193a5c0-0000-7000-8000-000000003302", 3302, 888)
-		h.host.setPid(3301, 777)
-		h.host.setPid(3302, 999)
-		bootReads := h.host.countProcReads("sys/kernel/random/boot_id")
+		h.host.SetPid(3301, 777)
+		h.host.SetPid(3302, 999)
+		bootReads := h.host.CountProcReads("sys/kernel/random/boot_id")
 
 		h.st.FailNextCommit(errInjected)
 		if err := h.tryStart(); err != nil {
@@ -420,7 +421,7 @@ func TestS15ConfirmWaitsForSliceVerification(t *testing.T) {
 		if ev["session_id"] != p2.id || ev["instance_id"] != h.instance() {
 			t.Fatalf("session_expired %s: want P2's, written by this start's phase A", dump(ev))
 		}
-		if h.host.countProcReads("sys/kernel/random/boot_id") <= bootReads || h.host.pidCalls < 2 {
+		if h.host.CountProcReads("sys/kernel/random/boot_id") <= bootReads || h.host.PidCalls() < 2 {
 			t.Fatal("phase A did not read the boot id and open a pidfd per peer-bound session through the fakes")
 		}
 	})

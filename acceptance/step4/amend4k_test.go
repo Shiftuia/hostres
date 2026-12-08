@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/daemon"
 )
 
@@ -28,11 +29,11 @@ func TestPhaseBCompletesAfterWatcherOverflow(t *testing.T) {
 	gate := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(gate) })
 	defer resume()
-	h.host.setPlan(slice, jobPlan{inspectGate: gate})
-	mark := h.host.mark()
+	h.host.SetPlan(slice, fakehost.JobPlan{InspectGate: gate})
+	mark := h.host.Mark()
 	startPhaseBRetry(t, h)
-	h.host.awaitCall(t, mark, "GetUnitProperties", slice, false)
-	h.host.overflow()
+	h.host.AwaitCall(t, mark, "GetUnitProperties", slice, false)
+	h.host.Overflow()
 	ok2xx(t, h.heartbeat(f), "heartbeat after watcher overflow") // drains the watcher queue
 	h.wantLeaseDuringRecovery(id, "granted")
 	resume()
@@ -51,18 +52,18 @@ func TestPhaseBCompletesAfterWatcherOverflow(t *testing.T) {
 	}
 	nextID := str(t, next, "lease_id")
 	h.awaitState(f, nextID, "granted")
-	if calls := h.host.callsSince(mark, "GetUnitProperties", slice); len(calls) < 2 {
+	if calls := h.host.CallsSince(mark, "GetUnitProperties", slice); len(calls) < 2 {
 		t.Error("phase B completed without reinspecting the slice after the overflow")
 	}
-	h.host.placeUnit(slice, "client-a-L.scope")
-	h.host.setCaller(sliceCgroup(slice) + "/client-a-L.scope") // rule 7: a descendant of the slice, never the slice itself
+	h.host.PlaceUnit(slice, "client-a-L.scope")
+	h.host.SetCaller(sliceCgroup(slice) + "/client-a-L.scope") // rule 7: a descendant of the slice, never the slice itself
 	ok2xx(t, h.confirm(id), "confirm after overflow recovery")
 }
 
 func startPhaseBRetry(t *testing.T, h *harness) {
 	t.Helper()
 	h.clk.awaitTimer(t, 0, "", h.clk.Boot()+5*time.Second, "phase B retry")
-	h.host.setDown(false)
+	h.host.SetDown(false)
 	h.clk.Advance(5 * time.Second)
 }
 
@@ -85,17 +86,17 @@ func TestPhaseBDefersTerminalDrainsAcrossRetry(t *testing.T) {
 		lastSlice = str(t, l, "grant", "slice")
 	}
 	h.stop()
-	h.host.unitExitsUnseen(emptySlice, "empty.scope")
-	h.host.removeSliceUnseen(missingSlice)
+	h.host.UnitExitsUnseen(emptySlice, "empty.scope")
+	h.host.RemoveSliceUnseen(missingSlice)
 	h.restartDown(time.Second)
 	before := h.maxEventSeq()
 	gate := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(gate) })
 	defer resume()
-	h.host.setPlan(lastSlice, jobPlan{inspectGate: gate})
-	mark := h.host.mark()
+	h.host.SetPlan(lastSlice, fakehost.JobPlan{InspectGate: gate})
+	mark := h.host.Mark()
 	startPhaseBRetry(t, h)
-	h.host.awaitCall(t, mark, "GetUnitProperties", lastSlice, false)
+	h.host.AwaitCall(t, mark, "GetUnitProperties", lastSlice, false)
 
 	checkDrains := func() {
 		t.Helper()
@@ -109,7 +110,7 @@ func TestPhaseBDefersTerminalDrainsAcrossRetry(t *testing.T) {
 	}
 	checkDrains()
 	h.clk.Advance(10 * time.Second)
-	h.host.awaitCall(t, mark, "GetUnitProperties", lastSlice, true)
+	h.host.AwaitCall(t, mark, "GetUnitProperties", lastSlice, true)
 	h.clk.awaitTimer(t, 0, "", h.clk.Boot()+5*time.Second, "retry after the last inspection timed out")
 	checkDrains()
 	resume()
@@ -134,24 +135,24 @@ func TestEmptyWatchHintSurvivesReleaseTurn(t *testing.T) {
 	f, v := h.open("client-a", 600), h.open("client-c", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "exclusive"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	h.host.placeUnitUnseen(slice, "payload.scope")
+	h.host.PlaceUnitUnseen(slice, "payload.scope")
 	next := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
 	wantState(t, next, "queued", "")
 
-	gate := h.host.gateCgroupRead(slicePath(slice) + "/cgroup.events")
-	resume := sync.OnceFunc(func() { close(gate.resume) })
+	gate := h.host.GateCgroupRead(fakehost.SlicePath(slice) + "/cgroup.events")
+	resume := gate.Release
 	defer resume()
 	done := make(chan reply, 1)
 	go func() { done <- h.release(f, id, "success") }()
 	waitCgroupRead(t, gate)
-	h.host.unitExits(slice, "payload.scope")
-	watcher := h.host.watcher
+	h.host.UnitExits(slice, "payload.scope")
+	watcher := h.host.Watcher()
 	// The trailing marker can be consumed only if the watcher discarded the
 	// empty hint. Otherwise the hint waits in the writer mailbox behind release.
-	watcher.ch <- daemon.CgroupEvent{Path: "test-marker"}
+	watcher.Inject(daemon.CgroupEvent{Path: "test-marker"})
 	mailbox := reflect.ValueOf(h.d).Elem().FieldByName("cmdCh")
 	eventually(t, "empty hint dispatched while release is still blocked", func() bool {
-		return len(watcher.ch) == 0 || mailbox.Len() > 0
+		return watcher.Pending() == 0 || mailbox.Len() > 0
 	})
 	resume()
 	wantState(t, recv(t, done, "release").obj, "draining", "client_release")
@@ -161,14 +162,14 @@ func TestEmptyWatchHintSurvivesReleaseTurn(t *testing.T) {
 	h.awaitState(v, str(t, next, "lease_id"), "granted")
 }
 
-func newInspectionReplyGate() *inspectionReplyGate {
-	return &inspectionReplyGate{captured: make(chan string, 1), resume: make(chan struct{})}
+func newInspectionReplyGate() *fakehost.InspectionGate {
+	return &fakehost.InspectionGate{Captured: make(chan string, 1), Resume: make(chan struct{})}
 }
 
-func awaitInspectionSample(t *testing.T, gate *inspectionReplyGate) string {
+func awaitInspectionSample(t *testing.T, gate *fakehost.InspectionGate) string {
 	t.Helper()
 	select {
-	case unit := <-gate.captured:
+	case unit := <-gate.Captured:
 		return unit
 	case <-time.After(livenessLimit):
 		t.Fatal("systemd did not capture the old slice properties")
@@ -182,14 +183,14 @@ func TestPreparationRejectsPropertiesOfReplacedSlice(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("client-a", 600)
 	gate := newInspectionReplyGate()
-	resume := sync.OnceFunc(func() { close(gate.resume) })
+	resume := gate.Release
 	defer resume()
-	h.host.queuePlan(jobPlan{inspectReply: gate})
+	h.host.QueuePlan(fakehost.JobPlan{InspectReply: gate})
 	submitted := h.submitAsync(f, leaseReq("L", "work", 2, 1024, "exclusive"))
 	slice := awaitInspectionSample(t, gate)
-	h.host.removeSliceUnseen(slice)
-	h.host.createSlice(slice, 100, unset, unset)
-	h.host.setFailSet(true)
+	h.host.RemoveSliceUnseen(slice)
+	h.host.CreateSlice(slice, 100, fakehost.Unset, fakehost.Unset)
+	h.host.SetFailSet(true)
 	resume()
 
 	r := recv(t, submitted, "submit after slice replacement")
@@ -211,14 +212,14 @@ func TestPhaseBRejectsPropertiesOfReplacedSlice(t *testing.T) {
 	h.restartDown(time.Second)
 	epoch := h.epoch()
 	gate := newInspectionReplyGate()
-	resume := sync.OnceFunc(func() { close(gate.resume) })
+	resume := gate.Release
 	defer resume()
-	h.host.setPlan(slice, jobPlan{inspectReply: gate})
+	h.host.SetPlan(slice, fakehost.JobPlan{InspectReply: gate})
 	startPhaseBRetry(t, h)
 	awaitInspectionSample(t, gate)
-	h.host.removeSliceUnseen(slice)
-	h.host.createSlice(slice, 100, unset, unset)
-	h.host.setFailSet(true)
+	h.host.RemoveSliceUnseen(slice)
+	h.host.CreateSlice(slice, 100, fakehost.Unset, fakehost.Unset)
+	h.host.SetFailSet(true)
 	resume()
 
 	eventually(t, "phase B retries mismatched limits or finishes", func() bool {
@@ -228,20 +229,20 @@ func TestPhaseBRejectsPropertiesOfReplacedSlice(t *testing.T) {
 		wantReplacementLimits(t, h, slice)
 	}
 
-	h.host.setFailSet(false)
+	h.host.SetFailSet(false)
 	if !phaseBCompleted(h, epoch) {
 		h.clk.Advance(5 * time.Second)
 	}
 	h.awaitPhaseB()
-	h.host.placeUnit(slice, "client-a-L.scope")
-	h.host.setCaller(sliceCgroup(slice) + "/client-a-L.scope") // rule 7: a descendant of the slice, never the slice itself
+	h.host.PlaceUnit(slice, "client-a-L.scope")
+	h.host.SetCaller(sliceCgroup(slice) + "/client-a-L.scope") // rule 7: a descendant of the slice, never the slice itself
 	ok2xx(t, h.confirm(id), "confirm after inspecting and correcting the replacement")
 }
 
 func wantReplacementLimits(t *testing.T, h *harness, slice string) {
 	t.Helper()
-	props, ok := h.host.unitProps(slice)
-	if !ok || props.cpuWeight != 200 || props.memMax != 1536*mib {
+	props, ok := h.host.UnitProps(slice)
+	if !ok || props.CPUWeight != 200 || props.MemoryMax != 1536*mib {
 		t.Fatalf("accepted %s with replacement limits %+v (exists=%t), want CPUWeight=200 and MemoryMax=1536 MiB",
 			slice, props, ok)
 	}
@@ -272,15 +273,15 @@ func TestReleaseKeepsGPUAfterTransientPopulationENOENT(t *testing.T) {
 	next := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
 	nextID := str(t, next, "lease_id")
 	wantState(t, next, "queued", "")
-	gate := h.host.gateCgroupOpen(slicePath(slice)+"/cgroup.events", fs.ErrNotExist)
-	resume := sync.OnceFunc(func() { close(gate.resume) })
+	gate := h.host.GateCgroupOpen(fakehost.SlicePath(slice)+"/cgroup.events", fs.ErrNotExist)
+	resume := gate.Release
 	defer resume()
 	done := make(chan reply, 1)
 	go func() { done <- h.release(f, id, "success") }()
 	waitCgroupRead(t, gate)
-	h.host.removeSliceUnseen(slice)
-	h.host.createSlice(slice, 200, unset, unset)
-	h.host.placeUnitUnseen(slice, "replacement.scope")
+	h.host.RemoveSliceUnseen(slice)
+	h.host.CreateSlice(slice, 200, fakehost.Unset, fakehost.Unset)
+	h.host.PlaceUnitUnseen(slice, "replacement.scope")
 	resume()
 
 	wantState(t, recv(t, done, "release after one ENOENT").obj, "draining", "client_release")
@@ -290,7 +291,7 @@ func TestReleaseKeepsGPUAfterTransientPopulationENOENT(t *testing.T) {
 		t.Errorf("single ENOENT published %d final receipts", n)
 	}
 
-	h.host.unitExits(slice, "replacement.scope")
+	h.host.UnitExits(slice, "replacement.scope")
 	h.clk.Advance(10 * time.Second)
 	h.awaitState(f, id, "released")
 	h.awaitState(v, nextID, "granted")
@@ -301,13 +302,9 @@ func TestReleaseKeepsGPUAfterTransientPopulationENOENT(t *testing.T) {
 func TestAdmissionWaitsForReadableMeminfo(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("client-a", 600)
-	h.host.mu.Lock()
-	h.host.proc["meminfo"] = []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n")
-	h.host.mu.Unlock()
+	h.host.SetProc("meminfo", []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n"))
 	seed := h.acquire(f, leaseReq("seed", "work", 0, 16, "none"))
-	h.host.mu.Lock()
-	delete(h.host.proc, "meminfo")
-	h.host.mu.Unlock()
+	h.host.SetProc("meminfo", nil)
 
 	l := h.submitOK(f, leaseReq("L", "work", 0, 3072, "none"))
 	wantState(t, l, "queued", "")
@@ -318,9 +315,7 @@ func TestAdmissionWaitsForReadableMeminfo(t *testing.T) {
 		t.Errorf("memory lease became %s during the meminfo outage, want queued", state)
 	}
 
-	h.host.mu.Lock()
-	h.host.proc["meminfo"] = []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n")
-	h.host.mu.Unlock()
+	h.host.SetProc("meminfo", []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n"))
 	wantState(t, h.release(f, str(t, seed, "lease_id"), "success").obj, "released", "client_release")
 	h.awaitState(f, id, "granted")
 }
@@ -340,21 +335,21 @@ func TestPreparationCleanupRetrySurvivesFullStopBacklog(t *testing.T) {
 	firstJob := make(chan struct{})
 	resumeFirst := sync.OnceFunc(func() { close(firstJob) })
 	defer resumeFirst()
-	h.host.setFailSet(true)
-	h.host.queuePlan(jobPlan{wrongProps: true, stopJobGate: firstJob})
-	mark := h.host.mark()
+	h.host.SetFailSet(true)
+	h.host.QueuePlan(fakehost.JobPlan{WrongProps: true, StopJobGate: firstJob})
+	mark := h.host.Mark()
 	l := h.submitOK(v, leaseReq("failed", "work", 4, 1024, "exclusive"))
 	wantState(t, l, "queued", "")
 	id := str(t, l, "lease_id")
 	slice := leaseSlice("work", id)
-	h.host.awaitStopped(t, mark, slice)
+	h.host.AwaitStopped(t, mark, slice)
 	wantState(t, h.release(v, id, "abandoned").obj, "cancelled", "client_cancel")
 	secondStop := make(chan struct{})
 	resumeSecond := sync.OnceFunc(func() { close(secondStop) })
 	defer resumeSecond()
-	h.host.setPlan(slice, jobPlan{stopGate: secondStop})
-	h.host.createSlice(slice, 100, unset, unset)
-	h.host.setFailSet(false)
+	h.host.SetPlan(slice, fakehost.JobPlan{StopGate: secondStop})
+	h.host.CreateSlice(slice, 100, fakehost.Unset, fakehost.Unset)
+	h.host.SetFailSet(false)
 
 	for _, id := range fillers {
 		wantState(t, h.release(f, id, "success").obj, "released", "client_release")
@@ -362,12 +357,12 @@ func TestPreparationCleanupRetrySurvivesFullStopBacklog(t *testing.T) {
 	next := h.submitOK(v, leaseReq("next", "interactive", 1, 0, "exclusive"))
 	wantState(t, next, "queued", "")
 	h.wantCapacityCharge(4, 1024, id)
-	mark = h.host.mark()
+	mark = h.host.Mark()
 	resumeFirst()
 	last := leaseSlice("work", fillers[len(fillers)-1])
-	retried := func() bool { return len(h.host.callsSince(mark, "StopUnit", slice)) != 0 }
+	retried := func() bool { return len(h.host.CallsSince(mark, "StopUnit", slice)) != 0 }
 	eventually(t, "cleanup retried or the stop backlog drained", func() bool {
-		return retried() || len(h.host.callsSince(mark, "StopUnit", last)) != 0
+		return retried() || len(h.host.CallsSince(mark, "StopUnit", last)) != 0
 	})
 	if !retried() {
 		// Permit a cancellable retry on the existing fake-clock backoff.
@@ -376,7 +371,7 @@ func TestPreparationCleanupRetrySurvivesFullStopBacklog(t *testing.T) {
 	eventually(t, "second StopUnit for the empty replacement", retried)
 	h.wantCapacityCharge(4, 1024, id)
 	resumeSecond()
-	h.host.awaitStopped(t, mark, slice)
+	h.host.AwaitStopped(t, mark, slice)
 	nextID := str(t, next, "lease_id")
 	h.awaitState(v, nextID, "granted")
 	if n := h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ?", slice); n != 0 {

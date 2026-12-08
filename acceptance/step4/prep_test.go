@@ -11,27 +11,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/daemon"
 )
 
 // startedPrep waits for the next lease-slice StartTransientUnit after mark and returns the lease id it is for
 // (read through the lookup by request) and the call.
-func (h *harness) startedPrep(mark uint64, s sess, requestID, class string) (string, sdCall) {
+func (h *harness) startedPrep(mark uint64, s sess, requestID, class string) (string, fakehost.Call) {
 	h.t.Helper()
-	c := h.host.awaitCallWhere(h.t, mark, "StartTransientUnit of a lease slice", func(c sdCall) bool {
-		return c.op == "StartTransientUnit" && isLeaseSlice(c.unit)
+	c := h.host.AwaitCallWhere(h.t, mark, "StartTransientUnit of a lease slice", func(c fakehost.Call) bool {
+		return c.Op == "StartTransientUnit" && fakehost.IsLeaseSlice(c.Unit)
 	})
 	id := h.leaseIDOf(s, requestID)
-	if c.unit != leaseSlice(class, id) {
-		h.t.Fatalf("the preparation started %s, want the slice of %s (%s)", c.unit, requestID, leaseSlice(class, id))
+	if c.Unit != leaseSlice(class, id) {
+		h.t.Fatalf("the preparation started %s, want the slice of %s (%s)", c.Unit, requestID, leaseSlice(class, id))
 	}
 	return id, c
 }
 
-func opsOn(calls []sdCall) []string {
+func opsOn(calls []fakehost.Call) []string {
 	var out []string
 	for _, c := range calls {
-		out = append(out, c.op)
+		out = append(out, c.Op)
 	}
 	return out
 }
@@ -44,8 +45,8 @@ func TestS3LostDBusReply(t *testing.T) {
 		v := h.open("client-c", 600)
 		o := h.open("client-b", 600)
 		x := h.acquire(o, leaseReq("X", "work", 1, 0, "none"))
-		h.host.queuePlan(jobPlan{loseReply: true}) // step 1
-		mark, before := h.host.mark(), h.maxEventSeq()
+		h.host.QueuePlan(fakehost.JobPlan{LoseReply: true}) // step 1
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none")) // step 2
 		L, start := h.startedPrep(mark, v, "L", "work")
 
@@ -68,7 +69,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		// wait get 8 s (10 s minus a 2 s inspection reserve), then the inspection runs in the 2 s left. Before
 		// 8 s nothing is inspected; at 8 s the lost call's ctx ends and the inspection finds the slice right.
 		h.clk.Advance(7 * time.Second)
-		if n := len(h.host.callsSince(start.seq, "GetUnitProperties", start.unit)); n != 0 {
+		if n := len(h.host.CallsSince(start.Seq, "GetUnitProperties", start.Unit)); n != 0 {
 			t.Fatalf("%d inspections of L's slice inside the 8 s start and job-wait budget, want none", n)
 		}
 		wantState(t, h.getLease(v, L), "queued", "")
@@ -81,9 +82,9 @@ func TestS3LostDBusReply(t *testing.T) {
 		if num(t, lv, "grant", "cpu_weight") != 400 {
 			t.Fatalf("cpu_weight %v, want 400", get(lv, "grant", "cpu_weight"))
 		}
-		insp := h.host.callsSince(start.seq, "GetUnitProperties", start.unit)
-		if len(insp) == 0 || insp[0].at < start.at+8*time.Second || insp[len(insp)-1].at >= start.at+10*time.Second {
-			t.Fatalf("inspections of %s: %v; want them from 8 s, all inside the one 10 s bound", start.unit, insp)
+		insp := h.host.CallsSince(start.Seq, "GetUnitProperties", start.Unit)
+		if len(insp) == 0 || insp[0].At < start.At+8*time.Second || insp[len(insp)-1].At >= start.At+10*time.Second {
+			t.Fatalf("inspections of %s: %v; want them from 8 s, all inside the one 10 s bound", start.Unit, insp)
 		}
 		evs := h.eventsSince(before)
 		one(t, eventsOf(evs, "lease_granted", L), "lease_granted")
@@ -95,20 +96,20 @@ func TestS3LostDBusReply(t *testing.T) {
 	t.Run("3b wrong properties are corrected", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
-		h.host.queuePlan(jobPlan{loseReply: true, wrongProps: true})
-		mark := h.host.mark()
+		h.host.QueuePlan(fakehost.JobPlan{LoseReply: true, WrongProps: true})
+		mark := h.host.Mark()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 4096, "none"))
 		L, start := h.startedPrep(mark, v, "L", "work")
 		h.clk.Advance(8 * time.Second) // the start budget ends; inspect, correct and re-inspect in the 2 s left
 		recv(t, sub, "submit L")
 		h.awaitState(v, L, "granted")
-		calls := h.host.callsSince(start.seq-1, "", start.unit)
+		calls := h.host.CallsSince(start.Seq-1, "", start.Unit)
 		ops := opsOn(calls)
 		if !slices.Equal(ops, []string{"StartTransientUnit", "GetUnitProperties", "SetUnitProperties", "GetUnitProperties"}) {
 			t.Fatalf("calls on L's slice %v: want start, inspect, SetUnitProperties, inspect again, then the grant", ops)
 		}
-		set := calls[2].props
-		if set["CPUWeight"] != uint64(400) || set["MemoryHigh"] != unset || set["MemoryMax"] != 6144*mib {
+		set := calls[2].Props
+		if set["CPUWeight"] != uint64(400) || set["MemoryHigh"] != fakehost.Unset || set["MemoryMax"] != 6144*mib {
 			t.Fatalf("SetUnitProperties %v, want CPUWeight 400, MemoryHigh=infinity, MemoryMax 6144 MiB", set)
 		}
 	})
@@ -116,8 +117,8 @@ func TestS3LostDBusReply(t *testing.T) {
 	t.Run("3c no slice: enforcement_unavailable, retry after 5 s", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
-		h.host.queuePlan(jobPlan{loseReply: true, noUnit: true})
-		mark, before := h.host.mark(), h.maxEventSeq()
+		h.host.QueuePlan(fakehost.JobPlan{LoseReply: true, NoUnit: true})
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 		L, first := h.startedPrep(mark, v, "L", "work")
 		h.clk.Advance(8 * time.Second) // the start budget ends; the inspection finds no slice
@@ -128,19 +129,19 @@ func TestS3LostDBusReply(t *testing.T) {
 		lv := h.awaitReason(v, L, "enforcement_unavailable")
 		wantState(t, lv, "queued", "")
 		ee := one(t, eventsOf(h.eventsSince(before), "enforcement_error", ""), "enforcement_error")
-		if p := obj(t, ee, "payload"); p["operation"] != "job_wait" || p["unit"] != first.unit {
+		if p := obj(t, ee, "payload"); p["operation"] != "job_wait" || p["unit"] != first.Unit {
 			t.Fatalf("enforcement_error payload %s, want {operation: job_wait, unit: L's slice}", dump(p))
 		}
 		if ee["lease_id"] != L {
 			t.Fatalf("enforcement_error lease_id %v, want L %s", ee["lease_id"], L)
 		}
-		if n := len(h.host.callsSince(mark, "StartTransientUnit", first.unit)); n != 1 {
+		if n := len(h.host.CallsSince(mark, "StartTransientUnit", first.Unit)); n != 1 {
 			t.Fatalf("%d starts of L's slice before the 5 s retry, want 1", n)
 		}
 		h.clk.Advance(5 * time.Second) // the fake now succeeds
-		second := h.host.awaitCall(t, first.seq, "StartTransientUnit", first.unit, true)
-		if second.at < first.at+13*time.Second {
-			t.Fatalf("second attempt at +%v, want 5 s after the failure at +8 s", second.at-first.at)
+		second := h.host.AwaitCall(t, first.Seq, "StartTransientUnit", first.Unit, true)
+		if second.At < first.At+13*time.Second {
+			t.Fatalf("second attempt at +%v, want 5 s after the failure at +8 s", second.At-first.At)
 		}
 		h.awaitState(v, L, "granted")
 		if n := len(eventsOf(h.eventsSince(before), "enforcement_error", "")); n != 1 {
@@ -151,8 +152,8 @@ func TestS3LostDBusReply(t *testing.T) {
 	t.Run("3d release during the wait", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
-		h.host.queuePlan(jobPlan{loseReply: true})
-		mark, before := h.host.mark(), h.maxEventSeq()
+		h.host.QueuePlan(fakehost.JobPlan{LoseReply: true})
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 		L, start := h.startedPrep(mark, v, "L", "work")
 		rel := h.release(v, L, "abandoned")
@@ -161,12 +162,12 @@ func TestS3LostDBusReply(t *testing.T) {
 		}
 		wantState(t, h.getLease(v, L), "cancelled", "client_cancel")
 		h.clk.Advance(8 * time.Second) // the start budget ends; the recheck fails: the empty slice is stopped
-		h.host.awaitStopped(t, start.seq, start.unit)
+		h.host.AwaitStopped(t, start.Seq, start.Unit)
 		recv(t, sub, "submit L")
 		if n := len(eventsOf(h.eventsSince(before), "lease_granted", L)); n != 0 {
 			t.Fatal("lease_granted for a lease cancelled during its preparation")
 		}
-		if _, ok := h.host.unitProps(start.unit); ok {
+		if _, ok := h.host.UnitProps(start.Unit); ok {
 			t.Fatal("the slice of the cancelled lease is still there")
 		}
 	})
@@ -178,29 +179,29 @@ func TestS3LostDBusReply(t *testing.T) {
 		w := h.acquire(g, leaseReq("W", "work", 12, 0, "none"))
 		L := str(t, h.submitOK(v, leaseReq("L", "work", 4, 0, "none")), "lease_id")
 		slice := leaseSlice("work", L)
-		h.host.createSlice(slice, 400, unset, unset) // left by an earlier attempt
-		mark := h.host.mark()
+		h.host.CreateSlice(slice, 400, fakehost.Unset, fakehost.Unset) // left by an earlier attempt
+		mark := h.host.Mark()
 		ok2xx(t, h.release(g, str(t, w, "lease_id"), "success"), "release W")
 		h.awaitState(v, L, "granted")
-		calls := h.host.callsSince(mark, "", slice)
-		if len(calls) < 2 || calls[0].op != "StartTransientUnit" || !errors.Is(calls[0].err, daemon.ErrUnitExists) ||
-			calls[1].op != "GetUnitProperties" || slices.Contains(opsOn(calls), "StopUnit") {
+		calls := h.host.CallsSince(mark, "", slice)
+		if len(calls) < 2 || calls[0].Op != "StartTransientUnit" || !errors.Is(calls[0].Err, daemon.ErrUnitExists) ||
+			calls[1].Op != "GetUnitProperties" || slices.Contains(opsOn(calls), "StopUnit") {
 			t.Fatalf("calls on the leftover slice %v: want StartTransientUnit → UnitExists, an inspection, no stop", opsOn(calls))
 		}
 
 		// The live slice rule runs when inotify sees a charged lease's slice removed; it must skip the slice
 		// of the lease being prepared (K is prepared on a lost reply while L's slice disappears).
-		h.host.queuePlan(jobPlan{loseReply: true})
-		mark = h.host.mark()
+		h.host.QueuePlan(fakehost.JobPlan{LoseReply: true})
+		mark = h.host.Mark()
 		sub := h.submitAsync(v, leaseReq("K", "work", 2, 0, "none"))
 		K, kStart := h.startedPrep(mark, v, "K", "work")
-		h.host.removeSlice(slice)
+		h.host.RemoveSlice(slice)
 		h.clk.Advance(8 * time.Second) // K's start budget ends: its inspection must still find its slice
 		recv(t, sub, "submit K")
 		h.awaitState(v, K, "granted")
 		h.awaitVerified(L) // the live rule re-created and re-verified L's slice
-		kc := h.host.callsSince(mark, "", kStart.unit)
-		if n := len(h.host.callsSince(mark, "StartTransientUnit", kStart.unit)); n != 1 || slices.Contains(opsOn(kc), "StopUnit") {
+		kc := h.host.CallsSince(mark, "", kStart.Unit)
+		if n := len(h.host.CallsSince(mark, "StartTransientUnit", kStart.Unit)); n != 1 || slices.Contains(opsOn(kc), "StopUnit") {
 			t.Fatalf("calls on K's slice %v: the live rule must not touch the slice being prepared", opsOn(kc))
 		}
 	})
@@ -215,12 +216,12 @@ func TestS3LostDBusReply(t *testing.T) {
 		h.acquire(g, leaseReq("W", "work", 6, 0, "none"))
 		v := h.open("client-c", 600)
 		inspectGate, stopGate := make(chan struct{}), make(chan struct{})
-		h.host.queuePlan(jobPlan{loseReply: true, inspectGate: inspectGate, stopGate: stopGate})
-		mark, before := h.host.mark(), h.maxEventSeq()
+		h.host.QueuePlan(fakehost.JobPlan{LoseReply: true, InspectGate: inspectGate, StopGate: stopGate})
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 		L, start := h.startedPrep(mark, v, "L", "work")
 		h.clk.Advance(8 * time.Second) // the start budget ends; the inspection starts and hangs
-		h.host.awaitCall(t, start.seq, "GetUnitProperties", start.unit, false)
+		h.host.AwaitCall(t, start.Seq, "GetUnitProperties", start.Unit, false)
 		h.clk.Advance(2 * time.Second) // the one bound ends: the inspection's ctx is cancelled
 		r := recv(t, sub, "submit L")
 		if r.status != http.StatusCreated || r.obj["state"] != "queued" {
@@ -235,12 +236,12 @@ func TestS3LostDBusReply(t *testing.T) {
 			t.Fatal("lease_granted without a completed inspection")
 		}
 		close(inspectGate)
-		h.host.awaitCall(t, start.seq, "StopUnit", start.unit, false) // the cleanup, held by the fake
+		h.host.AwaitCall(t, start.Seq, "StopUnit", start.Unit, false) // the cleanup, held by the fake
 
 		// T-1 (review 0011, pinned rule 18): the hold is L's preparation still in flight. L's 4 tokens
 		// stay charged, and no other preparation starts. It is not a global EnforcementDown: a request that
 		// does not fit waits on cpu, and one that fits waits grant_preparing behind L.
-		mark = h.host.mark()
+		mark = h.host.Mark()
 		if c := h.chargedTokens(); c != 10 {
 			t.Fatalf("charged tokens %d during the cleanup hold, want 10 (W 6 + L 4)", c)
 		}
@@ -255,13 +256,13 @@ func TestS3LostDBusReply(t *testing.T) {
 		wantState(t, n, "queued", "")
 		wantReason(t, primary(t, n), "cpu_capacity", "cpu", 2)
 		for _, id := range []string{N, N2} {
-			if cs := h.host.callsSince(mark, "StartTransientUnit", leaseSlice("prod", id)); len(cs) != 0 {
+			if cs := h.host.CallsSince(mark, "StartTransientUnit", leaseSlice("prod", id)); len(cs) != 0 {
 				t.Fatal("a preparation started before the failed preparation's cleanup was confirmed")
 			}
 		}
 		noForeignEnforcementWait(t, h, L)
 		close(stopGate)
-		h.host.awaitStopped(t, start.seq, start.unit)
+		h.host.AwaitStopped(t, start.Seq, start.Unit)
 		h.awaitState(g, N, "granted") // capacity released once the cleanup confirmed; L waits out its 5 s retry
 		h.awaitState(g, N2, "granted")
 	})
@@ -271,8 +272,8 @@ func TestS3LostDBusReply(t *testing.T) {
 	t.Run("3g a failed try-once preparation ends timed_out", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
-		h.host.queuePlan(jobPlan{noUnit: true})
-		mark, before := h.host.mark(), h.maxEventSeq()
+		h.host.QueuePlan(fakehost.JobPlan{NoUnit: true})
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		r := h.submit(v, leaseReq("T", "work", 1, 0, "none", "wait_timeout_s", 0))
 		if r.status != http.StatusCreated {
 			t.Fatalf("submit: %v, want 201", r)
@@ -287,7 +288,7 @@ func TestS3LostDBusReply(t *testing.T) {
 		}
 		h.clk.Advance(6 * time.Second) // past the 5 s retry mark: a terminal lease is not prepared again
 		wantState(t, h.getLease(v, T), "timed_out", "wait_timeout")
-		if n := len(h.host.callsSince(mark, "StartTransientUnit", leaseSlice("work", T))); n != 1 {
+		if n := len(h.host.CallsSince(mark, "StartTransientUnit", leaseSlice("work", T))); n != 1 {
 			t.Fatalf("%d starts of T's slice, want the one failed preparation", n)
 		}
 	})
@@ -301,13 +302,13 @@ func TestS4FailedGrantCommit(t *testing.T) {
 	h := newHarness(t)
 	v := h.open("client-c", 600)
 	gate := make(chan struct{})
-	h.host.queuePlan(jobPlan{gate: gate})
-	mark := h.host.mark()
+	h.host.QueuePlan(fakehost.JobPlan{Gate: gate})
+	mark := h.host.Mark()
 	sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 	L, start := h.startedPrep(mark, v, "L", "work")
 	ep := h.epoch()
 
-	failMark, beforeFail := h.host.mark(), h.maxEventSeq()
+	failMark, beforeFail := h.host.Mark(), h.maxEventSeq()
 	h.st.FailNextCommit(errInjected)
 	close(gate) // the slice is made right; the grant commit fails
 
@@ -320,23 +321,23 @@ func TestS4FailedGrantCommit(t *testing.T) {
 	if s := h.dbString("SELECT state FROM leases WHERE id = ?", L); s != "queued" {
 		t.Fatalf("L is %s in the database after failed grant commit, want queued", s)
 	}
-	if _, ok := h.host.unitProps(start.unit); !ok {
-		t.Fatalf("leftover slice %s was removed after the failed commit; crash-only must issue no stop", start.unit)
+	if _, ok := h.host.UnitProps(start.Unit); !ok {
+		t.Fatalf("leftover slice %s was removed after the failed commit; crash-only must issue no stop", start.Unit)
 	}
 
 	// (b) A fresh daemon on the same DB and host state reconciles the leftover slice in phase B and grants L.
-	restartMark := h.host.mark()
+	restartMark := h.host.Mark()
 	h.restartAfterCrash(time.Second)
 	lv := h.awaitState(v, L, "granted")
-	starts := h.host.callsSince(restartMark, "StartTransientUnit", start.unit)
+	starts := h.host.CallsSince(restartMark, "StartTransientUnit", start.Unit)
 	if len(starts) == 0 {
-		t.Fatalf("no new StartTransientUnit for %s after restart", start.unit)
+		t.Fatalf("no new StartTransientUnit for %s after restart", start.Unit)
 	}
-	stops := h.host.callsSince(restartMark, "StopUnit", start.unit)
-	if !slices.ContainsFunc(stops, func(c sdCall) bool {
-		return c.done && c.err == nil && c.doneSeq < starts[0].seq
+	stops := h.host.CallsSince(restartMark, "StopUnit", start.Unit)
+	if !slices.ContainsFunc(stops, func(c fakehost.Call) bool {
+		return c.Done && c.Err == nil && c.DoneSeq < starts[0].Seq
 	}) {
-		t.Fatalf("StopUnit(%s) did not complete successfully before the new StartTransientUnit", start.unit)
+		t.Fatalf("StopUnit(%s) did not complete successfully before the new StartTransientUnit", start.Unit)
 	}
 	if num(t, lv, "grant", "cpu_weight") != 400 {
 		t.Fatalf("cpu_weight %v, want 400", get(lv, "grant", "cpu_weight"))
@@ -355,13 +356,13 @@ func TestS4FailedGrantCommit(t *testing.T) {
 
 // TestS8TryOnceBehindAPreparation: S-8 and 8b–8e at daemon level, on the fake Systemd's held JobRemoved.
 func TestS8TryOnceBehindAPreparation(t *testing.T) {
-	hold := jobPlan{holdJob: 8 * time.Second}
-	setup := func(t *testing.T, plans ...jobPlan) (*harness, sess, sess, string, <-chan reply) {
+	hold := fakehost.JobPlan{HoldJob: 8 * time.Second}
+	setup := func(t *testing.T, plans ...fakehost.JobPlan) (*harness, sess, sess, string, <-chan reply) {
 		h := newHarness(t)
 		f := h.open("client-a", 600)
 		s := h.open("client-b", 600)
-		h.host.queuePlan(plans...)
-		mark := h.host.mark()
+		h.host.QueuePlan(plans...)
+		mark := h.host.Mark()
 		subA := h.submitAsync(f, leaseReq("A", "work", 1, 0, "none"))
 		A, _ := h.startedPrep(mark, f, "A", "work")
 		return h, f, s, A, subA
@@ -385,7 +386,7 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 		av := h.getLease(f, A)
 		wantReason(t, primary(t, av), "grant_preparing", "", 0, []string{}...)
 
-		mark := h.host.mark()
+		mark := h.host.Mark()
 		h.clk.Advance(8 * time.Second) // step 3: A's job ends, A is granted, B is picked
 		recv(t, subA, "submit A")
 		h.awaitState(f, A, "granted")
@@ -409,10 +410,10 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 	t.Run("8c every preparation hangs", func(t *testing.T) {
 		// "Hangs" covers the whole preparation: JobRemoved never comes and the inspection never answers, so A
 		// holds the one preparation until its 10 s bound (R6-11) and then fails closed (pinned rule 9).
-		hangs := func() jobPlan { return jobPlan{hang: true, inspectGate: make(chan struct{})} }
+		hangs := func() fakehost.JobPlan { return fakehost.JobPlan{Hang: true, InspectGate: make(chan struct{})} }
 		h, f, s, A, subA := setup(t, hangs(), hangs())
 		B := str(t, h.submitOK(s, tryOnce(4)), "lease_id")
-		mark := h.host.mark()
+		mark := h.host.Mark()
 		h.clk.Advance(8 * time.Second) // A's start budget ends; its inspection hangs
 		h.clk.Advance(2 * time.Second) // A's bound: B has 10 s of waited time
 		bv := h.awaitState(s, B, "timed_out")
@@ -422,15 +423,15 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 		}
 		recv(t, subA, "submit A")
 		h.awaitReason(f, A, "enforcement_unavailable") // A's preparation failed closed at its bound
-		if n := len(h.host.callsSince(mark, "StartTransientUnit", leaseSlice("prod", B))); n != 0 {
+		if n := len(h.host.CallsSince(mark, "StartTransientUnit", leaseSlice("prod", B))); n != 0 {
 			t.Fatal("B was picked; it must be timed out before any pick")
 		}
 	})
 
 	t.Run("8d B's own preparation finds no slice", func(t *testing.T) {
-		h, f, s, A, subA := setup(t, hold, jobPlan{holdJob: 8 * time.Second, noUnit: true})
+		h, f, s, A, subA := setup(t, hold, fakehost.JobPlan{HoldJob: 8 * time.Second, NoUnit: true})
 		B := str(t, h.submitOK(s, tryOnce(4)), "lease_id")
-		mark := h.host.mark()
+		mark := h.host.Mark()
 		h.clk.Advance(8 * time.Second)
 		recv(t, subA, "submit A")
 		h.awaitState(f, A, "granted")
@@ -449,7 +450,7 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 		h, f, s, _, subA := setup(t, hold, hold)
 		C := str(t, h.submitOK(s, leaseReq("C", "prod", 2, 0, "none")), "lease_id")
 		B := str(t, h.submitOK(s, tryOnce(4)), "lease_id")
-		mark := h.host.mark()
+		mark := h.host.Mark()
 		h.clk.Advance(8 * time.Second)
 		recv(t, subA, "submit A")
 		h.startedPrep(mark, s, "C", "prod")
@@ -462,7 +463,7 @@ func TestS8TryOnceBehindAPreparation(t *testing.T) {
 		h.clk.Advance(6 * time.Second)
 		h.awaitState(s, C, "granted")
 		_ = f
-		if n := len(h.host.callsSince(mark, "StartTransientUnit", leaseSlice("prod", B))); n != 0 {
+		if n := len(h.host.CallsSince(mark, "StartTransientUnit", leaseSlice("prod", B))); n != 0 {
 			t.Fatal("B was prepared")
 		}
 	})

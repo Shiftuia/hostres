@@ -23,15 +23,15 @@ func (h *harness) closeSession(s sess) {
 // openWatched opens a bound session and returns it with the index of the pidfd handle its open took.
 func (h *harness) openWatched(ttl int) (sess, int) {
 	h.t.Helper()
-	before := h.pids.handleCount()
+	before := h.host.PidHandleCount()
 	s := h.open("adhoc", ttl, true)
-	if got := h.pids.handleCount(); got != before+1 {
+	if got := h.host.PidHandleCount(); got != before+1 {
 		h.t.Fatalf("%d successful PidWatcher.Open calls for one bound open, want 1", got-before)
 	}
 	if r := h.heartbeat(s); r.status != http.StatusOK {
 		h.t.Fatalf("heartbeat of a live peer-bound session: %v", r)
 	}
-	if h.pids.released(before) {
+	if h.host.PidReleased(before) {
 		h.t.Fatal("the pidfd of an active peer-bound session was released")
 	}
 	return s, before
@@ -39,7 +39,7 @@ func (h *harness) openWatched(ttl int) (sess, int) {
 
 func (h *harness) awaitReleased(i int, why string) {
 	h.t.Helper()
-	eventually(h.t, "pidfd released after "+why, func() bool { return h.pids.released(i) })
+	eventually(h.t, "pidfd released after "+why, func() bool { return h.host.PidReleased(i) })
 }
 
 func TestPeerWatchReleasedWhenSessionEnds(t *testing.T) {
@@ -74,12 +74,12 @@ func TestPeerWatchReleasedWhenSessionEnds(t *testing.T) {
 		h := newHarness(t, slotsMode())
 		s, _ := h.openWatched(60)
 		h.stop()
-		before := h.pids.handleCount()
+		before := h.host.PidHandleCount()
 		h.start()
-		if got := h.pids.handleCount(); got != before+1 {
+		if got := h.host.PidHandleCount(); got != before+1 {
 			t.Fatalf("%d successful PidWatcher.Open calls at restart for one live bound session, want 1", got-before)
 		}
-		if h.pids.released(before) {
+		if h.host.PidReleased(before) {
 			t.Fatal("the pidfd reopened at startup was released while its session is active")
 		}
 		h.closeSession(s)
@@ -96,15 +96,15 @@ func TestRepeatedPeerSessionsHoldNoPidfds(t *testing.T) {
 		s := h.open("adhoc", 600, true)
 		h.closeSession(s)
 	}
-	eventually(t, "only the active session's pidfd held", func() bool { return h.pids.held(0) == 1 })
-	if h.pids.released(first) {
+	eventually(t, "only the active session's pidfd held", func() bool { return h.host.PidsHeld(0) == 1 })
+	if h.host.PidReleased(first) {
 		t.Fatal("the active session's pidfd was released by the closes of other sessions")
 	}
 	if r := h.heartbeat(long); r.status != http.StatusOK {
 		t.Fatalf("heartbeat of the long-lived bound session: %v", r)
 	}
 	h.closeSession(long)
-	eventually(t, "no pidfd held after the last close", func() bool { return h.pids.held(0) == 0 })
+	eventually(t, "no pidfd held after the last close", func() bool { return h.host.PidsHeld(0) == 0 })
 }
 
 // A failed watcher sees no more peer exits: the daemon exits through Fatal() with the watcher's error, ends no
@@ -115,7 +115,7 @@ func TestPidWatcherFailureEndsDaemon(t *testing.T) {
 			h := newHarness(t, m)
 			s := h.open("adhoc", 600, true)
 			injected := errors.New("fake pidfd: poll: invalid argument")
-			h.pids.fail(injected)
+			h.host.FailPids(injected)
 			select {
 			case err := <-h.d.Fatal():
 				if !errors.Is(err, injected) {
@@ -125,7 +125,7 @@ func TestPidWatcherFailureEndsDaemon(t *testing.T) {
 				t.Fatal("a failed PidWatcher did not end the daemon through Fatal()")
 			}
 			h.stop()
-			before := h.pids.handleCount()
+			before := h.host.PidHandleCount()
 			h.start()
 			if got := h.sessionState(s.id); got != "active" {
 				t.Fatalf("session %s after the watcher failed, want active (the failure is no peer exit)", got)
@@ -133,7 +133,7 @@ func TestPidWatcherFailureEndsDaemon(t *testing.T) {
 			if r := h.heartbeat(s); r.status != http.StatusOK {
 				t.Fatalf("heartbeat after the restart: %v", r)
 			}
-			if got := h.pids.handleCount(); got != before+1 {
+			if got := h.host.PidHandleCount(); got != before+1 {
 				t.Fatalf("%d successful PidWatcher.Open calls at restart, want 1 for the live bound session", got-before)
 			}
 			h.exitPeer()

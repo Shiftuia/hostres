@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/clock"
 	"github.com/Shiftuia/hostres/internal/livewait"
 )
@@ -99,7 +100,7 @@ func (c *fakeClock) Boot() time.Duration {
 func (c *fakeClock) TimerAt(deadline time.Duration) clock.Timer { return c.timerAt(deadline, "") }
 
 func (c *fakeClock) timerAt(deadline time.Duration, owner string) clock.Timer {
-	if probe := c.recoveryProbe.Load(); probe != nil && onStack(writerLoopFn) {
+	if probe := c.recoveryProbe.Load(); probe != nil && fakehost.OnStack(fakehost.WriterLoopFn) {
 		// The writer rearms its timer at each turn boundary. The probe keeps a
 		// session alive while phase B runs so the writer always has a deadline.
 		probe.turn.Add(1)

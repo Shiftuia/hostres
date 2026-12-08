@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -22,27 +23,27 @@ func TestRecoveryFinishesAfterPostCorrectionReadTimesOut(t *testing.T) {
 	wantState(t, next, "queued", "")
 
 	h.stop()
-	h.host.skewKernelLimits(slice, fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset})
-	h.host.setKernelLimitsStuck(slice, true)
-	gate := &inspectionReplyGate{captured: make(chan string, 1)} // hold the reply until its context ends
-	h.host.setPlan(slice, jobPlan{inspectReplyAfterSet: gate})
+	h.host.SkewKernelLimits(slice, fakehost.Unit{CPUWeight: 100, MemoryHigh: fakehost.Unset, MemoryMax: fakehost.Unset})
+	h.host.SetKernelLimitsStuck(slice, true)
+	gate := &fakehost.InspectionGate{Captured: make(chan string, 1)} // hold the reply until its context ends
+	h.host.SetPlan(slice, fakehost.JobPlan{InspectReplyAfterSet: gate})
 	h.restartDown(time.Second)
-	epoch, mark := h.epoch(), h.host.mark()
+	epoch, mark := h.epoch(), h.host.Mark()
 	startPhaseBRetry(t, h)
-	first := h.host.awaitCall(t, mark, "GetUnitProperties", slice, true)
-	set := h.host.awaitCall(t, mark, "SetUnitProperties", slice, true)
-	if first.err != nil || set.err != nil || first.doneSeq >= set.seq {
+	first := h.host.AwaitCall(t, mark, "GetUnitProperties", slice, true)
+	set := h.host.AwaitCall(t, mark, "SetUnitProperties", slice, true)
+	if first.Err != nil || set.Err != nil || first.DoneSeq >= set.Seq {
 		t.Fatalf("want a successful read followed by a successful set, got read %+v and set %+v", first, set)
 	}
 	select {
-	case <-gate.captured:
+	case <-gate.Captured:
 	case <-time.After(livenessLimit):
 		t.Fatal("post-correction read never reached the reply gate")
 	}
 	h.clk.Advance(10 * time.Second)
-	read := h.host.awaitCall(t, set.doneSeq, "GetUnitProperties", slice, true)
-	if !errors.Is(read.err, context.Canceled) && !errors.Is(read.err, context.DeadlineExceeded) {
-		t.Fatalf("post-correction read returned %v after its deadline", read.err)
+	read := h.host.AwaitCall(t, set.DoneSeq, "GetUnitProperties", slice, true)
+	if !errors.Is(read.Err, context.Canceled) && !errors.Is(read.Err, context.DeadlineExceeded) {
+		t.Fatalf("post-correction read returned %v after its deadline", read.Err)
 	}
 
 	awaitRetryOrDone(t, h, epoch, "reclaim_done or a retry after the follow-up timeout")
@@ -55,16 +56,16 @@ func TestRecoveryFinishesAfterPostCorrectionReadTimesOut(t *testing.T) {
 	// With the effective limits still wrong, the next daemon must remember the
 	// failed correction and allow an eligible peer to proceed. Its one retry of
 	// the correction reads back at once and leaves the limits wrong.
-	h.host.setPlan(slice, jobPlan{})
+	h.host.SetPlan(slice, fakehost.JobPlan{})
 	h.restart(time.Second)
-	h.host.setCaller(sliceCgroup(slice) + "/payload.scope")
+	h.host.SetCaller(sliceCgroup(slice) + "/payload.scope")
 	wantUnverifiedConfirm(t, h, f, id)
 	h.acquire(g, leaseReq("fitting-peer", "work", 1, 0, "none"))
 	h.wantCapacityCharge(3, 1024, id)
 	queued := h.getLease(g, nextID)
 	wantState(t, queued, "queued", "")
 	wantReason(t, primary(t, queued), "gpu_held", "gpu", 1, id)
-	if n := len(h.host.callsSince(mark, "SetUnitProperties", slice)); n != 2 {
+	if n := len(h.host.CallsSince(mark, "SetUnitProperties", slice)); n != 2 {
 		t.Errorf("got %d correction calls across two recoveries, want one per start (2)", n)
 	}
 	if n := h.dbInt("SELECT count(*) FROM events WHERE kind = 'enforcement_error' AND lease_id = ?", id); n != 1 {

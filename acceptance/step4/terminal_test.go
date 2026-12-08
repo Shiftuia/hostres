@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 )
 
 // TestS11TerminalEventsCarryUsage: S-11 steps 1–2 with draining (steps 3–4 are step 3's and unchanged).
 func TestS11TerminalEventsCarryUsage(t *testing.T) {
-	u := usage{cpuUsec: 2_500_000, peak: 1 << 30, high: 3, max: 0, oomKill: 0, cpuPSI: 900, memPSI: 40}
+	u := fakehost.Usage{CPUUsec: 2_500_000, Peak: 1 << 30, High: 3, Max: 0, OOMKill: 0, CPUPSI: 900, MemPSI: 40}
 
 	// drainingLease: L granted and confirmed, its unit running, then released by the client: draining.
 	drainingLease := func(t *testing.T, h *harness, s sess) (string, string) {
@@ -26,7 +28,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		if r.obj["state"] != "draining" || r.obj["usage"] != nil {
 			t.Fatalf("release with a populated slice: %v, want a draining receipt with usage null", r)
 		}
-		h.host.setUsage(slice, u)
+		h.host.SetUsage(slice, u)
 		return L, slice
 	}
 
@@ -36,9 +38,9 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		f := h.open("client-a", 600)
 		l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 		L := str(t, l, "lease_id")
-		h.host.setUsage(str(t, l, "grant", "slice"), u)
+		h.host.SetUsage(str(t, l, "grant", "slice"), u)
 		snap := h.snapshotTables()
-		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
+		failMark, beforeFail := h.host.Mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
 		h.releaseExpectCrash(f, L, "success")
 		h.awaitFatal()
@@ -60,9 +62,9 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		f := h.open("client-a", 600)
 		L, slice := drainingLease(t, h, f)
 		snap := h.snapshotTables()
-		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
+		failMark, beforeFail := h.host.Mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
-		h.host.unitExits(slice, "client-a-run.service")
+		h.host.UnitExits(slice, "client-a-run.service")
 		h.awaitFatal()
 		h.assertNotServing()
 		h.assertNoActivityAfter(failMark, beforeFail)
@@ -88,8 +90,8 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		}
 		h.clk.Advance(301 * time.Second)
 		wantState(t, h.getLease(f, L), "draining", "session_expired")
-		h.host.setUsage(slice, u)
-		h.host.unitExits(slice, "client-a-run.service")
+		h.host.SetUsage(slice, u)
+		h.host.UnitExits(slice, "client-a-run.service")
 		h.awaitState(f, L, "expired")
 		measuredUsage(t, checkTerminalEvent(t, h, f, L, "lease_expired", "draining")["usage"], u)
 	})
@@ -110,7 +112,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		f := h.open("client-a", 600)
 		L, slice := drainingLease(t, h, f)
 		snap := h.snapshotTables()
-		failMark, beforeFail := h.host.mark(), h.maxEventSeq()
+		failMark, beforeFail := h.host.Mark(), h.maxEventSeq()
 		h.st.FailNextCommit(errInjected)
 		h.revokeExpectCrash(L)
 		h.awaitFatal()
@@ -121,7 +123,7 @@ func TestS11TerminalEventsCarryUsage(t *testing.T) {
 		}
 		h.restartAfterCrash(time.Second)
 		wantState(t, h.revoke(L).obj, "draining", "client_release")
-		h.host.unitExits(slice, "client-a-run.service")
+		h.host.UnitExits(slice, "client-a-run.service")
 		h.awaitState(f, L, "revoked")
 		lv := checkTerminalEvent(t, h, f, L, "lease_revoked", "draining")
 		measuredUsage(t, lv["usage"], u)

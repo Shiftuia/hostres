@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/internal/livewait"
 )
 
@@ -85,10 +86,7 @@ func newControlServer(t *testing.T, h *harness) *controlServer {
 	}
 	ln, err := net.Listen("unix", c.sock)
 	must(t, err)
-	h.host.mu.Lock()
-	h.host.stopClient = c.stopForDaemon
-	h.host.clientState = c.stateForDaemon
-	h.host.mu.Unlock()
+	h.host.SetClientUnits(fakehost.ClientUnits{Stop: c.stopForDaemon, State: c.stateForDaemon})
 	var closed atomic.Bool
 	t.Cleanup(func() {
 		closed.Store(true)

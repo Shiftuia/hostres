@@ -1,6 +1,7 @@
 package acceptance_test
 
-// Harness and shared helpers for step 6: real daemon on fake clock and fake host ports,
+// Harness and shared helpers for step 6: real daemon on fake clock and the fake host ports of
+// acceptance/fakehost (its cgroup tree mirrored on disk for the real inotify adapter),
 // ui.New composed via Daemon.ReadHandler and Options.UIHandler (same wiring as cmd/hostres),
 // strict contractv1 decoding, plain-Go HTML/CSP checks (no regex), and synthetic fixtures.
 
@@ -27,6 +28,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/adapters/inotify"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/daemon"
@@ -122,8 +124,7 @@ type runResult struct{ err error }
 type harness struct {
 	t         *testing.T
 	clk       *fakeClock
-	host      *fakeHost
-	pids      *fakePids
+	host      *fakehost.Host
 	cfg       daemon.Config
 	stateDir  string
 	root      string
@@ -160,11 +161,11 @@ func newHarness(t *testing.T, mut ...func(*harnessOpts)) *harness {
 	if o.logSink == nil {
 		o.logSink = &syncBuffer{}
 	}
+	clk := newFakeClock()
 	h := &harness{
 		t:        t,
-		clk:      newFakeClock(),
-		host:     newFakeHost(t),
-		pids:     newFakePids(),
+		clk:      clk,
+		host:     fakehost.NewOnDisk(t, clk),
 		stateDir: stateDir,
 		root:     root,
 		dbPath:   filepath.Join(stateDir, "hostres.db"),
@@ -184,11 +185,19 @@ func newHarness(t *testing.T, mut ...func(*harnessOpts)) *harness {
 		o.preMigrateDB(t, h.dbPath)
 	}
 	t.Cleanup(h.stop)
-	t.Cleanup(h.host.finish)
+	t.Cleanup(h.host.Finish)
 	if !o.noStart {
 		h.start()
 	}
 	return h
+}
+
+// must fails the test on err.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *harness) clientSock() string { return filepath.Join(h.cfg.SocketDir, "hostres.sock") }
@@ -217,18 +226,18 @@ func (h *harness) buildDaemon() *daemon.Daemon {
 	do := daemon.Options{
 		Store:      st,
 		Clock:      h.clk,
-		ProcFS:     procFS{h.host},
+		ProcFS:     h.host.ProcFS(),
 		DevFS:      devfs,
-		PidWatcher: h.pids,
+		PidWatcher: h.host.PidWatcher(),
 		Logger:     slog.New(slog.NewJSONHandler(h.logSink, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	if h.cfg.Mode == contractv1.ModeCgroup {
-		w, err := inotify.New(h.host.root)
+		w, err := inotify.New(h.host.Dir())
 		must(h.t, err)
 		h.closers = append(h.closers, func() { _ = w.Close() })
-		do.Systemd = fakeSystemd{h.host}
-		do.CgroupFS = os.DirFS(h.host.root)
-		do.CgroupRoot = cgRoot
+		do.Systemd = h.host.Systemd()
+		do.CgroupFS = os.DirFS(h.host.Dir())
+		do.CgroupRoot = fakehost.CgRoot
 		do.Watcher = w
 	}
 	var dRef *daemon.Daemon
@@ -291,7 +300,7 @@ func (h *harness) start() {
 		h.runCancel, h.runDone = nil, nil
 		h.t.Fatalf("daemon did not become ready within %v", livenessLimit)
 	}
-	if h.cfg.Mode == contractv1.ModeCgroup && !h.host.isDown() && !h.opts.noPhaseB {
+	if h.cfg.Mode == contractv1.ModeCgroup && !h.host.IsDown() && !h.opts.noPhaseB {
 		h.awaitPhaseB()
 	}
 }
@@ -508,7 +517,7 @@ func (h *harness) stallWriter(d time.Duration) {
 		buf := make([]byte, 1<<22)
 		n := runtime.Stack(buf, true)
 		for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
-			if strings.Contains(g, writerLoopFn+"(") && strings.Contains(g, storeWriteFn+"(") {
+			if strings.Contains(g, writerLoopFn+"(") && strings.Contains(g, fakehost.StoreWriteFn+"(") {
 				return true
 			}
 		}
@@ -806,7 +815,7 @@ type htmlTable struct {
 	rawText string
 }
 
-// extractTables parses all <table> elements into header cells and body/footer rows without regex.
+// extractTables parses each top-level <table>: <th> cells in <thead> are its headers, other rows its body.
 func extractTables(doc string) []htmlTable {
 	tags := scanHTMLTags(doc)
 	var tables []htmlTable
@@ -814,157 +823,44 @@ func extractTables(doc string) []htmlTable {
 		if tags[i].closing || tags[i].name != "table" {
 			continue
 		}
-		depth := 1
-		endIdx := i
-		for j := i + 1; j < len(tags); j++ {
-			if tags[j].name == "table" {
-				if tags[j].closing {
-					depth--
-					if depth == 0 {
-						endIdx = j
-						break
-					}
-				} else {
-					depth++
+		end := i
+		for j, depth := i+1, 1; j < len(tags) && end == i; j++ {
+			if tags[j].name == "table" && tags[j].closing {
+				if depth--; depth == 0 {
+					end = j
 				}
+			} else if tags[j].name == "table" {
+				depth++
 			}
 		}
-		if endIdx == i {
+		if end == i {
 			continue
 		}
-		tbl := htmlTable{
-			rawText: stripHTMLTags(doc[tags[i].end:tags[endIdx].start]),
-		}
-		inThead := false
-		hasThead := false
-		for j := i + 1; j < endIdx; j++ {
-			if !tags[j].closing && tags[j].name == "thead" {
-				hasThead = true
-				break
-			}
-		}
-		inRow := false
-		var curRow []htmlCell
-		firstRow := true
-		for j := i + 1; j < endIdx; j++ {
-			t := tags[j]
-			switch t.name {
-			case "thead":
-				inThead = !t.closing
-			case "tr":
-				if !t.closing {
-					inRow = true
-					curRow = nil
-				} else if inRow {
-					if len(curRow) > 0 {
-						tbl.rows = append(tbl.rows, curRow)
-					}
-					inRow = false
-					firstRow = false
-				}
-			case "th":
-				if !t.closing {
-					cell := htmlCell{tag: t, text: strings.TrimSpace(stripHTMLTags(elementInnerHTML(doc, tags, j)))}
-					if inThead || (!hasThead && firstRow) {
-						tbl.headers = append(tbl.headers, cell)
-					} else if inRow {
-						curRow = append(curRow, cell)
-					}
-				}
-			case "td":
-				if !t.closing && inRow {
-					cell := htmlCell{tag: t, text: strings.TrimSpace(stripHTMLTags(elementInnerHTML(doc, tags, j)))}
-					curRow = append(curRow, cell)
+		tbl := htmlTable{rawText: stripHTMLTags(doc[tags[i].end:tags[end].start])}
+		inHead := false
+		var row []htmlCell
+		for j := i + 1; j < end; j++ {
+			tag := tags[j]
+			switch {
+			case tag.name == "thead":
+				inHead = !tag.closing
+			case tag.name == "tr" && !tag.closing:
+				row = nil
+			case tag.name == "tr" && !inHead && len(row) > 0:
+				tbl.rows = append(tbl.rows, row)
+			case (tag.name == "th" || tag.name == "td") && !tag.closing:
+				cell := htmlCell{tag: tag, text: strings.TrimSpace(stripHTMLTags(elementInnerHTML(doc, tags, j)))}
+				if inHead {
+					tbl.headers = append(tbl.headers, cell)
+				} else {
+					row = append(row, cell)
 				}
 			}
 		}
 		tables = append(tables, tbl)
-		i = endIdx
+		i = end
 	}
 	return tables
-}
-
-// hasMediaRule checks that a CSS @media block whose condition contains wantCond holds a rule
-// whose selector contains wantSel and whose declarations contain wantDecl (whitespace-insensitive, no regex).
-func hasMediaRule(css, wantCond, wantSel, wantDecl string) bool {
-	// Strip /* ... */ comments.
-	var clean strings.Builder
-	for i := 0; i < len(css); {
-		if i+1 < len(css) && css[i] == '/' && css[i+1] == '*' {
-			end := strings.Index(css[i+2:], "*/")
-			if end < 0 {
-				break
-			}
-			i += 2 + end + 2
-			continue
-		}
-		clean.WriteByte(css[i])
-		i++
-	}
-	src := strings.ToLower(clean.String())
-	compact := func(s string) string {
-		var b strings.Builder
-		for i := 0; i < len(s); i++ {
-			if !isHTMLSpace(s[i]) {
-				b.WriteByte(s[i])
-			}
-		}
-		return b.String()
-	}
-	wantCond = compact(strings.ToLower(wantCond))
-	wantSel = compact(strings.ToLower(wantSel))
-	wantDecl = compact(strings.ToLower(wantDecl))
-
-	for pos := 0; pos < len(src); {
-		idx := strings.Index(src[pos:], "@media")
-		if idx < 0 {
-			break
-		}
-		pos += idx + len("@media")
-		brace := strings.IndexByte(src[pos:], '{')
-		if brace < 0 {
-			break
-		}
-		cond := compact(src[pos : pos+brace])
-		bodyStart := pos + brace + 1
-		depth := 1
-		j := bodyStart
-		for j < len(src) && depth > 0 {
-			switch src[j] {
-			case '{':
-				depth++
-			case '}':
-				depth--
-			}
-			j++
-		}
-		if depth != 0 {
-			break
-		}
-		body := src[bodyStart : j-1]
-		pos = j
-		if !strings.Contains(cond, wantCond) {
-			continue
-		}
-		// Scan selector { declarations } pairs inside the @media block.
-		for r := 0; r < len(body); {
-			ob := strings.IndexByte(body[r:], '{')
-			if ob < 0 {
-				break
-			}
-			sel := compact(body[r : r+ob])
-			cb := strings.IndexByte(body[r+ob+1:], '}')
-			if cb < 0 {
-				break
-			}
-			decls := compact(body[r+ob+1 : r+ob+1+cb])
-			if strings.Contains(sel, wantSel) && strings.Contains(decls, wantDecl) {
-				return true
-			}
-			r += ob + 1 + cb + 1
-		}
-	}
-	return false
 }
 
 func isHTMLSpace(b byte) bool {

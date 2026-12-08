@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -27,7 +28,7 @@ func writerWaiting() bool {
 	buf := make([]byte, 1<<22)
 	n := runtime.Stack(buf, true)
 	for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
-		if strings.Contains(g, writerLoopFn+"(") && strings.Contains(g, storeWriteFn+"(") {
+		if strings.Contains(g, writerLoopFn+"(") && strings.Contains(g, fakehost.StoreWriteFn+"(") {
 			return true
 		}
 	}
@@ -200,8 +201,8 @@ func TestWriterStallInAHostRead(t *testing.T) {
 	h := newHarness(t, slotsMode())
 	s := h.open("adhoc", 10, false)
 	exp := h.expiresAtMs(s)
-	gate := h.host.gateMeminfo()
-	t.Cleanup(gate.release)
+	gate := h.host.GateProcRead("meminfo")
+	t.Cleanup(gate.Release)
 	done := make(chan error, 1)
 	go func() {
 		r, err := h.try(h.cli, "POST", "/v1/leases", s.secret, leaseReq("L", "work", 1, 100, "none"))
@@ -211,12 +212,12 @@ func TestWriterStallInAHostRead(t *testing.T) {
 		done <- err
 	}()
 	select {
-	case <-gate.entered:
+	case <-gate.Entered:
 	case <-time.After(livenessLimit):
 		t.Fatal("the submit's pass did not read meminfo")
 	}
 	h.clk.Advance(25 * time.Second)
-	gate.release()
+	gate.Release()
 	must(t, <-done)
 	wantStall(t, h.wantStalls(1)[0], 25_000, 1)
 	if got := h.expiresAtMs(s); got != exp+25_000 {

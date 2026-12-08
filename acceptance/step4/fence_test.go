@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/cli"
 	"github.com/Shiftuia/hostres/client"
 	"github.com/Shiftuia/hostres/contractv1"
@@ -95,7 +96,7 @@ func TestS1NoNestedAcquisitionCanWait(t *testing.T) {
 		}
 
 		before := h.maxEventSeq() // step 5: W fails, client-a releases it; its slice is empty
-		h.host.unitExits(slice, "client-a-W.service")
+		h.host.UnitExits(slice, "client-a-W.service")
 		r := h.release(f, W, "failure")
 		ok2xx(t, r, "release W")
 		if str(t, r.obj, "state") != "released" {
@@ -173,7 +174,7 @@ func s2Setup(t *testing.T) (h *harness, f, g sess, l map[string]any, L, M, slice
 	if slice != leaseSlice("work", L) {
 		t.Fatalf("grant.slice %q, want %q (FR-40)", slice, leaseSlice("work", L))
 	}
-	if _, ok := h.host.unitProps(slice); !ok {
+	if _, ok := h.host.UnitProps(slice); !ok {
 		t.Fatalf("L's slice %s is not active on the fake user manager", slice)
 	}
 	m := h.submitOK(g, leaseReq("render-M", "work", 11, 0, "none"))
@@ -186,9 +187,9 @@ func s2Setup(t *testing.T) (h *harness, f, g sess, l map[string]any, L, M, slice
 func TestS2PostPlacementFencing(t *testing.T) {
 	t.Run("S-2a expiry before confirm", func(t *testing.T) {
 		h, f, g, l, L, M, slice := s2Setup(t)
-		u := usage{cpuUsec: 11, peak: 4096, cpuPSI: 3, memPSI: 4}
-		h.host.setUsage(slice, u)
-		mark, before := h.host.mark(), h.maxEventSeq()
+		u := fakehost.Usage{CPUUsec: 11, Peak: 4096, CPUPSI: 3, MemPSI: 4}
+		h.host.SetUsage(slice, u)
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		h.clk.Advance(301 * time.Second) // step 2: F never heartbeats
 		lv := h.getLease(f, L)
 		wantState(t, lv, "expired", "session_expired")
@@ -196,7 +197,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 			t.Fatal("L has confirmed_at although nothing confirmed")
 		}
 		measuredUsage(t, lv["usage"], u)
-		h.host.awaitStopped(t, mark, slice)
+		h.host.AwaitStopped(t, mark, slice)
 		h.awaitState(g, M, "granted")
 		tr := transitions(h.eventsSince(before))
 		if len(tr) < 2 || tr[0]["kind"] != "lease_expired" || tr[0]["lease_id"] != L || tr[1]["kind"] != "lease_granted" || tr[1]["lease_id"] != M {
@@ -249,10 +250,10 @@ func TestS2PostPlacementFencing(t *testing.T) {
 		wantState(t, mv, "queued", "")
 		wantReason(t, primary(t, mv), "cpu_capacity", "cpu", 0, L)
 
-		u := usage{cpuUsec: 7_000_000, peak: 3 << 30, high: 2, max: 1, oomKill: 0, cpuPSI: 1500, memPSI: 250}
-		h.host.setUsage(slice, u)
-		mark, before := h.host.mark(), h.maxEventSeq()
-		h.host.unitExits(slice, "client-a-run.service") // step 3
+		u := fakehost.Usage{CPUUsec: 7_000_000, Peak: 3 << 30, High: 2, Max: 1, OOMKill: 0, CPUPSI: 1500, MemPSI: 250}
+		h.host.SetUsage(slice, u)
+		mark, before := h.host.Mark(), h.maxEventSeq()
+		h.host.UnitExits(slice, "client-a-run.service") // step 3
 		lv = h.awaitState(f, L, "expired")
 		wantState(t, lv, "expired", "session_expired")
 		measuredUsage(t, lv["usage"], u)
@@ -260,10 +261,10 @@ func TestS2PostPlacementFencing(t *testing.T) {
 			t.Fatalf("terminal view lacks waits or confirmed_at: %s", dump(lv))
 		}
 		checkTerminalEvent(t, h, f, L, "lease_expired", "draining")
-		if n := len(h.host.cgReadsSince(mark, slicePath(slice)+"/cpu.stat")); n != 1 {
+		if n := len(h.host.CgReadsSince(mark, fakehost.SlicePath(slice)+"/cpu.stat")); n != 1 {
 			t.Fatalf("cpu.stat of L's slice read %d times at the end, want once (FR-87)", n)
 		}
-		h.host.awaitStopped(t, mark, slice)
+		h.host.AwaitStopped(t, mark, slice)
 		h.awaitState(g, M, "granted")
 		tr := transitions(h.eventsSince(before))
 		if len(tr) < 2 || tr[0]["lease_id"] != L || tr[1]["kind"] != "lease_granted" || tr[1]["lease_id"] != M {
@@ -338,7 +339,7 @@ func TestS2PostPlacementFencing(t *testing.T) {
 			if n := len(eventsOf(h.eventsSince(before), "lease_expired", L)); n != 0 {
 				t.Fatal("L ended while a process was in its slice")
 			}
-			h.host.unitExits(slice, "client-a-run.service")
+			h.host.UnitExits(slice, "client-a-run.service")
 			end := h.awaitState(f, L, "expired")
 			if has(end, "confirmed_at") != (code == 0) {
 				t.Fatalf("terminal confirmed_at %v, want it iff the confirm won (exit %d)", end["confirmed_at"], code)
@@ -356,17 +357,17 @@ func TestS2PostPlacementFencing(t *testing.T) {
 		}
 		other := h.acquire(g, leaseReq("N", "work", 1, 0, "none")) // another granted lease, another slice
 		otherSlice := str(t, other, "grant", "slice")
-		h.host.placeUnit(otherSlice, "hs-render-1.scope")
-		h.host.placeUnit(slice, "client-a-run.service") // L's slice is populated, but not by the caller
+		h.host.PlaceUnit(otherSlice, "hs-render-1.scope")
+		h.host.PlaceUnit(slice, "client-a-run.service") // L's slice is populated, but not by the caller
 		callers := []string{
-			appSlice, // a process in app.slice
-			sliceCgroup(otherSlice) + "/hs-render-1.scope",                                                // another lease's slice
-			cgRoot + "/res.slice/res-work.slice/x.service",                                                // the class slice
-			sliceCgroup(slice) + "x/client-a-run.service",                                                 // a sibling whose name starts like L's slice
-			"/user.slice/user-1001.slice/user@1001.service/" + slicePath(slice) + "/client-a-run.service", // another manager
+			fakehost.AppSlice, // a process in app.slice
+			sliceCgroup(otherSlice) + "/hs-render-1.scope",                                                         // another lease's slice
+			fakehost.CgRoot + "/res.slice/res-work.slice/x.service",                                                // the class slice
+			sliceCgroup(slice) + "x/client-a-run.service",                                                          // a sibling whose name starts like L's slice
+			"/user.slice/user-1001.slice/user@1001.service/" + fakehost.SlicePath(slice) + "/client-a-run.service", // another manager
 		}
 		for i, cg := range callers {
-			h.host.setCaller(cg)
+			h.host.SetCaller(cg)
 			before := h.maxEventSeq()
 			var r reply
 			if i == 0 { // once through hostres exec: exit 77, no exec

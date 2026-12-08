@@ -95,7 +95,7 @@ func (c *controlServer) place(h *harness, msg ctlMsg) {
 	u := &liveUnit{name: msg.Unit, slice: msg.Slice, marker: msg.Marker, scope: msg.Scope, main: msg.Pid,
 		start: start, done: make(chan struct{})}
 	if u.slice != "" {
-		h.host.placeUnit(u.slice, u.name, u.main)
+		h.host.PlaceUnit(u.slice, u.name, u.main)
 	}
 	c.mu.Lock()
 	c.units = append(c.units, msg)
@@ -115,7 +115,7 @@ func (c *controlServer) place(h *harness, msg ctlMsg) {
 			}
 			if pids := u.members(); u.slice != "" && !slices.Equal(pids, listed) {
 				listed = pids
-				h.host.setProcs(u.slice, u.name, pids)
+				h.host.SetProcs(u.slice, u.name, pids)
 			}
 			if u.mainAlive() {
 				continue
@@ -125,7 +125,7 @@ func (c *controlServer) place(h *harness, msg ctlMsg) {
 			}
 			if len(u.members()) == 0 {
 				if u.slice != "" {
-					h.host.unitExits(u.slice, u.name)
+					h.host.UnitExits(u.slice, u.name)
 				}
 				return
 			}

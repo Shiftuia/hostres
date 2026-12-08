@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 )
 
 // The cancellation changes the lease owner while the failed preparation's
@@ -16,22 +18,22 @@ func TestCancelDuringDetachedStopReleasesHold(t *testing.T) {
 	stop := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(stop) })
 	defer resume()
-	h.host.setFailSet(true)
-	h.host.queuePlan(jobPlan{wrongProps: true, stopGate: stop})
-	mark := h.host.mark()
+	h.host.SetFailSet(true)
+	h.host.QueuePlan(fakehost.JobPlan{WrongProps: true, StopGate: stop})
+	mark := h.host.Mark()
 	l := h.submitOK(v, leaseReq("L", "work", 4, 1024, "exclusive"))
 	wantState(t, l, "queued", "")
 	id := str(t, l, "lease_id")
 	slice := leaseSlice("work", id)
-	h.host.awaitCall(t, mark, "StopUnit", slice, false)
+	h.host.AwaitCall(t, mark, "StopUnit", slice, false)
 	ok2xx(t, h.release(v, id, "abandoned"), "cancel during detached stop")
 	wantState(t, h.getLease(v, id), "cancelled", "client_cancel")
 	h.wantCapacityCharge(4, 1024, id)
 	next := h.submitOK(g, leaseReq("next", "prod", 1, 0, "exclusive"))
 	wantState(t, next, "queued", "")
-	h.host.setFailSet(false)
+	h.host.SetFailSet(false)
 	resume()
-	h.host.awaitStopped(t, mark, slice)
+	h.host.AwaitStopped(t, mark, slice)
 	nextID := str(t, next, "lease_id")
 	h.awaitState(g, nextID, "granted")
 	h.wantCapacityCharge(1, 0, nextID)
@@ -85,8 +87,8 @@ func TestTerminalWarningSurvivesUnreadablePSI(t *testing.T) {
 	l := h.acquire(f, leaseReq("L", "work", 1, 1024, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	requireThrottleReceiptInSameCommit(t, h)
-	h.host.growMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
-	h.host.setUnreadable(slice, "cpu.pressure")
+	h.host.GrowMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
+	h.host.SetUnreadable(slice, "cpu.pressure")
 	for range 2 {
 		r := h.release(f, id, "success")
 		ok2xx(t, r, "release with unreadable PSI")
@@ -127,8 +129,8 @@ func TestTerminalPopulationRecheckedBeforeFreeingGPU(t *testing.T) {
 					h.placeIn(l, "old.scope")
 					wantState(t, h.release(f, id, "success").obj, "draining", "client_release")
 				}
-				gate := h.host.gateCgroupRead(slicePath(slice) + "/cpu.stat")
-				resume := sync.OnceFunc(func() { close(gate.resume) })
+				gate := h.host.GateCgroupRead(fakehost.SlicePath(slice) + "/cpu.stat")
+				resume := gate.Release
 				defer resume()
 				done := make(chan reply, 1)
 				reason, end, event := "client_release", "released", "lease_released"
@@ -142,13 +144,13 @@ func TestTerminalPopulationRecheckedBeforeFreeingGPU(t *testing.T) {
 					reason, end, event = "session_expired", "expired", "lease_expired"
 					h.clk.Advance(11 * time.Second)
 				case "drain":
-					h.host.unitExits(slice, "old.scope")
+					h.host.UnitExits(slice, "old.scope")
 				}
 				waitCgroupRead(t, gate)
 				if replace {
-					h.host.removeSliceUnseen(slice)
+					h.host.RemoveSliceUnseen(slice)
 				}
-				h.host.placeUnitUnseen(slice, "new.scope")
+				h.host.PlaceUnitUnseen(slice, "new.scope")
 				resume()
 				if op == "release" || op == "close" {
 					ok2xx(t, recv(t, done, op), op)
@@ -160,9 +162,9 @@ func TestTerminalPopulationRecheckedBeforeFreeingGPU(t *testing.T) {
 					t.Fatalf("found %d final receipts for a populated slice", n)
 				}
 
-				h.host.unitExits(slice, "new.scope")
+				h.host.UnitExits(slice, "new.scope")
 				if replace {
-					h.host.hintCgroupEvents(slice)
+					h.host.HintCgroupEvents(slice)
 				}
 				wantState(t, h.awaitState(f, id, end), end, reason)
 				v := checkTerminalEvent(t, h, f, id, event, "draining")
@@ -194,23 +196,20 @@ func TestPinnedPlacementCannotCrossReverification(t *testing.T) {
 			reverified := func() bool {
 				return h.dbInt("SELECT count(*) FROM leases WHERE id = ? AND verified_epoch = ? AND cgroup_ino != ?", id, epoch, inode) == 1
 			}
-			gate := &cgroupReadGate{path: fmt.Sprintf("%d/cgroup", selfPID), entered: make(chan struct{}), resume: make(chan struct{})}
-			resume := sync.OnceFunc(func() { close(gate.resume) })
+			gate := h.host.GateProcRead(fmt.Sprintf("%d/cgroup", fakehost.SelfPID))
+			resume := gate.Release
 			defer resume()
-			h.host.mu.Lock()
-			h.host.placementGate = gate
-			h.host.mu.Unlock()
 			done := make(chan reply, 1)
 			go func() { done <- h.confirm(id) }()
 			waitCgroupRead(t, gate)
-			h.host.setCaller(appSlice)
-			h.host.removeSlice(slice)
+			h.host.SetCaller(fakehost.AppSlice)
+			h.host.RemoveSlice(slice)
 
 			changed := false
-			if !gate.pinned {
+			if !gate.Pinned {
 				t.Error("placement read without a pinned peer")
 			}
-			if !gate.writer {
+			if !gate.Writer {
 				t.Error("placement sampled outside the writer turn")
 				eventually(t, "replacement verified while the old placement is in flight", reverified)
 				changed = true
@@ -247,26 +246,26 @@ func TestPhaseBWaitsForDirtySliceVerification(t *testing.T) {
 	next := h.submitOK(f, leaseReq("next", "work", 1, 0, "none"))
 	nextID := str(t, next, "lease_id")
 	wantState(t, next, "queued", "")
-	mark := h.host.mark()
+	mark := h.host.Mark()
 	holdOther, holdReplacement := make(chan struct{}), make(chan struct{})
 	resumeOther := sync.OnceFunc(func() { close(holdOther) })
 	resumeReplacement := sync.OnceFunc(func() { close(holdReplacement) })
 	defer resumeOther()
 	defer resumeReplacement()
-	h.host.setPlan(other, jobPlan{inspectGate: holdOther})
+	h.host.SetPlan(other, fakehost.JobPlan{InspectGate: holdOther})
 	h.clk.awaitTimer(t, 0, "", h.clk.Boot()+5*time.Second, "phase B retry")
-	h.host.setDown(false)
+	h.host.SetDown(false)
 	h.clk.Advance(5 * time.Second)
-	h.host.awaitCall(t, mark, "GetUnitProperties", other, false)
-	mark = h.host.mark()
-	h.host.setPlan(slice, jobPlan{inspectGate: holdReplacement})
-	h.host.removeSlice(slice)
-	h.host.createSlice(slice, 100, unset, unset) // L needs CPUWeight 200
+	h.host.AwaitCall(t, mark, "GetUnitProperties", other, false)
+	mark = h.host.Mark()
+	h.host.SetPlan(slice, fakehost.JobPlan{InspectGate: holdReplacement})
+	h.host.RemoveSlice(slice)
+	h.host.CreateSlice(slice, 100, fakehost.Unset, fakehost.Unset) // L needs CPUWeight 200
 	ok2xx(t, h.heartbeat(f), "heartbeat during recovery inspection")
 	retryMark := h.clk.mark()
 	resumeOther()
 	eventually(t, "inspection of the replacement", func() bool {
-		if len(h.host.callsSince(mark, "GetUnitProperties", slice)) != 0 {
+		if len(h.host.CallsSince(mark, "GetUnitProperties", slice)) != 0 {
 			return true
 		}
 		h.clk.mu.Lock()
@@ -285,14 +284,14 @@ func TestPhaseBWaitsForDirtySliceVerification(t *testing.T) {
 	if h.health()["recovering"] != true {
 		t.Error("recovery gate opened with a replacement inspection outstanding")
 	}
-	if len(h.host.callsSince(mark, "StartTransientUnit", leaseSlice("work", nextID))) != 0 {
+	if len(h.host.CallsSince(mark, "StartTransientUnit", leaseSlice("work", nextID))) != 0 {
 		t.Error("admission started before the replacement inspection completed")
 	}
 	resumeReplacement()
 	reclaimed := h.awaitPhaseB()
 	h.awaitVerified(id)
 	h.awaitState(f, nextID, "granted")
-	if props, ok := h.host.unitProps(slice); !ok || props.cpuWeight != 200 {
+	if props, ok := h.host.UnitProps(slice); !ok || props.CPUWeight != 200 {
 		t.Errorf("replacement properties after reclaim = %+v, present %t, want CPUWeight 200", props, ok)
 	}
 	if n := num(t, reclaimed, "payload", "slices_kept"); n != 2 {
@@ -308,16 +307,16 @@ func TestLateStopJobKeepsReplacementCharged(t *testing.T) {
 	job := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(job) })
 	defer resume()
-	h.host.setFailSet(true)
-	h.host.queuePlan(jobPlan{wrongProps: true, stopJobGate: job})
-	mark := h.host.mark()
+	h.host.SetFailSet(true)
+	h.host.QueuePlan(fakehost.JobPlan{WrongProps: true, StopJobGate: job})
+	mark := h.host.Mark()
 	l := h.submitOK(v, leaseReq("L", "work", 4, 1024, "exclusive", "wait_timeout_s", 0))
 	wantState(t, l, "timed_out", "wait_timeout")
 	id := str(t, l, "lease_id")
 	slice := leaseSlice("work", id)
-	h.host.awaitStopped(t, mark, slice)
+	h.host.AwaitStopped(t, mark, slice)
 	before := h.maxEventSeq()
-	h.host.placeUnitUnseen(slice, "stray.scope")
+	h.host.PlaceUnitUnseen(slice, "stray.scope")
 	next := h.submitOK(g, leaseReq("next", "prod", 1, 0, "exclusive"))
 	wantState(t, next, "queued", "")
 	resume()
@@ -350,20 +349,20 @@ func TestLargeInspectionsCommitAcrossTurns(t *testing.T) {
 				l := h.acquire(f, leaseReq(fmt.Sprint(i), "work", 0, 16, "none"))
 				slice := str(t, l, "grant", "slice")
 				units = append(units, slice)
-				paths[slicePath(slice)+"/memory.events"] = true
+				paths[fakehost.SlicePath(slice)+"/memory.events"] = true
 			}
 			if phase == "recovery" {
 				h.restartDown(time.Second)
 			}
 			for _, slice := range units {
-				h.host.growMemEventsUnseen(slice, 1, 0, 0, int64(16*mib))
+				h.host.GrowMemEventsUnseen(slice, 1, 0, 0, int64(16*mib))
 			}
-			gate := h.host.gateLastCgroupRead(paths)
-			resume := sync.OnceFunc(func() { close(gate.resume) })
+			gate := h.host.GateLastCgroupRead(paths)
+			resume := gate.Release
 			defer resume()
 			if phase == "recovery" {
 				h.clk.awaitTimer(t, 0, "", h.clk.Boot()+5*time.Second, "phase B retry")
-				h.host.setDown(false)
+				h.host.SetDown(false)
 				h.clk.Advance(5 * time.Second)
 			} else {
 				h.clk.Advance(10 * time.Second)
@@ -397,9 +396,9 @@ func TestRetiredSliceDoesNotKeepGenerationHistory(t *testing.T) {
 	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	mark := h.host.mark()
+	mark := h.host.Mark()
 	ok2xx(t, h.release(f, id, "success"), "release retired lease")
-	h.host.awaitStopped(t, mark, slice)
+	h.host.AwaitStopped(t, mark, slice)
 	ok2xx(t, h.closeSession(f, "success"), "close retired session")
 	h.clk.Advance(181 * 24 * time.Hour)
 	wantErr(t, h.lookup(f, "L"), "unknown_session")
@@ -418,13 +417,13 @@ func TestFinalUsageReadBelongsToWriter(t *testing.T) {
 	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	read := h.host.gateCgroupRead(slicePath(slice) + "/cpu.stat")
-	resume := sync.OnceFunc(func() { close(read.resume) })
+	read := h.host.GateCgroupRead(fakehost.SlicePath(slice) + "/cpu.stat")
+	resume := sync.OnceFunc(func() { close(read.Resume) })
 	defer resume()
 	released := make(chan reply, 1)
 	go func() { released <- h.release(f, id, "success") }()
 	waitCgroupRead(t, read)
-	if !read.writer {
+	if !read.Writer {
 		t.Error("final usage sampled outside the writer turn")
 	}
 	resume()

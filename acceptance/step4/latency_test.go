@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 )
 
 func onRequestWritten(signal func()) context.Context {
@@ -43,11 +45,11 @@ func grantDuringCloseAndRescan(t *testing.T, h *harness, unit string, f, closer 
 	gate := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(gate) })
 	defer resume()
-	mark := h.host.mark()
-	h.host.setPlan(unit, jobPlan{inspectGate: gate})
-	h.host.removeSlice(unit) // a watcher removal schedules a live rescan of lease slices
-	h.host.awaitCall(t, mark, "ListUnits", "", true)
-	h.host.awaitCall(t, mark, "GetUnitProperties", unit, false)
+	mark := h.host.Mark()
+	h.host.SetPlan(unit, fakehost.JobPlan{InspectGate: gate})
+	h.host.RemoveSlice(unit) // a watcher removal schedules a live rescan of lease slices
+	h.host.AwaitCall(t, mark, "ListUnits", "", true)
+	h.host.AwaitCall(t, mark, "GetUnitProperties", unit, false)
 
 	closeWritten := make(chan struct{})
 	signalClose := sync.OnceFunc(func() { close(closeWritten) })

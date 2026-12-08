@@ -11,6 +11,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/contractv1"
 )
 
@@ -19,7 +20,7 @@ func TestPhaseBFindsSlicesOmittedFromListUnits(t *testing.T) {
 		h := newHarness(t)
 		v, g := h.open("client-c", 600), h.open("client-b", 600)
 		slice := h.makeGPUOrphan(v)
-		h.host.omitUnitFromList(slice)
+		h.host.OmitUnitFromList(slice)
 		h.restart(time.Second)
 
 		// The try-once lease has ended. Only the recovered orphan can block this grant.
@@ -41,12 +42,12 @@ func TestPhaseBFindsSlicesOmittedFromListUnits(t *testing.T) {
 		h := newHarness(t)
 		h.stop()
 		slice := leaseSlice("work", "0193a5c0-0000-7000-8000-00000000e013")
-		h.host.createSlice(slice, 100, unset, unset)
-		h.host.omitUnitFromList(slice)
-		mark := h.host.mark()
+		h.host.CreateSlice(slice, 100, fakehost.Unset, fakehost.Unset)
+		h.host.OmitUnitFromList(slice)
+		mark := h.host.Mark()
 		h.start()
-		h.host.awaitStopped(t, mark, slice)
-		if _, present := h.host.unitProps(slice); present {
+		h.host.AwaitStopped(t, mark, slice)
+		if _, present := h.host.UnitProps(slice); present {
 			t.Fatalf("first steady-state pass left the empty slice %s whose directory was present on startup", slice)
 		}
 	})
@@ -71,7 +72,7 @@ func TestSlotsRestartRefusesSurvivingCgroupOrphan(t *testing.T) {
 
 	// The same config becomes usable once the first steady-state pass drops the orphan charge.
 	h.cfg.Mode = contractv1.ModeCgroup
-	h.host.unitExits(slice, "stray.scope")
+	h.host.UnitExits(slice, "stray.scope")
 	h.start()
 	eventually(t, "first steady-state pass drops the recovered orphan charge", func() bool {
 		return !h.orphanCharged(slice) && h.chargedTokens() == 0
@@ -92,13 +93,13 @@ func TestRecreatedSliceCountersStayLostAfterRestart(t *testing.T) {
 	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 2, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	h.host.setUsage(slice, usage{cpuUsec: 900, peak: 8192})
+	h.host.SetUsage(slice, fakehost.Usage{CPUUsec: 900, Peak: 8192})
 
-	mark := h.host.mark()
-	h.host.removeSlice(slice)
-	h.host.awaitCall(t, mark, "StartTransientUnit", slice, true)
+	mark := h.host.Mark()
+	h.host.RemoveSlice(slice)
+	h.host.AwaitCall(t, mark, "StartTransientUnit", slice, true)
 	h.awaitVerified(id)
-	h.host.setUsage(slice, usage{cpuUsec: 51, peak: 1024})
+	h.host.SetUsage(slice, fakehost.Usage{CPUUsec: 51, Peak: 1024})
 	h.restart(time.Second)
 	wantState(t, h.getLease(f, id), "granted", "")
 
@@ -123,12 +124,12 @@ func TestThrottleGrowthSurvivesRestart(t *testing.T) {
 			before := h.maxEventSeq()
 			if failCommit {
 				h.st.FailNextCommit(errInjected)
-				h.host.bumpMemEvents(slice, 1, 0, 0, int64(1024*mib))
+				h.host.BumpMemEvents(slice, 1, 0, 0, int64(1024*mib))
 				h.awaitFatal()
 				h.stop()
 			} else {
 				h.stop()
-				h.host.growMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
+				h.host.GrowMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
 			}
 			h.clk.Advance(time.Second)
 			h.start()
@@ -175,7 +176,7 @@ func TestConfirmedPayloadDrainsOnTerminalRequest(t *testing.T) {
 					r := h.confirm(id)
 					ok2xx(t, r, "initial confirm")
 					confirmedAt = str(t, r.obj, "confirmed_at")
-					h.host.unitExits(slice, unit)
+					h.host.UnitExits(slice, unit)
 					h.clk.Advance(time.Second)
 				}
 				n := h.submitOK(g, leaseReq("next", "prod", 1, 0, "exclusive"))
@@ -194,7 +195,7 @@ func TestConfirmedPayloadDrainsOnTerminalRequest(t *testing.T) {
 				wantState(t, n, "queued", "")
 				wantReason(t, primary(t, n), "gpu_held", "gpu", 1, id)
 
-				h.host.unitExits(slice, unit)
+				h.host.UnitExits(slice, unit)
 				wantState(t, h.awaitState(f, id, "released"), "released", op.reason)
 				h.awaitState(g, nextID, "granted")
 			})

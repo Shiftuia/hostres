@@ -11,58 +11,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Shiftuia/hostres/daemon"
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 )
 
-// delayRemoval takes the watches under slice out of the fake notifier, so removing the slice sends nothing yet.
-// deliver sends the removal events the notifier would have sent.
-func (f *fakeHost) delayRemoval(t testing.TB, slice string) (deliver func()) {
-	t.Helper()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	w := f.watcher
-	var held []string
-	for _, file := range []string{"cgroup.events", "memory.events"} {
-		p := slicePath(slice) + "/" + file
-		if !w.paths[p] {
-			t.Fatalf("the daemon does not watch %s, so its removal cannot be delayed", p)
-		}
-		delete(w.paths, p)
-		held = append(held, p)
-	}
-	return func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, p := range held {
-			w.sendLocked(daemon.CgroupEvent{Path: p, Removed: true})
-		}
-	}
-}
-
-// lateRemoval is the notifier reporting the removal of an earlier slice of this name; the slice that has the name
-// now is not touched.
-func (f *fakeHost) lateRemoval(slice string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, file := range []string{"cgroup.events", "memory.events"} {
-		f.watcher.sendLocked(daemon.CgroupEvent{Path: slicePath(slice) + "/" + file, Removed: true})
-	}
-}
-
 // awaitCaptured waits until the fake has sampled the properties it now holds back.
-func awaitCaptured(t testing.TB, g *inspectionReplyGate) {
+func awaitCaptured(t testing.TB, g *fakehost.InspectionGate) {
 	t.Helper()
 	limit := time.NewTimer(livenessLimit)
 	defer limit.Stop()
 	select {
-	case <-g.captured:
+	case <-g.Captured:
 	case <-limit.C:
 		t.Fatalf("no inspection of the prepared slice within %v", livenessLimit)
 	}
-}
-
-func newInspectionGate() *inspectionReplyGate {
-	return &inspectionReplyGate{captured: make(chan string, 1), resume: make(chan struct{})}
 }
 
 // wantGrantNotFailure waits for the commit that decides the preparation of id and requires it to be the grant.
@@ -83,7 +44,7 @@ func (h *harness) wantUsableGrant(s sess, id, slice string, mark uint64) {
 	h.t.Helper()
 	lv := h.awaitState(s, id, "granted")
 	h.awaitVerified(id)
-	if n := len(h.host.callsSince(mark, "StopUnit", slice)); n != 0 {
+	if n := len(h.host.CallsSince(mark, "StopUnit", slice)); n != 0 {
 		h.t.Fatalf("%d StopUnit of the granted slice after the late notification, want none", n)
 	}
 	h.placeIn(lv, "client-a-run.service")
@@ -97,37 +58,37 @@ func TestLateRemovalNotificationDoesNotFailAPreparation(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
 		stopGate := make(chan struct{})
-		h.host.setFailSet(true) // wrong properties cannot be corrected: preparation fails closed and stops its slice
-		h.host.queuePlan(jobPlan{wrongProps: true, stopGate: stopGate})
-		mark, start0 := h.host.mark(), h.maxEventSeq()
+		h.host.SetFailSet(true) // wrong properties cannot be corrected: preparation fails closed and stops its slice
+		h.host.QueuePlan(fakehost.JobPlan{WrongProps: true, StopGate: stopGate})
+		mark, start0 := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 		L, first := h.startedPrep(mark, v, "L", "work")
 		recv(t, sub, "submit L")
 		h.awaitReason(v, L, "enforcement_unavailable")
-		h.host.awaitCall(t, first.seq, "StopUnit", first.unit, false)
-		deliver := h.host.delayRemoval(t, first.unit)
-		h.host.setFailSet(false)
+		h.host.AwaitCall(t, first.Seq, "StopUnit", first.Unit, false)
+		deliver := h.host.DelayRemoval(t, first.Unit)
+		h.host.SetFailSet(false)
 		close(stopGate)
-		stopped := h.host.awaitStopped(t, first.seq, first.unit)
+		stopped := h.host.AwaitStopped(t, first.Seq, first.Unit)
 
-		gate := newInspectionGate()
-		h.host.setPlan(first.unit, jobPlan{inspectReply: gate})
+		gate := fakehost.NewInspectionGate()
+		h.host.SetPlan(first.Unit, fakehost.JobPlan{InspectReply: gate})
 		h.clk.Advance(5 * time.Second) // the failed first attempt's retry
 		awaitCaptured(t, gate)
-		if n := len(h.host.callsSince(stopped.seq, "StartTransientUnit", first.unit)); n != 1 {
+		if n := len(h.host.CallsSince(stopped.Seq, "StartTransientUnit", first.Unit)); n != 1 {
 			t.Fatalf("%d starts of L's slice after its stop, want the one retry", n)
 		}
 		before := h.maxEventSeq()
 		deliver()
 		h.status() // an event delivered before a call is handled before that call is answered
-		after := h.host.mark()
-		close(gate.resume)
+		after := h.host.Mark()
+		close(gate.Resume)
 
 		h.wantGrantNotFailure(before, L)
-		if len(h.host.callsSince(after, "GetUnitProperties", first.unit)) == 0 {
+		if len(h.host.CallsSince(after, "GetUnitProperties", first.Unit)) == 0 {
 			t.Fatal("granted on properties read before the removal notification: want the slice inspected again")
 		}
-		h.wantUsableGrant(v, L, first.unit, after)
+		h.wantUsableGrant(v, L, first.Unit, after)
 		evs := h.eventsSince(start0)
 		one(t, eventsOf(evs, "lease_granted", L), "lease_granted")
 		one(t, eventsOf(evs, "enforcement_error", ""), "enforcement_error (the first attempt's only)")
@@ -136,14 +97,14 @@ func TestLateRemovalNotificationDoesNotFailAPreparation(t *testing.T) {
 	t.Run("it arrives while the start job is pending", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
-		h.host.queuePlan(jobPlan{holdJob: time.Second})
-		mark, before := h.host.mark(), h.maxEventSeq()
+		h.host.QueuePlan(fakehost.JobPlan{HoldJob: time.Second})
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 		L, start := h.startedPrep(mark, v, "L", "work")
-		h.host.awaitCall(t, mark, "StartTransientUnit", start.unit, true)
-		h.host.lateRemoval(start.unit)
+		h.host.AwaitCall(t, mark, "StartTransientUnit", start.Unit, true)
+		h.host.LateRemoval(start.Unit)
 		h.status()
-		after := h.host.mark()
+		after := h.host.Mark()
 		h.clk.Advance(time.Second) // the job ends
 
 		h.wantGrantNotFailure(before, L)
@@ -151,7 +112,7 @@ func TestLateRemovalNotificationDoesNotFailAPreparation(t *testing.T) {
 		if r.status != http.StatusCreated || r.obj["state"] != "granted" {
 			t.Fatalf("submit reply: %v, want 201 granted", r)
 		}
-		h.wantUsableGrant(v, L, start.unit, after)
+		h.wantUsableGrant(v, L, start.Unit, after)
 		if n := len(eventsOf(h.eventsSince(before), "enforcement_error", "")); n != 0 {
 			t.Fatalf("%d enforcement_error, want none", n)
 		}
@@ -160,25 +121,25 @@ func TestLateRemovalNotificationDoesNotFailAPreparation(t *testing.T) {
 	t.Run("a try-once request is granted", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
-		gate := newInspectionGate()
-		h.host.queuePlan(jobPlan{inspectReply: gate})
-		mark, before := h.host.mark(), h.maxEventSeq()
+		gate := fakehost.NewInspectionGate()
+		h.host.QueuePlan(fakehost.JobPlan{InspectReply: gate})
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("T", "work", 1, 0, "none", "wait_timeout_s", 0))
 		T, start := h.startedPrep(mark, v, "T", "work")
 		awaitCaptured(t, gate)
-		h.host.lateRemoval(start.unit)
+		h.host.LateRemoval(start.Unit)
 		h.status()
-		after := h.host.mark()
-		close(gate.resume)
+		after := h.host.Mark()
+		close(gate.Resume)
 
 		r := recv(t, sub, "submit T")
 		if r.status != http.StatusCreated || r.obj["state"] != "granted" {
 			t.Fatalf("try-once reply after a late removal notification: %v, want 201 granted", r)
 		}
-		if len(h.host.callsSince(after, "GetUnitProperties", start.unit)) == 0 {
+		if len(h.host.CallsSince(after, "GetUnitProperties", start.Unit)) == 0 {
 			t.Fatal("granted on properties read before the removal notification: want the slice inspected again")
 		}
-		h.wantUsableGrant(v, T, start.unit, after)
+		h.wantUsableGrant(v, T, start.Unit, after)
 		evs := h.eventsSince(before)
 		one(t, eventsOf(evs, "lease_granted", T), "lease_granted")
 		if n := len(eventsOf(evs, "enforcement_error", "")); n != 0 {
@@ -191,15 +152,15 @@ func TestLateRemovalNotificationDoesNotFailAPreparation(t *testing.T) {
 	t.Run("a slice really removed during its inspection still fails the preparation", func(t *testing.T) {
 		h := newHarness(t)
 		v := h.open("client-c", 600)
-		gate := newInspectionGate()
-		h.host.queuePlan(jobPlan{inspectReply: gate})
-		mark, before := h.host.mark(), h.maxEventSeq()
+		gate := fakehost.NewInspectionGate()
+		h.host.QueuePlan(fakehost.JobPlan{InspectReply: gate})
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		sub := h.submitAsync(v, leaseReq("L", "work", 4, 0, "none"))
 		L, start := h.startedPrep(mark, v, "L", "work")
 		awaitCaptured(t, gate)
-		h.host.removeSlice(start.unit)
+		h.host.RemoveSlice(start.Unit)
 		h.status()
-		close(gate.resume)
+		close(gate.Resume)
 
 		r := recv(t, sub, "submit L")
 		if r.status != http.StatusCreated || r.obj["state"] != "queued" {

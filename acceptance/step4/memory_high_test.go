@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/daemon"
 )
 
@@ -16,12 +17,12 @@ func TestLegacyLeaseMemoryHighCleared(t *testing.T) {
 		id := str(t, l, "lease_id")
 		slice := h.placeIn(l, "payload.service")
 		h.stop()
-		h.host.setMemoryHigh(slice, 128*mib)
+		h.host.SetMemoryHigh(slice, 128*mib)
 		h.cfg.MemMaxPct = 200 // Recovery must use the ceiling committed at grant.
-		mark := h.host.mark()
+		mark := h.host.Mark()
 		h.start()
 
-		calls := h.host.callsSince(mark, "", slice)
+		calls := h.host.CallsSince(mark, "", slice)
 		ops := opsOn(calls)
 		if slices.Contains(ops, "StopUnit") || slices.Contains(ops, "StartTransientUnit") {
 			t.Errorf("restart replaced the populated legacy slice: %v", ops)
@@ -46,13 +47,13 @@ func TestLegacyLeaseMemoryHighCleared(t *testing.T) {
 		wantState(t, l, "queued", "")
 		id := str(t, l, "lease_id")
 		slice := leaseSlice("work", id)
-		h.host.createSlice(slice, 200, 128*mib, 192*mib)
-		mark := h.host.mark()
+		h.host.CreateSlice(slice, 200, 128*mib, 192*mib)
+		mark := h.host.Mark()
 		ok2xx(t, h.release(s, str(t, blocker, "lease_id"), "success"), "release blocker")
 		h.awaitState(s, id, "granted")
 
-		calls := h.host.callsSince(mark, "", slice)
-		if len(calls) == 0 || calls[0].op != "StartTransientUnit" || !errors.Is(calls[0].err, daemon.ErrUnitExists) ||
+		calls := h.host.CallsSince(mark, "", slice)
+		if len(calls) == 0 || calls[0].Op != "StartTransientUnit" || !errors.Is(calls[0].Err, daemon.ErrUnitExists) ||
 			slices.Contains(opsOn(calls), "StopUnit") {
 			t.Errorf("adoption calls = %v, want UnitExists followed by correction of the same slice", opsOn(calls))
 		}
@@ -65,18 +66,18 @@ func TestLegacyLeaseMemoryHighCleared(t *testing.T) {
 
 func wantLegacyMemoryHighCleared(t *testing.T, h *harness, slice string, mark uint64) {
 	t.Helper()
-	sets := h.host.callsSince(mark, "SetUnitProperties", slice)
+	sets := h.host.CallsSince(mark, "SetUnitProperties", slice)
 	if len(sets) != 1 {
 		t.Errorf("SetUnitProperties calls = %d, want one to clear the finite MemoryHigh", len(sets))
-	} else if got := sets[0].props["MemoryHigh"]; got != unset {
+	} else if got := sets[0].Props["MemoryHigh"]; got != fakehost.Unset {
 		t.Errorf("SetUnitProperties MemoryHigh = %v (%T), want D-Bus uint64 infinity", got, got)
 	}
-	u, ok := h.host.unitProps(slice)
-	if !ok || u.memHigh != unset || u.memMax != 192*mib || u.memSwapMax != 0 {
+	u, ok := h.host.UnitProps(slice)
+	if !ok || u.MemoryHigh != fakehost.Unset || u.MemoryMax != 192*mib || u.MemorySwapMax != 0 {
 		t.Errorf("D-Bus limits = %+v (present %t), want MemoryHigh=infinity, MemoryMax=192 MiB, MemorySwapMax=0", u, ok)
 	}
 	for file, want := range map[string]string{"memory.high": "max", "memory.max": "201326592", "memory.swap.max": "0"} {
-		if got := h.host.cgroupFile(slice, file); got != want {
+		if got := h.host.CgroupFile(slice, file); got != want {
 			t.Errorf("%s = %q after correction, want %q", file, got, want)
 		}
 	}

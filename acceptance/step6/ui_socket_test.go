@@ -156,8 +156,8 @@ func TestUISocketLifecycleAndGates(t *testing.T) {
 			o.mode = contractv1.ModeSlots
 			o.noStart = true
 		})
-		gate := h.host.gateBootID()
-		t.Cleanup(gate.release)
+		gate := h.host.GateProcRead("sys/kernel/random/boot_id")
+		t.Cleanup(gate.Release)
 		d := h.buildDaemon()
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan runResult, 1)
@@ -165,7 +165,7 @@ func TestUISocketLifecycleAndGates(t *testing.T) {
 		h.runCancel, h.runDone = cancel, done
 
 		select {
-		case <-gate.entered:
+		case <-gate.Entered:
 		case res := <-done:
 			t.Fatalf("daemon exited before boot_id gate: %v", res.err)
 		case <-time.After(livenessLimit):
@@ -200,7 +200,7 @@ func TestUISocketLifecycleAndGates(t *testing.T) {
 		}
 		checkSecurityHeaders(t, "pre-phase-A 503", r.hdr)
 
-		gate.release()
+		gate.Release()
 		eventually(t, "GET /ui/ 200 after phase A", func() bool {
 			resp := doUI(t, h.uiCli, "GET", "/ui/", nil, nil)
 			return resp.status == http.StatusOK
@@ -487,9 +487,17 @@ func TestUIRoutesMethodsAndStrictQuery(t *testing.T) {
 
 // TestUISecurityHeadersMarkupAndRelativeLinks checks CSP/nosniff/no-store on every response,
 // one empty external script and zero forms/inputs/buttons/method=/on*=/style=, active period aria-current,
-// relative href/src only, and working under http.StripPrefix("/hostres", ...).
+// relative href/src only, and working under http.StripPrefix("/hostres", ...). A hostile label renders
+// as text, never as inline script, and an Authorization header changes nothing and is never logged.
 func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
 	h := newHarness(t, func(o *harnessOpts) { o.mode = contractv1.ModeCgroup })
+	const hostile = "<script>x()</script>"
+	s := h.openSession("client-a", 600)
+	id, sub := h.submitLease(s, leaseReq("hostile-label", "work", 1, 64, "none", hostile))
+	if sub.status != http.StatusCreated {
+		t.Fatalf("submit lease with a hostile label: %d %s", sub.status, sub.raw)
+	}
+	h.awaitLeaseState(id, "granted")
 
 	// Check security headers on 200 HTML, 200 CSS, and error pages 400/404/405.
 	for _, tc := range []struct {
@@ -516,6 +524,19 @@ func TestUISecurityHeadersMarkupAndRelativeLinks(t *testing.T) {
 		if tc.isHTML {
 			checkHTMLHygiene(t, tc.method+" "+tc.path, r.body)
 		}
+	}
+
+	const secret = "ui-secret-bearer-token-987654321"
+	plain := doUI(t, h.uiCli, "GET", "/ui/", nil, nil)
+	authed := doUI(t, h.uiCli, "GET", "/ui/", nil, map[string]string{"Authorization": "Bearer " + secret})
+	if plain.status != http.StatusOK || authed.status != http.StatusOK || plain.body != authed.body {
+		t.Errorf("Authorization header: status %d vs %d, same bytes %t; want it ignored", plain.status, authed.status, plain.body == authed.body)
+	}
+	if strings.Contains(h.logSink.String(), secret) {
+		t.Error("the Authorization token was logged")
+	}
+	if strings.Contains(plain.body, hostile) || !strings.Contains(plain.body, "&lt;script&gt;x()&lt;/script&gt;") {
+		t.Errorf("hostile label %q must render escaped as text", hostile)
 	}
 
 	// Check meta refresh, aria-current, and relative href/src links under http.StripPrefix("/hostres", ...).

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/store"
 )
 
@@ -67,11 +68,11 @@ func TestPhaseBFinishesAfterDirtyMarkOnMissingDrain(t *testing.T) {
 		disturb func(t *testing.T, h *harness, f sess, d emptyDrain)
 	}{
 		{"overflow with a missing drain", true, func(t *testing.T, h *harness, f sess, _ emptyDrain) {
-			h.host.overflow()
+			h.host.Overflow()
 			ok2xx(t, h.heartbeat(f), "heartbeat after watcher overflow") // drains the watcher queue
 		}},
 		{"delivered removal of a drain", false, func(t *testing.T, h *harness, f sess, d emptyDrain) {
-			h.host.removeSlice(d.slice) // the removal is delivered to the daemon's watch
+			h.host.RemoveSlice(d.slice) // the removal is delivered to the daemon's watch
 			ok2xx(t, h.heartbeat(f), "heartbeat after the removal")
 		}},
 	} {
@@ -80,9 +81,9 @@ func TestPhaseBFinishesAfterDirtyMarkOnMissingDrain(t *testing.T) {
 			f := h.open("client-a", 600)
 			d := h.startDrain(f, "D", 1, 0, "none")
 			h.stop()
-			h.host.unitExitsUnseen(d.slice, d.unit) // an empty slice; the first inspection still finds it listed
+			h.host.UnitExitsUnseen(d.slice, d.unit) // an empty slice; the first inspection still finds it listed
 			if tc.missing {
-				h.host.removeSliceUnseen(d.slice)
+				h.host.RemoveSliceUnseen(d.slice)
 			}
 			h.restartDown(time.Second)
 			epoch := h.epoch()
@@ -91,10 +92,10 @@ func TestPhaseBFinishesAfterDirtyMarkOnMissingDrain(t *testing.T) {
 			gate := make(chan struct{})
 			resume := sync.OnceFunc(func() { close(gate) })
 			defer resume()
-			h.host.setPlan(d.slice, jobPlan{inspectGate: gate})
-			mark := h.host.mark()
+			h.host.SetPlan(d.slice, fakehost.JobPlan{InspectGate: gate})
+			mark := h.host.Mark()
 			startPhaseBRetry(t, h)
-			h.host.awaitCall(t, mark, "GetUnitProperties", d.slice, false)
+			h.host.AwaitCall(t, mark, "GetUnitProperties", d.slice, false)
 			tc.disturb(t, h, f, d)
 			h.wantLeaseDuringRecovery(d.id, "draining")
 			resume()
@@ -131,17 +132,17 @@ func TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
 			if restart {
 				h.restartDown(time.Second)
 			}
-			h.host.unitExitsUnseen(a.slice, a.unit)
-			h.host.unitExitsUnseen(b.slice, b.unit)
+			h.host.UnitExitsUnseen(a.slice, a.unit)
+			h.host.UnitExitsUnseen(b.slice, b.unit)
 			epoch := h.epoch()
 			before := h.maxEventSeq()
 
-			aFile, bFile := slicePath(a.slice)+"/cgroup.events", slicePath(b.slice)+"/cgroup.events"
-			gate := h.host.gateLastCgroupReadWhen(map[string]bool{aFile: true, bFile: true}, func() bool {
+			aFile, bFile := fakehost.SlicePath(a.slice)+"/cgroup.events", fakehost.SlicePath(b.slice)+"/cgroup.events"
+			gate := h.host.GateLastCgroupReadWhen(map[string]bool{aFile: true, bFile: true}, func() bool {
 				done, ok := h.quietDBInt("SELECT reclaim_done_at_ms IS NOT NULL FROM daemon_starts WHERE epoch = ?", epoch)
 				return ok && done == 1
 			})
-			resume := sync.OnceFunc(func() { close(gate.resume) })
+			resume := gate.Release
 			defer resume()
 			if restart {
 				startPhaseBRetry(t, h)
@@ -151,13 +152,13 @@ func TestSteadyStateNeverReleasesSliceRepopulatedDuringLaterRead(t *testing.T) {
 			waitCgroupRead(t, gate)
 
 			earlier, later := a, b
-			if gate.hit == aFile {
+			if gate.Hit == aFile {
 				earlier, later = b, a
 			}
 			stateAtRead := h.dbString("SELECT state FROM leases WHERE id = ?", earlier.id)
 			switch stateAtRead {
 			case "draining":
-				h.host.placeUnitUnseen(earlier.slice, "again.scope")
+				h.host.PlaceUnitUnseen(earlier.slice, "again.scope")
 			case "released":
 				// The earlier slice was empty when its release committed.
 				if n := h.dbInt("SELECT count(*) FROM usage_receipts WHERE lease_id = ?", earlier.id); n != 1 {
@@ -218,7 +219,7 @@ func TestFirstSteadyStatePassReleasesEveryEmptyDrain(t *testing.T) {
 
 	h.stop()
 	for _, d := range all {
-		h.host.unitExitsUnseen(d.slice, d.unit)
+		h.host.UnitExitsUnseen(d.slice, d.unit)
 	}
 	h.restartDown(time.Second)
 	before := h.maxEventSeq()
@@ -246,7 +247,7 @@ func kernelMismatchSetup(t *testing.T) (h *harness, id, slice string, epoch int6
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	id, slice = str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	h.stop()
-	h.host.skewKernelLimits(slice, fakeUnit{cpuWeight: 100, memHigh: unset, memMax: unset})
+	h.host.SkewKernelLimits(slice, fakehost.Unit{CPUWeight: 100, MemoryHigh: fakehost.Unset, MemoryMax: fakehost.Unset})
 	h.restartDown(time.Second)
 	return h, id, slice, h.epoch(), h.maxEventSeq()
 }
@@ -255,23 +256,23 @@ func kernelMismatchSetup(t *testing.T) (h *harness, id, slice string, epoch int6
 // mismatch goes through the same SetUnitProperties correction as a D-Bus mismatch, once.
 func TestPhaseBCorrectsKernelLimitMismatchOnce(t *testing.T) {
 	h, id, slice, epoch, before := kernelMismatchSetup(t)
-	mark := h.host.mark()
+	mark := h.host.Mark()
 	startPhaseBRetry(t, h)
 	advanceRetries(t, h, epoch, 3, "phase B finished or armed a retry after the kernel-limit mismatch")
 	if !phaseBCompleted(h, epoch) {
 		t.Fatalf("phase B never finished: %d SetUnitProperties calls for %s, want the writer's mismatch to reach the correction path",
-			len(h.host.callsSince(mark, "SetUnitProperties", slice)), slice)
+			len(h.host.CallsSince(mark, "SetUnitProperties", slice)), slice)
 	}
 	h.awaitPhaseB()
-	calls := h.host.callsSince(mark, "SetUnitProperties", slice)
+	calls := h.host.CallsSince(mark, "SetUnitProperties", slice)
 	if len(calls) != 1 {
 		t.Fatalf("%d SetUnitProperties calls for %s, want exactly one correction", len(calls), slice)
 	}
-	if w := calls[0].props["CPUWeight"]; w != uint64(200) {
+	if w := calls[0].Props["CPUWeight"]; w != uint64(200) {
 		t.Errorf("correction CPUWeight = %v, want 200", w)
 	}
 	wantReplacementLimits(t, h, slice)
-	if w := h.host.cgroupFile(slice, "cpu.weight"); w != "200" {
+	if w := h.host.CgroupFile(slice, "cpu.weight"); w != "200" {
 		t.Errorf("kernel cpu.weight = %s after the correction, want 200", w)
 	}
 	if n := len(eventsOf(h.eventsSince(before), "enforcement_error", "")); n != 0 {
@@ -289,9 +290,9 @@ func TestConfirmRejectsTheExactSlicePath(t *testing.T) {
 	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	h.host.placeUnit(slice, "client-a-run.service") // the slice is populated, by a child
+	h.host.PlaceUnit(slice, "client-a-run.service") // the slice is populated, by a child
 
-	h.host.setCaller(sliceCgroup(slice)) // the slice's own path
+	h.host.SetCaller(sliceCgroup(slice)) // the slice's own path
 	before := h.maxEventSeq()
 	r := h.confirm(id)
 	if r.status != http.StatusForbidden || r.obj["code"] != "not_placed" || r.obj["lease_id"] != id || r.obj["lease_state"] != "granted" {
@@ -302,6 +303,6 @@ func TestConfirmRejectsTheExactSlicePath(t *testing.T) {
 		t.Fatalf("a not_placed confirm changed L: %s", dump(lv))
 	}
 
-	h.host.setCaller(sliceCgroup(slice) + "/client-a-run.service")
+	h.host.SetCaller(sliceCgroup(slice) + "/client-a-run.service")
 	ok2xx(t, h.confirm(id), "confirm from a descendant of the slice")
 }

@@ -10,14 +10,10 @@ import (
 func TestAdmissionReadsMeminfoInWriter(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("client-a", 600)
-	h.host.mu.Lock()
-	before := h.host.writerMemReads
-	h.host.mu.Unlock()
+	before := h.host.WriterMemReads()
 	l := h.submitOK(f, leaseReq("L", "work", 0, 1024, "none"))
 	wantState(t, l, "granted", "")
-	h.host.mu.Lock()
-	reads := h.host.writerMemReads - before
-	h.host.mu.Unlock()
+	reads := h.host.WriterMemReads() - before
 	if reads == 0 {
 		t.Error("memory grant issued without sampling /proc/meminfo in the writer")
 	}
@@ -27,9 +23,7 @@ func TestSameBootCrashKeepsRecentGrantMemoryCharge(t *testing.T) {
 	h := newHarness(t)
 	f := h.open("client-a", 600)
 	// 8192 MiB available, live floor 2048. The kernel has yet to reflect L.
-	h.host.mu.Lock()
-	h.host.proc["meminfo"] = []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n")
-	h.host.mu.Unlock()
+	h.host.SetProc("meminfo", []byte("MemTotal: 47185920 kB\nMemAvailable: 8388608 kB\n"))
 	l := h.acquire(f, leaseReq("L", "work", 0, 4096, "none"))
 	id := str(t, l, "lease_id")
 	h.st.FailNextCommit(errInjected)

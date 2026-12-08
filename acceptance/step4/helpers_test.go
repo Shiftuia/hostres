@@ -2,7 +2,7 @@ package acceptance_test
 
 // Harness for the Ф2 step 4 acceptance tests, carried over from acceptance/step3 and extended for cgroup mode:
 // one daemon in-process on unix sockets in a short temp directory, the test-owned fake clock and host
-// (host_test.go: Systemd, CgroupFS, ProcFS, the notifier, PidWatcher), and a store opened by the test so it can
+// (acceptance/fakehost: Systemd, CgroupFS, ProcFS, the notifier, PidWatcher), and a store opened by the test so it can
 // inject commit failures. Every request body sent and every reply received is validated through
 // contractv1. No regex, no network beyond the unix sockets.
 
@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/contractv1"
 	"github.com/Shiftuia/hostres/daemon"
 	"github.com/Shiftuia/hostres/internal/livewait"
@@ -69,7 +70,7 @@ type harness struct {
 	sockDir   string
 	dbPath    string
 	gpu       bool
-	host      *fakeHost
+	host      *fakehost.Host
 	st        *store.Store
 	d         *daemon.Daemon
 	runCancel context.CancelFunc
@@ -106,7 +107,7 @@ func newHarness(t *testing.T, mut ...func(*daemon.Config)) *harness {
 func newStoppedHarness(t *testing.T, mut ...func(*daemon.Config)) *harness {
 	t.Helper()
 	clk := newFakeClock()
-	h := &harness{t: t, clk: clk, stateDir: t.TempDir(), sockDir: shortDir(t), gpu: true, host: newFakeHost(t, clk)}
+	h := &harness{t: t, clk: clk, stateDir: t.TempDir(), sockDir: shortDir(t), gpu: true, host: fakehost.New(t, clk)}
 	h.dbPath = filepath.Join(h.stateDir, "hostres.db")
 	tokDir := filepath.Join(h.stateDir, "tokens")
 	if err := os.MkdirAll(tokDir, 0o700); err != nil {
@@ -129,7 +130,7 @@ func newStoppedHarness(t *testing.T, mut ...func(*daemon.Config)) *harness {
 	h.cli = unixClient(h.clientSock())
 	h.adm = unixClient(h.adminSock())
 	t.Cleanup(h.shutdown)
-	t.Cleanup(h.host.finish) // runs first: blocked fake calls return before the daemon stops
+	t.Cleanup(h.host.Finish) // runs first: blocked fake calls return before the daemon stops
 	return h
 }
 
@@ -158,9 +159,9 @@ func (h *harness) openStore() {
 
 // options wires every port to the fake host. Each start gets a fresh notifier, as a new process would.
 func (h *harness) options() daemon.Options {
-	return daemon.Options{Store: h.st, Clock: h.clk, ProcFS: procFS{h.host}, DevFS: devFS(h.gpu),
-		Systemd: fakeSystemd{h.host}, CgroupFS: cgroupFS{h.host}, CgroupRoot: cgRoot,
-		Watcher: h.host.newWatcher(), PidWatcher: fakePidWatcher{h.host}}
+	return daemon.Options{Store: h.st, Clock: h.clk, ProcFS: h.host.ProcFS(), DevFS: devFS(h.gpu),
+		Systemd: h.host.Systemd(), CgroupFS: probedCgroupFS{h.host.CgroupFS(), h.clk}, CgroupRoot: fakehost.CgRoot,
+		Watcher: h.host.NewWatcher(), PidWatcher: h.host.PidWatcher()}
 }
 
 // tryStart opens the store if needed and starts a daemon; it returns Start's error (the daemon is kept only on
@@ -238,7 +239,7 @@ func (h *harness) start() {
 		h.t.Fatalf("daemon Run did not become ready within %v", callTimeout)
 	}
 	h.d, h.runCancel, h.runDone = d, cancel, done
-	if !h.host.isDown() {
+	if !h.host.IsDown() {
 		h.awaitPhaseB()
 	}
 }
@@ -283,10 +284,10 @@ func (h *harness) assertNotServing() {
 // assertNoActivityAfter verifies crash-only rule (a): no grant, preparation, or stop was issued after the failure.
 func (h *harness) assertNoActivityAfter(failMark uint64, beforeFail int64) {
 	h.t.Helper()
-	if cs := h.host.callsSince(failMark, "StartTransientUnit", ""); len(cs) != 0 {
+	if cs := h.host.CallsSince(failMark, "StartTransientUnit", ""); len(cs) != 0 {
 		h.t.Fatalf("StartTransientUnit called after failed writer commit: %v", cs)
 	}
-	if cs := h.host.callsSince(failMark, "StopUnit", ""); len(cs) != 0 {
+	if cs := h.host.CallsSince(failMark, "StopUnit", ""); len(cs) != 0 {
 		h.t.Fatalf("StopUnit called after failed writer commit: %v", cs)
 	}
 	if n := h.dbInt("SELECT count(*) FROM events WHERE seq > ? AND kind = 'lease_granted'", beforeFail); n != 0 {
@@ -377,7 +378,7 @@ func (h *harness) reboot(downtime time.Duration) {
 	h.t.Helper()
 	h.stop()
 	h.clk.Reboot(downtime)
-	h.host.reboot(bootID2)
+	h.host.Reboot(fakehost.BootID2)
 	h.start()
 }
 

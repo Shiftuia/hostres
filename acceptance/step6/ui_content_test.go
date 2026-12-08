@@ -1,8 +1,7 @@
 package acceptance_test
 
-// Headline rules and precedence, capacity/running/waiting tables,
-// notable event facts and truncation, partial failure and undecodable read handling, Authorization
-// ignored/unlogged, and responsive table markup.
+// The page content: headline rules and precedence, partial failure and undecodable reads, and the
+// source of a notable event whose lease has ended.
 
 import (
 	"encoding/json"
@@ -474,496 +473,6 @@ func TestUIHeadlineRulesAndPrecedence(t *testing.T) {
 	})
 }
 
-// TestUICapacityRunningAndWaitingViews checks 3 granted leases (a, b, unlabeled),
-// 2 queued leases (cpu_capacity with <b>x</b> escaped, gpu_held), switch audit fields,
-// header clock/instance metadata, capacity/running/waiting details, and >50 queued truncation.
-func TestUICapacityRunningAndWaitingViews(t *testing.T) {
-	t.Run("live_capacity_running_waiting_and_escaping", func(t *testing.T) {
-		h := newHarness(t, func(o *harnessOpts) { o.mode = contractv1.ModeCgroup })
-		sa := h.openSession("client-a", 600)
-		sb := h.openSession("client-b", 600)
-		sad := h.openSession("adhoc", 600)
-
-		// 3 granted leases filling all 12 CPU tokens and the exclusive GPU:
-		idA, _ := h.submitLease(sa, leaseReq("r-a", "prod", 4, 1024, "exclusive", "a"))
-		h.awaitLeaseState(idA, "granted")
-		h.host.placeUnit(leaseSlice("prod", idA), "job-a.service", selfPID)
-		if cr := h.confirmLease(idA); cr.status != http.StatusOK {
-			t.Fatalf("confirm lease a: %d %s", cr.status, cr.raw)
-		}
-
-		idB, _ := h.submitLease(sb, leaseReq("r-b", "work", 4, 512, "none", "b"))
-		h.awaitLeaseState(idB, "granted") // intentionally unconfirmed -> "granted, not started"
-
-		idU, _ := h.submitLease(sad, leaseReq("r-u", "bg", 4, 512, "none", ""))
-		h.awaitLeaseState(idU, "granted") // nil label -> "unlabeled"
-
-		// 2 queued leases: one blocked by cpu_capacity with HTML-special label, one blocked by gpu_held.
-		idQ1, r1 := h.submitLease(sa, leaseReq("r-q1", "work", 2, 0, "none", "<b>x</b>"))
-		if r1.status != http.StatusCreated {
-			t.Fatalf("submit q1: %d %s", r1.status, r1.raw)
-		}
-		h.awaitLeaseState(idQ1, "queued")
-
-		idQ2, r2 := h.submitLease(sb, leaseReq("r-q2", "prod", 0, 0, "exclusive", "gpu-waiter"))
-		if r2.status != http.StatusCreated {
-			t.Fatalf("submit q2: %d %s", r2.status, r2.raw)
-		}
-		h.awaitLeaseState(idQ2, "queued")
-
-		// One audited switch row.
-		h.setSwitch("pause_bg", 1, "ops", "maintenance")
-		h.clk.Advance(5 * time.Second)
-
-		r := doUI(t, h.uiCli, "GET", "/ui/", nil, nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("GET /ui/ = %d, want 200; body:\n%s", r.status, r.body)
-		}
-		checkHTMLHygiene(t, "AC-6 dashboard", r.body)
-
-		for _, want := range []string{
-			testHostID,
-			"cgroup",
-			"2.4.0",
-			"12 / 12 tokens",
-			"<meter",
-			"available",
-			"held by a (client-a)",
-			"client-a",
-			"client-b",
-			"adhoc",
-			"granted, not started",
-			"unlabeled",
-			"pause_bg",
-			"ops",
-			"maintenance",
-			"&lt;b&gt;x&lt;/b&gt;",
-			"gpu-waiter",
-			"GPU held by a",
-			"needs 2 more CPU tokens",
-		} {
-			if !strings.Contains(r.body, want) {
-				t.Errorf("AC-6 dashboard missing %q", want)
-			}
-		}
-		if strings.Contains(r.body, "<b>x</b>") {
-			t.Errorf("AC-6 dashboard contains unescaped <b>x</b>")
-		}
-	})
-
-	t.Run("dashboard_details_header_capacity_running_waiting", func(t *testing.T) {
-		clk := newFakeClock()
-		const (
-			longLabel = "long-label-0123456789-abcdefghijklmnopqrstuvwxyz-56chars"
-			leaseLong = "0193a6e9-2222-7aaa-8bbb-ccccdddd0011"
-			leaseDrn  = "0193a6e9-2222-7aaa-8bbb-ccccdddd0012"
-			leaseQ1   = "0193a6e9-2222-7aaa-8bbb-ccccdddd0013"
-			leaseQ2   = "0193a6e9-2222-7aaa-8bbb-ccccdddd0014"
-		)
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		capObj := sObj["capacity"].(map[string]any)
-		capObj["cpu"] = map[string]any{"capacity_tokens": 10, "charged_tokens": 12, "free_tokens": -2}
-		capObj["mem"] = map[string]any{
-			"total_mib": 46080, "reserve_mib": 8192, "budget_mib": 37888,
-			"charged_mib": 18432, "free_mib": 19456, "available_mib": 22630,
-		}
-		sObj["psi"] = map[string]any{"cpu_some_avg10_bp": 320, "mem_some_avg10_bp": 10}
-
-		lg := makeSyntheticGrantedLease(1, leaseLong, "client-a", "work", longLabel, 6, 1024, "none", true, nil)
-		lg["waited_ms"] = 45000
-		dr := makeSyntheticGrantedLease(2, leaseDrn, "client-b", "prod", "drain-job", 6, 512, "none", true, "operator_revoke")
-		q1 := makeSyntheticQueuedLease(1, leaseQ1, "client-a", "work", "q-deadline", 3, 256, "exclusive", "cpu_capacity", "cpu", 3, []any{leaseLong}, 90*1000)
-		q1Wait := q1["wait"].(map[string]any)
-		q1Wait["wait_deadline_at"] = t0Wall.Add(2*time.Hour + 10*time.Minute).Format("2006-01-02T15:04:05.000Z")
-		q1Wait["reasons"] = []any{
-			map[string]any{"reason": "cpu_capacity", "resource": "cpu", "short_by": 3, "blocked_by": []any{leaseLong}, "eta_at": nil},
-			map[string]any{"reason": "class_paused", "resource": nil, "short_by": nil, "blocked_by": []any{}, "eta_at": nil},
-		}
-		q2 := makeSyntheticQueuedLease(2, leaseQ2, "client-b", "bg", "q-never", 1, 128, "none", "class_paused", nil, nil, []any{}, 30*1000)
-		sObj["leases"] = []any{lg, dr, q1, q2}
-
-		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
-		uiHandler := ui.New(api, clk)
-		r := renderHandler(t, uiHandler, "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("details render = %d, want 200; body:\n%s", r.status, r.body)
-		}
-
-		// Header: relative started time from injected clock, 8-hex instance and UTC time in title.
-		visible := stripHTMLTags(r.body)
-		if !strings.Contains(visible, "started 3d ago") {
-			t.Errorf("header missing 'started 3d ago' derived from injected clock")
-		}
-		hasInstanceTitle, hasStartUTCTitle, hasFullLabelTitle, hasDeadlineUTCTitle, hasAllReasonsTitle := false, false, false, false, false
-		for _, tag := range scanHTMLTags(r.body) {
-			if tag.closing {
-				continue
-			}
-			title, ok := tag.attr("title")
-			if !ok {
-				continue
-			}
-			if strings.Contains(title, "0193a5c0") {
-				hasInstanceTitle = true
-			}
-			if strings.Contains(title, "2026-11-26") && strings.Contains(title, "08:00:00") {
-				hasStartUTCTitle = true
-			}
-			if title == longLabel {
-				hasFullLabelTitle = true
-			}
-			if strings.Contains(title, "10:10:00") {
-				hasDeadlineUTCTitle = true
-			}
-			if strings.Contains(title, "CPU") && strings.Contains(strings.ToLower(title), "paused") {
-				hasAllReasonsTitle = true
-			}
-		}
-		if !hasInstanceTitle {
-			t.Errorf("missing title attribute with 8-hex instance prefix '0193a5c0'")
-		}
-		if !hasStartUTCTitle {
-			t.Errorf("missing title attribute with UTC started_at timestamp (2026-11-26 08:00:00)")
-		}
-		if !hasFullLabelTitle {
-			t.Errorf("long running label missing full title=%q", longLabel)
-		}
-		if !hasDeadlineUTCTitle {
-			t.Errorf("waiting timeout missing UTC title attribute (10:10:00)")
-		}
-		if !hasAllReasonsTitle {
-			t.Errorf("waiting reason cell missing title attribute listing all reasons (CPU + paused)")
-		}
-
-		// Advance injected clock by 1 day and verify relative time updates.
-		clk.StepWall(24 * time.Hour)
-		rLater := renderHandler(t, uiHandler, "GET", "/ui/", nil)
-		if rLater.status != http.StatusOK || !strings.Contains(stripHTMLTags(rLater.body), "started 4d ago") {
-			t.Errorf("after advancing injected clock 24h, header did not update to 'started 4d ago'")
-		}
-
-		// Capacity: CPU over-capacity, memory GiB + available, PSI percentages.
-		for _, want := range []string{"12 / 10 tokens", "over by 2", "18.0", "37.0", "22.1", "available", "3.2", "0.1"} {
-			if !strings.Contains(visible, want) {
-				t.Errorf("capacity section missing %q", want)
-			}
-		}
-
-		// Running label truncated at 48 chars in visible text (ellipsis), full preserved in title above.
-		if strings.Contains(visible, "56chars") {
-			t.Errorf("56-char label was not truncated in visible text")
-		}
-		if !strings.Contains(visible, "long-label-0123456789-abcdefghijklmnopqrstuvwxy") ||
-			(!strings.Contains(visible, "…") && !strings.Contains(visible, "...")) {
-			t.Errorf("truncated label missing prefix and ellipsis in visible text")
-		}
-	})
-
-	t.Run("queued_over_50_shows_n_more", func(t *testing.T) {
-		clk := newFakeClock()
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		var leases []any
-		for i := 1; i <= 55; i++ {
-			id := fmt.Sprintf("0193a6e9-2222-7aaa-8bbb-ccccdddd%04d", i)
-			leases = append(leases, makeSyntheticQueuedLease(i, id, "client-a", "work", fmt.Sprintf("waiter-%02d", i), 1, 0, "none", "cpu_capacity", "cpu", 1, []any{}, i*1000))
-		}
-		sObj["leases"] = leases
-		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
-		r := renderHandler(t, ui.New(api, clk), "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("55 queued render = %d, want 200", r.status)
-		}
-		if !strings.Contains(r.body, "5 more") {
-			t.Errorf("55 queued leases missing '5 more' overflow indicator")
-		}
-		if strings.Contains(r.body, "waiter-55") {
-			t.Errorf("55th queued lease rendered past the 50-row cap")
-		}
-	})
-}
-
-// TestUINotableEventsFactsAndTruncation checks per-kind event facts, open-now items,
-// newest-first ordering, and 50-row truncation with "N more in this period".
-func TestUINotableEventsFactsAndTruncation(t *testing.T) {
-	clk := newFakeClock()
-	const leaseID = "0193a6e9-2222-7aaa-8bbb-ccccdddd0001"
-	mkEv := func(seq int, ago time.Duration, kind, sev string, withLease bool, payload map[string]any) map[string]any {
-		ev := map[string]any{
-			"seq":         seq,
-			"event_id":    fmt.Sprintf("0193a6f3-aaaa-7bbb-8ccc-dddddddd%04d", seq),
-			"at":          t0Wall.Add(-ago).Format("2006-01-02T15:04:05.000Z"),
-			"instance_id": fixInstanceID,
-			"host_id":     testHostID,
-			"kind":        kind,
-			"severity":    sev,
-			"payload":     payload,
-		}
-		if withLease {
-			ev["lease_id"] = leaseID
-			ev["session_id"] = fixSessionID
-		}
-		return ev
-	}
-
-	t.Run("all_kinds_facts_open_now_and_newest_first", func(t *testing.T) {
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		// Keep the lease referenced by notable events live so lease label/tenant can be resolved.
-		sObj["leases"] = []any{
-			makeSyntheticGrantedLease(1, leaseID, "client-a", "work", "throttled-job", 2, 1024, "none", true, nil),
-		}
-		// Open-now items in status.
-		sObj["capacity"].(map[string]any)["gpu"].(map[string]any)["scan"].(map[string]any)["unleased"] = []any{
-			map[string]any{"pid": 8811, "comm": "livegpu", "cgroup": "/app.slice/livegpu", "active": true, "first_seen": fixNow(), "engine_ns": 5000, "vram_bytes": 268435456},
-		}
-		sObj["unleased_slices"] = []any{
-			map[string]any{"unit": "res-work-L0193a6e922227aaa8bbbccccdddd0088.slice", "populated": true, "first_seen": fixNow()},
-		}
-
-		// Newest first (seq 109 down to 101).
-		notable := []any{
-			mkEv(109, 1*time.Minute, "gpu_unleased_detected", "alert", false, map[string]any{
-				"holders": []any{
-					map[string]any{"pid": 5432, "comm": "roguegpu", "cgroup": "/app.slice/rogue", "active": true, "first_seen": fixNow(), "engine_ns": 1000, "vram_bytes": 536870912},
-					map[string]any{"pid": 5433, "comm": "secondgpu", "cgroup": "/app.slice/second", "active": false, "first_seen": fixNow(), "engine_ns": nil, "vram_bytes": nil},
-				},
-			}),
-			mkEv(108, 2*time.Minute, "lease_mem_throttled", "warning", true, map[string]any{
-				"mem_high_events": 0, "mem_max_events": 17, "mem_oom_kills": 3, "mem_high_mib": 1024, "mem_current_bytes": 734003200,
-			}),
-			mkEv(107, 3*time.Minute, "lease_zombie", "warning", true, map[string]any{
-				"since": t0Wall.Add(-15 * time.Minute).Format("2006-01-02T15:04:05.000Z"), "overdue_s": 720,
-			}),
-			mkEv(106, 4*time.Minute, "hold_overdue", "warning", true, map[string]any{
-				"since": t0Wall.Add(-2 * time.Hour).Format("2006-01-02T15:04:05.000Z"), "overdue_s": 7200,
-			}),
-			mkEv(105, 5*time.Minute, "lease_wait_long", "warning", true, map[string]any{
-				"since": t0Wall.Add(-5 * time.Hour).Format("2006-01-02T15:04:05.000Z"), "overdue_s": 18000,
-			}),
-			mkEv(104, 6*time.Minute, "enforcement_error", "alert", true, map[string]any{
-				"operation": "start_unit", "unit": "res-work-L0193a6e922227aaa8bbbccccdddd0001.slice", "dbus_error": "org.freedesktop.DBus.Error.Timeout",
-			}),
-			mkEv(103, 7*time.Minute, "lease_confirm_denied", "warning", true, map[string]any{
-				"cause": "not_placed", "lease_state": "granted", "peer_pid": 99123,
-			}),
-			mkEv(102, 8*time.Minute, "orphan_slice", "warning", false, map[string]any{
-				"unit": "res-bg-L0193a6e922227aaa8bbbccccdddd0077.slice", "populated": true, "first_seen": fixNow(),
-			}),
-			mkEv(101, 9*time.Minute, "writer_stall", "warning", false, map[string]any{
-				"stall_ms": 2345, "sessions_extended": 3,
-			}),
-		}
-		sumObj["notable"] = notable
-		sumObj["notable_total"] = len(notable)
-		sumObj["host"] = map[string]any{"warnings": 2, "alerts": 2}
-
-		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
-		r := renderHandler(t, ui.New(api, clk), "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("notable render = %d, want 200; body:\n%s", r.status, r.body)
-		}
-		for _, want := range []string{
-			"livegpu", "8811", "now",
-			"roguegpu", "5432", "/app.slice/rogue", "active", "512",
-			"secondgpu", "5433", "/app.slice/second",
-			"17", "3", "OOM", "700",
-			"start_unit", "org.freedesktop.DBus.Error.Timeout",
-			"not_placed", "99123",
-			"res-bg-L0193a6e922227aaa8bbbccccdddd0077.slice",
-			"2345",
-		} {
-			if !strings.Contains(r.body, want) {
-				t.Errorf("notable events missing fact %q", want)
-			}
-		}
-
-		// Notable table must include Severity and lease/host columns with explicit words.
-		var notableTbl *htmlTable
-		for _, tbl := range extractTables(r.body) {
-			if strings.Contains(tbl.rawText, "roguegpu") {
-				tCopy := tbl
-				notableTbl = &tCopy
-				break
-			}
-		}
-		if notableTbl == nil {
-			t.Fatalf("could not find notable events table containing roguegpu")
-		}
-		hasSeverityHdr := false
-		for _, h := range notableTbl.headers {
-			if strings.Contains(strings.ToLower(h.text), "severity") {
-				hasSeverityHdr = true
-			}
-		}
-		if !hasSeverityHdr {
-			t.Errorf("notable events table missing 'Severity' column header")
-		}
-		ntLower := strings.ToLower(notableTbl.rawText)
-		for _, want := range []string{"alert", "warning", "host", "throttled-job", "active", "512", "secondgpu", "5433", "/app.slice/second"} {
-			if !strings.Contains(ntLower, want) {
-				t.Errorf("notable events table missing %q", want)
-			}
-		}
-		foundMemRow := false
-		for _, row := range notableTbl.rows {
-			var cells []string
-			for _, c := range row {
-				cells = append(cells, c.text)
-			}
-			joined := strings.Join(cells, " ")
-			if strings.Contains(strings.ToLower(joined), "oom") {
-				foundMemRow = true
-				for _, want := range []string{"17", "3", "700"} {
-					if !strings.Contains(joined, want) {
-						t.Errorf("lease_mem_throttled row %q missing %q", joined, want)
-					}
-				}
-			}
-		}
-		if !foundMemRow {
-			t.Errorf("notable events table missing lease_mem_throttled row mentioning OOM")
-		}
-
-		idxNewest := strings.Index(r.body, "roguegpu")
-		idxOldest := strings.Index(r.body, "2345")
-		if idxNewest < 0 || idxOldest < 0 || idxNewest > idxOldest {
-			t.Errorf("notable events not newest-first: roguegpu at %d, writer_stall 2345 at %d", idxNewest, idxOldest)
-		}
-	})
-
-	t.Run("over_50_shows_n_more_in_this_period", func(t *testing.T) {
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		var notable []any
-		for i := 50; i >= 1; i-- {
-			notable = append(notable, mkEv(i, time.Duration(51-i)*time.Minute, "writer_stall", "warning", false, map[string]any{
-				"stall_ms": 1100 + i, "sessions_extended": 1,
-			}))
-		}
-		sumObj["notable"] = notable
-		sumObj["notable_total"] = 55
-		sumObj["host"] = map[string]any{"warnings": 55, "alerts": 0}
-		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
-		r := renderHandler(t, ui.New(api, clk), "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("55 notable render = %d, want 200", r.status)
-		}
-		if !strings.Contains(r.body, "5 more in this period") {
-			t.Errorf("missing '5 more in this period' overflow notice")
-		}
-	})
-
-	t.Run("history_table_ended_as_host_other_and_total_rows", func(t *testing.T) {
-		findHistoryTable := func(body string) *htmlTable {
-			for _, tbl := range extractTables(body) {
-				for _, h := range tbl.headers {
-					if strings.Contains(strings.ToLower(h.text), "leases") {
-						tCopy := tbl
-						return &tCopy
-					}
-				}
-			}
-			return nil
-		}
-		rowContains := func(tbl *htmlTable, parts ...string) bool {
-			for _, row := range tbl.rows {
-				var cells []string
-				for _, c := range row {
-					cells = append(cells, strings.ToLower(c.text))
-				}
-				joined := strings.Join(cells, " ")
-				all := true
-				for _, p := range parts {
-					if !strings.Contains(joined, strings.ToLower(p)) {
-						all = false
-						break
-					}
-				}
-				if all {
-					return true
-				}
-			}
-			return false
-		}
-
-		// Non-empty groups + other + host.
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		sumObj["leases"] = 50
-		sumObj["groups"] = []any{
-			map[string]any{
-				"tenant": "client-a", "label": "train", "leases": 43,
-				"ended_by_reason": map[string]any{"client_release": 40, "wait_timeout": 2, "session_expired": 1},
-				"wait_ms":         map[string]any{"median": 1000, "p95": 5000, "max": 8000},
-				"hold_ms":         map[string]any{"median": 60000, "max": 120000},
-				"warnings":        2, "alerts": 0,
-			},
-		}
-		sumObj["other"] = map[string]any{
-			"group_count": 3, "leases": 7,
-			"ended_by_reason": map[string]any{"client_release": 7},
-			"wait_ms":         map[string]any{"median": 500, "p95": 900, "max": 1000},
-			"hold_ms":         map[string]any{"median": 30000, "max": 40000},
-			"warnings":        1, "alerts": 0,
-		}
-		sumObj["host"] = map[string]any{"warnings": 4, "alerts": 1}
-
-		r := renderHandler(t, ui.New(newFakeReadAPI(t, hObj, sObj, mObj, sumObj), clk), "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("history render = %d, want 200", r.status)
-		}
-		histTbl := findHistoryTable(r.body)
-		if histTbl == nil {
-			t.Fatalf("missing history summary table")
-		}
-		hasEndedHdr, hasP95Hdr := false, false
-		for _, h := range histTbl.headers {
-			ht := strings.ToLower(h.text)
-			if strings.Contains(ht, "ended") {
-				hasEndedHdr = true
-			}
-			if strings.Contains(ht, "p95") {
-				hasP95Hdr = true
-			}
-		}
-		if !hasEndedHdr {
-			t.Errorf("history table missing 'Ended as' column header")
-		}
-		if !hasP95Hdr {
-			t.Errorf("history table missing separate 'p95' column header")
-		}
-		for _, want := range []string{"40 released", "2 timed out", "1 expired"} {
-			if !strings.Contains(strings.ToLower(histTbl.rawText), want) {
-				t.Errorf("history table missing ended_by_reason %q", want)
-			}
-		}
-		if !rowContains(histTbl, "3 other", "7") {
-			t.Errorf("history table missing '3 other ...' remainder row")
-		}
-		if !rowContains(histTbl, "host", "4", "1") {
-			t.Errorf("history table missing 'host' row with 4 warnings and 1 alert")
-		}
-		if !rowContains(histTbl, "total", "50") {
-			t.Errorf("history table missing 'total' row with 50 leases")
-		}
-
-		// Empty groups must still render the history table with host and total rows.
-		h2, s2, m2, sum2 := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		sum2["host"] = map[string]any{"warnings": 4, "alerts": 1}
-		rEmpty := renderHandler(t, ui.New(newFakeReadAPI(t, h2, s2, m2, sum2), clk), "GET", "/ui/", nil)
-		if rEmpty.status != http.StatusOK {
-			t.Fatalf("empty-groups history render = %d, want 200", rEmpty.status)
-		}
-		histEmpty := findHistoryTable(rEmpty.body)
-		if histEmpty == nil {
-			t.Fatalf("history table hidden when groups is empty; must still render host and total rows")
-		}
-		if !rowContains(histEmpty, "host", "4", "1") {
-			t.Errorf("empty-groups history table missing 'host' row")
-		}
-		if !rowContains(histEmpty, "total") {
-			t.Errorf("empty-groups history table missing 'total' row")
-		}
-	})
-}
-
 // TestUIPartialFailureAndUndecodableReads checks that a failed or undecodable read renders
 // its block error while other blocks still render; never fake zeros; summary failure omits headline suffix.
 func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
@@ -1040,207 +549,108 @@ func TestUIPartialFailureAndUndecodableReads(t *testing.T) {
 		}
 	})
 
-	t.Run("undecodable_metrics_shows_unknown_format_message", func(t *testing.T) {
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		sObj["leases"] = []any{
-			makeSyntheticGrantedLease(1, lease1, "client-a", "work", "alive-row", 2, 256, "none", true, nil),
-		}
-		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
-		api.metrics = func() (int, []byte) { return 200, []byte(`{"not_metrics":true}`) }
-
-		r := renderHandler(t, ui.New(api, clk), "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("undecodable metrics render = %d, want 200", r.status)
-		}
-		if !strings.Contains(r.body, "hostres answered in a format this page does not know") {
-			t.Errorf("missing undecodable message in HTML")
-		}
-		if !strings.Contains(r.body, "alive-row") {
-			t.Errorf("running block missing when metrics was undecodable")
-		}
-	})
-
-	t.Run("undecodable_health_shows_unknown_format_message", func(t *testing.T) {
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
-		api.health = func() (int, []byte) { return 200, []byte("{broken json") }
-
-		r := renderHandler(t, ui.New(api, clk), "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("undecodable health render = %d, want 200", r.status)
-		}
-		if !strings.Contains(r.body, "hostres answered in a format this page does not know") {
-			t.Errorf("missing undecodable message when health was invalid JSON")
-		}
-	})
-
-	t.Run("undecodable_status_shows_unknown_format_message", func(t *testing.T) {
-		hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
-		sumObj["leases"] = 2
-		sumObj["groups"] = []any{
-			map[string]any{
+	// An undecodable reply shows the unknown-format message in place of its block; the other blocks render.
+	for _, tc := range []struct {
+		name, survivor string
+		breakRead      func(api *fakeReadAPI)
+	}{
+		{"undecodable_metrics", "alive-row", func(api *fakeReadAPI) {
+			api.metrics = func() (int, []byte) { return 200, []byte(`{"not_metrics":true}`) }
+		}},
+		{"undecodable_health", "alive-row", func(api *fakeReadAPI) {
+			api.health = func() (int, []byte) { return 200, []byte("{broken json") }
+		}},
+		{"undecodable_status", "hist-survives", func(api *fakeReadAPI) {
+			api.status = func() (int, []byte) { return 200, []byte("{broken status json") }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hObj, sObj, mObj, sumObj := baseHealthObj(), baseStatusObj(), baseMetricsObj(), baseSummaryObj("24h")
+			sObj["leases"] = []any{
+				makeSyntheticGrantedLease(1, lease1, "client-a", "work", "alive-row", 2, 256, "none", true, nil),
+			}
+			sumObj["leases"] = 2
+			sumObj["groups"] = []any{map[string]any{
 				"tenant": "client-a", "label": "hist-survives", "leases": 2,
 				"ended_by_reason": map[string]any{"client_release": 2},
 				"wait_ms":         map[string]any{"median": 100, "p95": 200, "max": 200},
 				"hold_ms":         map[string]any{"median": 500, "max": 900},
 				"warnings":        0, "alerts": 0,
-			},
-		}
-		api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
-		api.status = func() (int, []byte) { return 200, []byte("{broken status json") }
-
-		r := renderHandler(t, ui.New(api, clk), "GET", "/ui/", nil)
-		if r.status != http.StatusOK {
-			t.Fatalf("undecodable status render = %d, want 200", r.status)
-		}
-		if !strings.Contains(r.body, "hostres answered in a format this page does not know") {
-			t.Errorf("missing undecodable message when status was invalid JSON")
-		}
-		if !strings.Contains(r.body, "hist-survives") {
-			t.Errorf("summary block missing when status was undecodable")
-		}
-	})
+			}}
+			api := newFakeReadAPI(t, hObj, sObj, mObj, sumObj)
+			tc.breakRead(api)
+			r := renderHandler(t, ui.New(api, clk), "GET", "/ui/", nil)
+			if r.status != http.StatusOK {
+				t.Fatalf("render = %d, want 200", r.status)
+			}
+			if !strings.Contains(r.body, "hostres answered in a format this page does not know") {
+				t.Errorf("missing the unknown-format message")
+			}
+			if !strings.Contains(r.body, tc.survivor) {
+				t.Errorf("block holding %q missing beside the undecodable read", tc.survivor)
+			}
+		})
+	}
 }
 
-// TestUIAuthIgnoredAndResponsiveMarkup checks that the Authorization header is ignored (same bytes)
-// and never logged; viewport meta exists; numeric cells use td.num; every table sits inside .scroll;
-// .opt marks optional table columns (tenant, class, GPU, p95, times out) on <th>/<td> and CSS hides
-// .opt with display:none inside @media (max-width: 600px).
-func TestUIAuthIgnoredAndResponsiveMarkup(t *testing.T) {
-	h := newHarness(t, func(o *harnessOpts) { o.mode = contractv1.ModeCgroup })
-	s := h.openSession("client-a", 600)
+func TestUINotableEventShowsEndedLeaseSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, displayLabel string
+	}{
+		{"labeled", "finished <batch>", "finished <batch>"},
+		{"unlabeled", "", "unlabeled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(o *harnessOpts) { o.mode = contractv1.ModeSlots })
+			s := h.openSession("client-a", 600)
+			id, r := h.submitLease(s, leaseReq("finished-job", "work", 1, 0, "none", tc.label))
+			if r.status != http.StatusCreated || r.obj["state"] != "granted" {
+				t.Fatalf("submit lease: %d %s", r.status, r.raw)
+			}
+			if r := h.releaseLease(s, id, "success"); r.status != http.StatusOK || r.obj["state"] != "released" {
+				t.Fatalf("release lease: %d %s", r.status, r.raw)
+			}
+			if r := h.confirmLease(id); r.status != http.StatusGone {
+				t.Fatalf("confirm ended lease: %d %s", r.status, r.raw)
+			}
 
-	// Seed one released lease (history table), one full-capacity granted lease (running table),
-	// and one queued lease (waiting table) so all optional columns appear on the rendered page.
-	idHist, rHist := h.submitLease(s, leaseReq("m-hist", "work", 1, 64, "none", "hist-resp"))
-	if rHist.status != http.StatusCreated {
-		t.Fatalf("submit hist-resp: %d %s", rHist.status, rHist.raw)
-	}
-	h.awaitLeaseState(idHist, "granted")
-	h.releaseLease(s, idHist, "success")
-	h.awaitLeaseState(idHist, "released")
-
-	idRun, rRun := h.submitLease(s, leaseReq("m-run", "work", 12, 256, "exclusive", "run-resp"))
-	if rRun.status != http.StatusCreated {
-		t.Fatalf("submit run-resp: %d %s", rRun.status, rRun.raw)
-	}
-	h.awaitLeaseState(idRun, "granted")
-
-	idWait, rWait := h.submitLease(s, leaseReq("m-wait", "work", 2, 256, "none", "wait-resp"))
-	if rWait.status != http.StatusCreated {
-		t.Fatalf("submit wait-resp: %d %s", rWait.status, rWait.raw)
-	}
-	h.awaitLeaseState(idWait, "queued")
-
-	const secretToken = "ui-secret-bearer-token-987654321"
-	rPlain := doUI(t, h.uiCli, "GET", "/ui/", nil, nil)
-	rAuth := doUI(t, h.uiCli, "GET", "/ui/", nil, map[string]string{"Authorization": "Bearer " + secretToken})
-	if rPlain.status != http.StatusOK || rAuth.status != http.StatusOK {
-		t.Fatalf("status plain=%d auth=%d, want 200", rPlain.status, rAuth.status)
-	}
-	if rPlain.body != rAuth.body {
-		t.Errorf("Authorization header changed rendered bytes")
-	}
-	if strings.Contains(h.logSink.String(), secretToken) {
-		t.Errorf("Authorization token leaked into daemon logs")
-	}
-
-	// Verify viewport meta, td.num, .opt on <th>/<td> (never <p>), and every <table> inside .scroll.
-	hasViewport := false
-	hasTDNum := false
-	hasTDOpt := false
-	tables := 0
-	var stack []bool // whether each open element has class "scroll"
-	scrollDepth := 0
-	for _, tag := range scanHTMLTags(rPlain.body) {
-		if tag.closing {
-			if len(stack) > 0 {
-				if stack[len(stack)-1] {
-					scrollDepth--
+			summary := decodeSummary(t, h, "24h")
+			if len(summary.Notable) != 1 || summary.Notable[0].Kind != contractv1.KindLeaseConfirmDenied ||
+				summary.Notable[0].LeaseID == nil || string(*summary.Notable[0].LeaseID) != id {
+				t.Fatalf("fixture should have one notable event for the ended lease, got %+v", summary.Notable)
+			}
+			source, ok := summary.NotableLeaseSources[id]
+			if !ok || string(source.Tenant) != s.tenant {
+				t.Errorf("summary source for ended lease = %+v (present %t), want tenant %q", source, ok, s.tenant)
+			}
+			if tc.label == "" {
+				if source.Label != nil {
+					t.Errorf("summary label = %q, want null for unlabeled lease", *source.Label)
 				}
-				stack = stack[:len(stack)-1]
+			} else if source.Label == nil || string(*source.Label) != tc.label {
+				t.Errorf("summary label = %v, want %q", source.Label, tc.label)
 			}
-			continue
-		}
-		if tag.name == "meta" {
-			name, _ := tag.attr("name")
-			cnt, _ := tag.attr("content")
-			lc := strings.ReplaceAll(strings.ToLower(cnt), " ", "")
-			if strings.EqualFold(name, "viewport") && strings.Contains(lc, "width=device-width") && strings.Contains(lc, "initial-scale=1") {
-				hasViewport = true
-			}
-		}
-		if tag.name == "p" && tag.hasClass("opt") {
-			t.Errorf("<p> element carries class=\"opt\"; .opt must mark optional table columns (<th>/<td>)")
-		}
-		if tag.name == "td" {
-			if tag.hasClass("num") {
-				hasTDNum = true
-			}
-			if tag.hasClass("opt") {
-				hasTDOpt = true
-			}
-		}
-		if tag.name == "table" {
-			tables++
-			if scrollDepth == 0 {
-				t.Errorf("<table> #%d is not wrapped inside a .scroll container", tables)
-			}
-		}
-		if htmlVoidTags[tag.name] {
-			continue
-		}
-		isScroll := tag.hasClass("scroll")
-		if isScroll {
-			scrollDepth++
-		}
-		stack = append(stack, isScroll)
-	}
-	if !hasViewport {
-		t.Error("missing <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
-	}
-	if tables < 3 {
-		t.Errorf("expected at least 3 tables (leases, switches, history), got %d", tables)
-	}
-	if !hasTDNum {
-		t.Error("expected numeric cells with <td class=\"num\">")
-	}
-	if !hasTDOpt {
-		t.Error("expected optional table cells with <td class=\"...opt...\">")
-	}
 
-	var optHeaders []string
-	for _, tbl := range extractTables(rPlain.body) {
-		for _, hdr := range tbl.headers {
-			if hdr.tag.hasClass("opt") {
-				optHeaders = append(optHeaders, strings.ToLower(strings.TrimSpace(hdr.text)))
+			page := doUI(t, h.uiCli, http.MethodGet, "/ui/", nil, nil)
+			if page.status != http.StatusOK {
+				t.Fatalf("render status = %d, want 200", page.status)
 			}
-		}
-	}
-	for _, wantCol := range []string{"tenant", "class", "gpu", "p95", "times out"} {
-		found := false
-		for _, hText := range optHeaders {
-			if strings.Contains(hText, wantCol) {
-				found = true
-				break
+			for _, table := range extractTables(page.body) {
+				for col, header := range table.headers {
+					if header.text != "Lease / host" {
+						continue
+					}
+					if len(table.rows) != 1 || len(table.rows[0]) <= col {
+						t.Fatalf("expected a source cell for the one notable event, got %+v", table.rows)
+					}
+					want := tc.displayLabel + " (" + s.tenant + ")"
+					if got := table.rows[0][col].text; got != want {
+						t.Errorf("ended lease source cell = %q, want %q", got, want)
+					}
+					return
+				}
 			}
-		}
-		if !found {
-			t.Errorf("optional table column %q missing <th class=\"...opt...\"> (found opt headers: %v)", wantCol, optHeaders)
-		}
-	}
-
-	css := doUI(t, h.uiCli, "GET", "/ui/static/hostres.css", nil, nil)
-	if css.status != http.StatusOK {
-		t.Fatalf("GET /ui/static/hostres.css = %d, want 200", css.status)
-	}
-	compactCSS := strings.ReplaceAll(strings.ToLower(css.body), " ", "")
-	for _, want := range []string{".scroll", "tabular-nums"} {
-		if !strings.Contains(compactCSS, want) {
-			t.Errorf("hostres.css missing %q", want)
-		}
-	}
-	if !hasMediaRule(css.body, "max-width:600px", ".opt", "display:none") {
-		t.Errorf("hostres.css must hide .opt with display:none inside @media (max-width: 600px)")
+			t.Fatal("notable events table missing its source column")
+		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/contractv1"
 )
 
@@ -43,7 +44,7 @@ func (h *harness) restoreDBus() map[string]any {
 	now := h.clk.Boot()
 	// Client retries may have advanced the clock since the daemon armed its retry.
 	h.clk.awaitTimerIn(h.t, 0, "", now, now+5*time.Second, "phase B retry with D-Bus down")
-	h.host.setDown(false)
+	h.host.SetDown(false)
 	h.clk.Advance(5 * time.Second)
 	return h.awaitPhaseB()
 }
@@ -73,7 +74,7 @@ func TestRecoveryReleasePreservesThrottleWarning(t *testing.T) {
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	before := h.maxEventSeq()
 	h.stop()
-	h.host.growMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
+	h.host.GrowMemEventsUnseen(slice, 1, 0, 0, int64(1024*mib))
 	h.restartDown(time.Second)
 
 	finish := beginRecoveryOperation(t, "release", func() reply { return h.release(f, id, "success") })
@@ -106,15 +107,15 @@ func TestRecoveryRevokeDiscardsReplacementCounters(t *testing.T) {
 	l := h.acquire(f, leaseReq("L", "work", 2, 0, "exclusive"))
 	id := str(t, l, "lease_id")
 	slice := h.placeIn(l, "old.scope")
-	h.host.setUsage(slice, usage{cpuUsec: 900, peak: 8192})
+	h.host.SetUsage(slice, fakehost.Usage{CPUUsec: 900, Peak: 8192})
 	ok2xx(t, h.release(f, id, "success"), "start draining")
 	wantState(t, h.getLease(f, id), "draining", "client_release")
 
 	h.stop()
-	h.host.removeSlice(slice)
+	h.host.RemoveSlice(slice)
 	// Keep the replacement populated so phase B verifies it and leaves the lease draining.
-	h.host.placeUnit(slice, "replacement.scope")
-	h.host.setUsage(slice, usage{cpuUsec: 51, peak: 1024})
+	h.host.PlaceUnit(slice, "replacement.scope")
+	h.host.SetUsage(slice, fakehost.Usage{CPUUsec: 51, Peak: 1024})
 	h.restartDown(time.Second)
 
 	finish := beginRecoveryOperation(t, "revoke", func() reply { return h.revoke(id) })
@@ -124,7 +125,7 @@ func TestRecoveryRevokeDiscardsReplacementCounters(t *testing.T) {
 	ok2xx(t, r, "revoke after recovery")
 	wantState(t, r.obj, "draining", "client_release")
 	h.wantCapacityCharge(2, 0, id)
-	h.host.unitExits(slice, "replacement.scope")
+	h.host.UnitExits(slice, "replacement.scope")
 	wantState(t, h.awaitState(f, id, "revoked"), "revoked", "operator_revoke")
 	h.wantCapacityCharge(0, 0, nil)
 	v := checkTerminalEvent(t, h, f, id, "lease_revoked", "draining")
@@ -139,22 +140,22 @@ func TestPhaseADeadPeerReceiptHonorsCountersLost(t *testing.T) {
 	epoch := h.dbInt("SELECT max(epoch) FROM daemon_starts")
 	const pid, ticks = 3301, 777
 	p := insertPeerSession(t, h, epoch, "0193a5c0-0000-7000-8000-000000003301", pid, ticks)
-	h.host.setPid(pid, ticks)
+	h.host.SetPid(pid, ticks)
 	h.start()
 
 	l := h.acquire(p, leaseReq("L", "work", 1, 0, "none"))
 	id, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	h.host.setUsage(slice, usage{cpuUsec: 900, peak: 8192})
-	mark := h.host.mark()
-	h.host.removeSlice(slice)
-	h.host.awaitCall(t, mark, "StartTransientUnit", slice, true)
+	h.host.SetUsage(slice, fakehost.Usage{CPUUsec: 900, Peak: 8192})
+	mark := h.host.Mark()
+	h.host.RemoveSlice(slice)
+	h.host.AwaitCall(t, mark, "StartTransientUnit", slice, true)
 	h.awaitVerified(id)
 	if n := h.dbInt("SELECT counters_lost FROM leases WHERE id = ?", id); n != 1 {
 		t.Fatalf("fixture did not persist counters_lost after recreation, got %d", n)
 	}
-	h.host.setUsage(slice, usage{cpuUsec: 51, peak: 1024})
+	h.host.SetUsage(slice, fakehost.Usage{CPUUsec: 51, Peak: 1024})
 	h.stop()
-	h.host.exitProcess(pid)
+	h.host.ExitProcess(pid)
 	h.restartDown(time.Second)
 	h.wantLeaseDuringRecovery(id, "granted")
 	if n := h.dbInt("SELECT count(*) FROM pragma_table_info('sessions') WHERE name = 'pending_end_reason'"); n == 0 {
@@ -209,10 +210,10 @@ func TestRecoveryGatesSessionCloseAndTTL(t *testing.T) {
 	}
 }
 
-func waitCgroupRead(t *testing.T, gate *cgroupReadGate) {
+func waitCgroupRead(t *testing.T, gate *fakehost.ReadGate) {
 	t.Helper()
 	select {
-	case <-gate.entered:
+	case <-gate.Entered:
 	case <-time.After(livenessLimit):
 		t.Fatal("the daemon did not read the gated cgroup file")
 	}
@@ -224,16 +225,16 @@ func cancelPreparingLease(t *testing.T, h *harness, v sess, memMiB int) (id, sli
 	inspection := make(chan struct{})
 	resume = sync.OnceFunc(func() { close(inspection) })
 	t.Cleanup(resume)
-	h.host.queuePlan(jobPlan{inspectGate: inspection})
-	mark := h.host.mark()
+	h.host.QueuePlan(fakehost.JobPlan{InspectGate: inspection})
+	mark := h.host.Mark()
 	sub := h.submitAsync(v, leaseReq("L", "work", 4, memMiB, "exclusive"))
 	id, call := h.startedPrep(mark, v, "L", "work")
-	h.host.awaitCall(t, call.seq, "GetUnitProperties", call.unit, false)
+	h.host.AwaitCall(t, call.Seq, "GetUnitProperties", call.Unit, false)
 	h.wantCapacityCharge(4, int64(memMiB), id)
 	r := h.release(v, id, "abandoned")
 	ok2xx(t, r, "cancel preparing lease")
 	wantState(t, h.getLease(v, id), "cancelled", "client_cancel")
-	return id, call.unit, sub, resume
+	return id, call.Unit, sub, resume
 }
 
 // Review 0014 exotic blocker: a cancelled preparation retains ownership across detached
@@ -243,8 +244,8 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 		h := newHarness(t)
 		v, g := h.open("client-c", 600), h.open("client-b", 600)
 		id, slice, sub, resumePrep := cancelPreparingLease(t, h, v, 0)
-		h.host.placeUnitUnseen(slice, "stray.scope")
-		mark, before := h.host.mark(), h.maxEventSeq()
+		h.host.PlaceUnitUnseen(slice, "stray.scope")
+		mark, before := h.host.Mark(), h.maxEventSeq()
 		retained := h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ? AND lease_id = ?", slice, id) == 1
 		if !retained {
 			t.Error("preparation ownership disappeared before detached cleanup verified the slice")
@@ -261,7 +262,7 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 				t.Error("detached cleanup did not replace the preparation with a durable charged orphan")
 			}
 		}
-		if n := len(h.host.callsSince(mark, "StopUnit", slice)); n != 0 {
+		if n := len(h.host.CallsSince(mark, "StopUnit", slice)); n != 0 {
 			t.Errorf("StopUnit called %d times for populated slice", n)
 		}
 
@@ -285,15 +286,15 @@ func TestAbortedPreparationKeepsDurableOwnership(t *testing.T) {
 		stopGate := make(chan struct{})
 		resumeStop := sync.OnceFunc(func() { close(stopGate) })
 		defer resumeStop()
-		h.host.setPlan(slice, jobPlan{stopGate: stopGate})
-		mark := h.host.mark()
+		h.host.SetPlan(slice, fakehost.JobPlan{StopGate: stopGate})
+		mark := h.host.Mark()
 		resumePrep()
-		h.host.awaitCall(t, mark, "StopUnit", slice, false)
+		h.host.AwaitCall(t, mark, "StopUnit", slice, false)
 		if n := h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ? AND lease_id = ?", slice, id); n != 1 {
 			t.Errorf("preparation ownership during StopUnit = %d, want 1 until stop completes", n)
 		}
 		resumeStop()
-		h.host.awaitStopped(t, mark, slice)
+		h.host.AwaitStopped(t, mark, slice)
 		wantState(t, recv(t, sub, "submit cancelled preparation").obj, "cancelled", "client_cancel")
 		eventually(t, "preparation ownership cleared after stop", func() bool {
 			return h.dbInt("SELECT count(*) FROM slice_preparations WHERE unit = ?", slice) == 0
@@ -330,18 +331,18 @@ func (h *harness) wantCapacityCharge(cpu, mem int64, holder any) {
 func TestChargeViewsIncludePersistedPreparationDuringRecovery(t *testing.T) {
 	h := newHarness(t)
 	v := h.open("client-c", 600)
-	h.host.setFailSet(true)
+	h.host.SetFailSet(true)
 	stopGate := make(chan struct{})
 	resumeStop := sync.OnceFunc(func() { close(stopGate) })
 	defer resumeStop()
-	h.host.queuePlan(jobPlan{wrongProps: true, stopGate: stopGate})
-	mark := h.host.mark()
+	h.host.QueuePlan(fakehost.JobPlan{WrongProps: true, StopGate: stopGate})
+	mark := h.host.Mark()
 	r := h.submit(v, leaseReq("L", "work", 4, 1024, "exclusive", "wait_timeout_s", 0))
 	ok2xx(t, r, "submit")
 	wantState(t, r.obj, "timed_out", "wait_timeout")
 	id := str(t, r.obj, "lease_id")
 	slice := leaseSlice("work", id)
-	h.host.awaitCall(t, mark, "StopUnit", slice, false)
+	h.host.AwaitCall(t, mark, "StopUnit", slice, false)
 	h.restartDown(time.Second)
 
 	h.wantCapacityCharge(4, 1024, id)
@@ -364,7 +365,7 @@ func TestChargeViewsIncludeRecoveredGPUOrphan(t *testing.T) {
 	wantReason(t, primary(t, next), "gpu_held", "gpu", 1, id)
 	h.wantCapacityCharge(4, 0, id)
 
-	h.host.unitExits(slice, "stray.scope")
+	h.host.UnitExits(slice, "stray.scope")
 	h.restart(time.Second)
 	nextID := str(t, next, "lease_id")
 	h.awaitState(g, nextID, "granted")
@@ -374,15 +375,15 @@ func TestChargeViewsIncludeRecoveredGPUOrphan(t *testing.T) {
 func TestPreparationRetryDeadlineSurvivesRestart(t *testing.T) {
 	h := newHarness(t)
 	v := h.open("client-c", 600)
-	h.host.queuePlan(jobPlan{noUnit: true})
-	mark := h.host.mark()
+	h.host.QueuePlan(fakehost.JobPlan{NoUnit: true})
+	mark := h.host.Mark()
 	r := h.submit(v, leaseReq("L", "work", 4, 0, "none"))
 	ok2xx(t, r, "failed preparation submit")
 	wantState(t, r.obj, "queued", "")
 	wantReason(t, primary(t, r.obj), "enforcement_unavailable", "", 0)
 	id := str(t, r.obj, "lease_id")
 	slice := leaseSlice("work", id)
-	first := h.host.awaitCall(t, mark, "StartTransientUnit", slice, true)
+	first := h.host.AwaitCall(t, mark, "StartTransientUnit", slice, true)
 	deadline := h.clk.Boot() + 5*time.Second
 	h.restart(2 * time.Second)
 	h.clk.Advance(3*time.Second - time.Millisecond)
@@ -394,9 +395,9 @@ func TestPreparationRetryDeadlineSurvivesRestart(t *testing.T) {
 	}
 
 	h.clk.Advance(time.Millisecond)
-	retry := h.host.awaitCall(t, first.seq, "StartTransientUnit", slice, true)
-	if retry.at != deadline {
-		t.Fatalf("retry started at %v, want original deadline %v", retry.at, deadline)
+	retry := h.host.AwaitCall(t, first.Seq, "StartTransientUnit", slice, true)
+	if retry.At != deadline {
+		t.Fatalf("retry started at %v, want original deadline %v", retry.At, deadline)
 	}
 	h.awaitState(v, id, "granted")
 }

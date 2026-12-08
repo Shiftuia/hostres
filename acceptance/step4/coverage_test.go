@@ -9,6 +9,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 )
 
 func sprintf(format string, a ...any) string { return fmt.Sprintf(format, a...) }
@@ -43,11 +45,11 @@ func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 	g := h.acquire(f, leaseReq("G", "prod", 2, 0, "exclusive")) // a charged GPU lease
 	n := h.acquire(f, leaseReq("N", "work", 1, 0, "none"))      // a charged lease without the GPU
 	G, gSlice, nSlice := str(t, g, "lease_id"), str(t, g, "grant", "slice"), str(t, n, "grant", "slice")
-	ffmpeg := cgRoot + "/app.slice/ffmpeg.service"
-	h.host.addGPUHolder(4100, "ffmpeg", ffmpeg, 1000, 4096, false)                                      // unleased
-	h.host.addGPUHolder(4200, "render", sliceCgroup(gSlice)+"/hs-render-4200.scope", 5000, 8192, false) // in G's slice
-	h.host.addGPUHolder(4300, "python3", sliceCgroup(nSlice)+"/client-a-n.service", 0, 1024, false)     // lease without GPU
-	h.host.addGPUHolder(4400, "Xorg", "/system.slice/display-manager.service", 0, 0, true)              // another uid
+	ffmpeg := fakehost.CgRoot + "/app.slice/ffmpeg.service"
+	h.host.AddGPUHolder(4100, "ffmpeg", ffmpeg, 1000, 4096, false)                                      // unleased
+	h.host.AddGPUHolder(4200, "render", sliceCgroup(gSlice)+"/hs-render-4200.scope", 5000, 8192, false) // in G's slice
+	h.host.AddGPUHolder(4300, "python3", sliceCgroup(nSlice)+"/client-a-n.service", 0, 1024, false)     // lease without GPU
+	h.host.AddGPUHolder(4400, "Xorg", "/system.slice/display-manager.service", 0, 0, true)              // another uid
 	before := h.maxEventSeq()
 
 	h.clk.Advance(30 * time.Second)
@@ -78,11 +80,11 @@ func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 	}
 
 	// They never block a grant: with G gone, a new GPU lease is granted beside both unleased holders.
-	h.host.exitProcess(4200)
+	h.host.ExitProcess(4200)
 	ok2xx(t, h.release(f, G, "success"), "release G")
 	h.acquire(f, leaseReq("G2", "prod", 1, 0, "exclusive"))
 
-	h.host.setEngine(4100, 9000, 4096) // engine time grows: active
+	h.host.SetEngine(4100, 9000, 4096) // engine time grows: active
 	mark := h.maxEventSeq()
 	h.clk.Advance(30 * time.Second)
 	unleased = list(t, h.status(), "capacity", "gpu", "scan", "unleased")
@@ -94,8 +96,8 @@ func TestGPUScanReportsUnleasedHolders(t *testing.T) {
 		t.Fatalf("%d more gpu_unleased_detected for the same holders, want none", n)
 	}
 
-	h.host.exitProcess(4100)
-	h.host.exitProcess(4300)
+	h.host.ExitProcess(4100)
+	h.host.ExitProcess(4300)
 	h.clk.Advance(30 * time.Second)
 	if u := list(t, h.status(), "capacity", "gpu", "scan", "unleased"); len(u) != 0 {
 		t.Fatalf("unleased %s after both holders exited, want none", dump(u))
@@ -114,7 +116,7 @@ func TestMemThrottledOnce(t *testing.T) {
 	l := h.acquire(f, leaseReq("L", "work", 2, 1024, "none"))
 	L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
 	before := h.maxEventSeq()
-	h.host.bumpMemEvents(slice, 3, 0, 0, int64(1100*mib))
+	h.host.BumpMemEvents(slice, 3, 0, 0, int64(1100*mib))
 	ev := h.waitEvent(before, "lease_mem_throttled for L", func(e map[string]any) bool {
 		return e["kind"] == "lease_mem_throttled" && e["lease_id"] == L
 	})
@@ -123,7 +125,7 @@ func TestMemThrottledOnce(t *testing.T) {
 		num(t, p, "mem_oom_kills") != 0 || num(t, p, "mem_high_mib") != 1024 || num(t, p, "mem_current_bytes") != int64(1100*mib) {
 		t.Fatalf("lease_mem_throttled %s, want a warning with the slice's counters, declared 1024 MiB, and memory.current", dump(ev))
 	}
-	h.host.bumpMemEvents(slice, 9, 2, 0, int64(1200*mib))
+	h.host.BumpMemEvents(slice, 9, 2, 0, int64(1200*mib))
 	h.status() // the second growth is handled before this call (pinned rule 4)
 	if n := len(eventsOf(h.eventsSince(before), "lease_mem_throttled", L)); n != 1 {
 		t.Fatalf("%d lease_mem_throttled for L, want exactly one", n)
@@ -132,7 +134,7 @@ func TestMemThrottledOnce(t *testing.T) {
 
 	l2 := h.acquire(f, leaseReq("L2", "work", 1, 512, "none")) // max alone counts too
 	L2 := str(t, l2, "lease_id")
-	h.host.bumpMemEvents(str(t, l2, "grant", "slice"), 0, 1, 0, int64(512*mib))
+	h.host.BumpMemEvents(str(t, l2, "grant", "slice"), 0, 1, 0, int64(512*mib))
 	h.waitEvent(before, "lease_mem_throttled for L2", func(e map[string]any) bool {
 		return e["kind"] == "lease_mem_throttled" && e["lease_id"] == L2
 	})
@@ -178,7 +180,7 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 		f := h.open("client-a", 600)
 		before := h.maxEventSeq()
 		L, slice, drained := drain(t, h, f)
-		mark := h.host.mark()
+		mark := h.host.Mark()
 		h.clk.Advance(299 * time.Second)
 		if n := len(zombies(h, before, L)); n != 0 {
 			t.Fatalf("%d lease_zombie before drain_alert_s (300 s)", n)
@@ -196,7 +198,7 @@ func TestDrainAndHoldAlerts(t *testing.T) {
 			t.Fatalf("%d lease_zombie after twice drain_alert_s, want exactly one", n)
 		}
 		wantState(t, h.getLease(f, L), "draining", "client_release")
-		if cs := h.host.callsSince(mark, "StopUnit", slice); len(cs) != 0 {
+		if cs := h.host.CallsSince(mark, "StopUnit", slice); len(cs) != 0 {
 			t.Fatal("the zombie's slice was stopped")
 		}
 	})
@@ -265,10 +267,10 @@ func TestPhaseBSliceRule(t *testing.T) {
 	before := h.maxEventSeq()
 
 	h.stop()
-	h.host.removeSlice(mSlice) // M is granted, its slice gone
-	h.host.createSlice(orphanEmpty, 100, unset, unset)
-	h.host.placeUnit(orphanFull, "stray.service")
-	mark := h.host.mark()
+	h.host.RemoveSlice(mSlice) // M is granted, its slice gone
+	h.host.CreateSlice(orphanEmpty, 100, fakehost.Unset, fakehost.Unset)
+	h.host.PlaceUnit(orphanFull, "stray.service")
+	mark := h.host.Mark()
 	h.clk.Advance(2 * time.Second)
 	h.start()
 
@@ -283,16 +285,16 @@ func TestPhaseBSliceRule(t *testing.T) {
 		}
 	}
 	created := false
-	for _, c := range h.host.callsSince(mark, "StartTransientUnit", mSlice) {
-		created = created || (c.done && c.err == nil)
+	for _, c := range h.host.CallsSince(mark, "StartTransientUnit", mSlice) {
+		created = created || (c.Done && c.Err == nil)
 	}
-	if u, ok := h.host.unitProps(mSlice); !created || !ok || u.cpuWeight != 100 {
+	if u, ok := h.host.UnitProps(mSlice); !created || !ok || u.CPUWeight != 100 {
 		t.Fatalf("M's missing slice: re-created %v, props %+v; want a fresh StartTransientUnit with CPUWeight 100", created, u)
 	}
-	h.host.awaitStopped(t, mark, orphanEmpty)
+	h.host.AwaitStopped(t, mark, orphanEmpty)
 	stopped := []string{kSlice, mSlice, dSlice, orphanFull, "res.slice", "res-interactive.slice", "res-prod.slice", "res-work.slice", "res-bg.slice"}
 	for _, s := range stopped {
-		if cs := h.host.callsSince(mark, "StopUnit", s); len(cs) != 0 {
+		if cs := h.host.CallsSince(mark, "StopUnit", s); len(cs) != 0 {
 			t.Fatalf("phase B stopped %s", s)
 		}
 	}
@@ -310,9 +312,9 @@ func TestPhaseBSliceRule(t *testing.T) {
 		t.Fatalf("status.unleased_slices %v, want [%s]", listed, orphanFull)
 	}
 
-	u := usage{cpuUsec: 42, peak: 7 << 20}
-	h.host.setUsage(dSlice, u)
-	h.host.unitExits(dSlice, "client-a-D.service") // the watch re-armed by phase B ends D
+	u := fakehost.Usage{CPUUsec: 42, Peak: 7 << 20}
+	h.host.SetUsage(dSlice, u)
+	h.host.UnitExits(dSlice, "client-a-D.service") // the watch re-armed by phase B ends D
 	measuredUsage(t, h.awaitState(f, D, "released")["usage"], u)
 }
 
@@ -323,10 +325,10 @@ func TestLiveReconcileOrphans(t *testing.T) {
 	f := h.open("client-a", 600)
 	l := h.acquire(f, leaseReq("L", "work", 1, 0, "none"))
 	L, slice := str(t, l, "lease_id"), str(t, l, "grant", "slice")
-	mark := h.host.mark()
+	mark := h.host.Mark()
 	ok2xx(t, h.release(f, L, "success"), "release L")
-	h.host.awaitStopped(t, mark, slice)
-	h.host.placeUnit(slice, "client-a-late.service")
+	h.host.AwaitStopped(t, mark, slice)
+	h.host.PlaceUnit(slice, "client-a-late.service")
 	before := h.maxEventSeq()
 	tenMinutes := func() {
 		for range 2 {
@@ -338,10 +340,10 @@ func TestLiveReconcileOrphans(t *testing.T) {
 	h.waitEvent(before, "orphan_slice for the re-created slice", func(e map[string]any) bool {
 		return e["kind"] == "orphan_slice" && get(e, "payload", "unit") == slice
 	})
-	mark = h.host.mark()
-	h.host.unitExits(slice, "client-a-late.service")
+	mark = h.host.Mark()
+	h.host.UnitExits(slice, "client-a-late.service")
 	tenMinutes()
-	h.host.awaitStopped(t, mark, slice)
+	h.host.AwaitStopped(t, mark, slice)
 	eventually(t, "the stopped orphan leaves status.unleased_slices", func() bool {
 		for _, u := range list(t, h.status(), "unleased_slices") {
 			if u["unit"] == slice {
@@ -360,7 +362,7 @@ func TestManagerRestartReset(t *testing.T) {
 		name  string
 		pid   int
 		ticks int64
-	}{{"new pid", 1301, 5500}, {"same pid, new start ticks", mgrPID, 5600}} {
+	}{{"new pid", 1301, 5500}, {"same pid, new start ticks", fakehost.MgrPID, 5600}} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			f := h.open("client-a", 600)
@@ -377,17 +379,17 @@ func TestManagerRestartReset(t *testing.T) {
 			starts := h.dbInt("SELECT count(*) FROM daemon_starts")
 
 			h.stop()
-			h.host.restartManager(c.pid, c.ticks)
+			h.host.RestartManager(c.pid, c.ticks)
 			h.clk.Advance(10 * time.Second)
 			resetWall := h.clk.Wall()
-			mark := h.host.mark()
+			mark := h.host.Mark()
 			h.start()
 
 			if n := h.dbInt("SELECT count(*) FROM daemon_starts"); n != starts+1 {
 				t.Fatalf("daemon_starts %d → %d", starts, n)
 			}
 			row := "SELECT %s FROM daemon_starts ORDER BY epoch DESC LIMIT 1"
-			if h.dbString(sprintf(row, "reset_cause")) != "manager_restarted" || h.dbString(sprintf(row, "boot_id")) != bootID1 ||
+			if h.dbString(sprintf(row, "reset_cause")) != "manager_restarted" || h.dbString(sprintf(row, "boot_id")) != fakehost.BootID1 ||
 				h.dbInt(sprintf(row, "manager_pid")) != int64(c.pid) || h.dbInt(sprintf(row, "manager_start_ticks")) != c.ticks {
 				t.Fatal("daemon_starts: want reset_cause manager_restarted, the same boot id and the new manager identity")
 			}
@@ -409,13 +411,13 @@ func TestManagerRestartReset(t *testing.T) {
 				t.Fatalf("reset receipt wall_ms %d, want the boot-clock hold time %d (same boot)", w, want)
 			}
 			wantState(t, h.getLease(g, Q), "cancelled", "host_reboot")
-			if cs := h.host.callsSince(mark, "", slice); len(cs) != 0 {
+			if cs := h.host.CallsSince(mark, "", slice); len(cs) != 0 {
 				t.Fatalf("D-Bus calls for a lease ended by the reset: %v", opsOn(cs))
 			}
-			if rs := h.host.cgReadsSince(mark, leaseHex(L)); len(rs) != 0 {
+			if rs := h.host.CgReadsSince(mark, leaseHex(L)); len(rs) != 0 {
 				t.Fatalf("cgroupfs reads for a lease ended by the reset: %v", rs)
 			}
-			if _, ok := h.host.unitProps("res.slice"); !ok {
+			if _, ok := h.host.UnitProps("res.slice"); !ok {
 				t.Fatal("phase B did not re-create res.slice on the new manager")
 			}
 		})

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shiftuia/hostres/acceptance/fakehost"
 	"github.com/Shiftuia/hostres/cli"
 	"github.com/Shiftuia/hostres/store"
 )
@@ -89,8 +90,8 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 	h := newHarness(t)
 	for name, w := range map[string]uint64{"res.slice": 400, "res-interactive.slice": 1000, "res-prod.slice": 300,
 		"res-work.slice": 100, "res-bg.slice": 0} { // bg: CPUWeight=idle, which D-Bus carries as 0
-		u, ok := h.host.unitProps(name)
-		if !ok || u.cpuWeight != w {
+		u, ok := h.host.UnitProps(name)
+		if !ok || u.CPUWeight != w {
 			t.Fatalf("class slice %s: %+v (present %v), want CPUWeight %d", name, u, ok, w)
 		}
 	}
@@ -122,9 +123,9 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 	}{
 		{"prod", 4, 12288, "exclusive", 400, 18432 * mib, "4"},
 		{"work", 0, 1001, "none", 100, 1502 * mib, "1"},
-		{"bg", 1, 0, "none", 100, unset, "1"},
+		{"bg", 1, 0, "none", 100, fakehost.Unset, "1"},
 	} {
-		mark := h.host.mark()
+		mark := h.host.Mark()
 		r := h.submit(f, leaseReq("shape-"+c.class, c.class, c.cpu, c.mem, c.gpu))
 		if r.status != http.StatusCreated || r.obj["state"] != "granted" {
 			t.Fatalf("submit that fits: %v, want 201 granted after its preparation (README pinned rule 3)", r)
@@ -147,23 +148,23 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 		if c.mem == 0 && (g["mem_high_mib"] != nil || g["mem_max_mib"] != nil) {
 			t.Fatalf("mem_mib 0: memory limits must be null: %s", dump(g))
 		}
-		starts := h.host.callsSince(mark, "StartTransientUnit", slice)
+		starts := h.host.CallsSince(mark, "StartTransientUnit", slice)
 		if len(starts) != 1 {
 			t.Fatalf("StartTransientUnit calls for %s = %d, want one", slice, len(starts))
 		}
-		if got, sent := starts[0].props["MemoryHigh"]; sent && got != unset {
+		if got, sent := starts[0].Props["MemoryHigh"]; sent && got != fakehost.Unset {
 			t.Errorf("%s StartTransientUnit MemoryHigh = %v (%T), want omitted or D-Bus uint64 infinity", slice, got, got)
 		}
-		u, ok := h.host.unitProps(slice)
-		if !ok || u.cpuWeight != uint64(c.weight) || u.memHigh != unset || u.memMax != c.memMax || u.memSwapMax != 0 {
+		u, ok := h.host.UnitProps(slice)
+		if !ok || u.CPUWeight != uint64(c.weight) || u.MemoryHigh != fakehost.Unset || u.MemoryMax != c.memMax || u.MemorySwapMax != 0 {
 			t.Errorf("slice %s on the user manager: %+v, want CPUWeight %d, MemoryHigh=infinity, MemoryMax=%d, MemorySwapMax=0", slice, u, c.weight, c.memMax)
 		}
 		maxFile := "max"
-		if c.memMax != unset {
+		if c.memMax != fakehost.Unset {
 			maxFile = strconv.FormatUint(c.memMax, 10)
 		}
 		for file, want := range map[string]string{"memory.high": "max", "memory.max": maxFile, "memory.swap.max": "0"} {
-			if got := h.host.cgroupFile(slice, file); got != want {
+			if got := h.host.CgroupFile(slice, file); got != want {
 				t.Errorf("%s %s = %q, want %q", slice, file, got, want)
 			}
 		}
@@ -178,32 +179,24 @@ func TestCgroupGrantAndSliceShape(t *testing.T) {
 // INV-9
 func TestSeamRuleHook(t *testing.T) {
 	h := newHarness(t)
-	h.host.mu.Lock()
-	h.host.selfTest = true
-	h.host.mu.Unlock()
-	defer func() {
-		h.host.mu.Lock()
-		h.host.selfTest, h.host.violations = false, nil
-		h.host.mu.Unlock()
-	}()
+	h.host.SetSelfTest(true)
+	defer h.host.SetSelfTest(false)
 	ctx := context.Background()
-	if _, err := (procFS{h.host}).Open("meminfo"); err != nil {
+	if _, err := h.host.ProcFS().Open("meminfo"); err != nil {
 		t.Fatal(err)
 	}
 	err := h.st.Write(ctx, func(store.Tx) error {
-		_, _ = (procFS{h.host}).Open("meminfo")
-		_, _ = (procFS{h.host}).Open(strconv.Itoa(selfPID) + "/cgroup") // unpinned
-		_, _ = (cgroupFS{h.host}).Open("init.scope/cgroup.procs")
-		_, _ = (fakeSystemd{h.host}).ListUnits(ctx)
-		_, _, _ = (fakePidWatcher{h.host}).Open(mgrPID, mgrTicks)
+		_, _ = h.host.ProcFS().Open("meminfo")
+		_, _ = h.host.ProcFS().Open(strconv.Itoa(fakehost.SelfPID) + "/cgroup") // unpinned
+		_, _ = h.host.CgroupFS().Open("init.scope/cgroup.procs")
+		_, _ = h.host.Systemd().ListUnits(ctx)
+		_, _, _ = h.host.PidWatcher().Open(fakehost.MgrPID, fakehost.MgrTicks)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.host.mu.Lock()
-	v := append([]string(nil), h.host.violations...)
-	h.host.mu.Unlock()
+	v := h.host.Violations()
 	if len(v) != 3 || !strings.HasPrefix(v[0], "ProcFS.") || !strings.HasPrefix(v[1], "Systemd.") || !strings.HasPrefix(v[2], "PidWatcher.") {
 		t.Fatalf("violations %v: want only ProcFS, Systemd and PidWatcher inside the transaction", v)
 	}
@@ -218,29 +211,27 @@ func TestLeaseLifecyclePortBoundaries(t *testing.T) {
 	l := h.acquire(f, leaseReq("L", "work", 2, 512, "none"))
 	L := str(t, l, "lease_id")
 	slice := h.placeIn(l, "client-a-run.service")
-	callerReads := h.host.countProcReads(strconv.Itoa(selfPID) + "/cgroup")
+	callerReads := h.host.CountProcReads(strconv.Itoa(fakehost.SelfPID) + "/cgroup")
 	if code, _ := h.runExec(grantEnv(t, l, ""), "cli"); code != 0 {
 		t.Fatalf("confirm: exit %d", code)
 	}
-	if h.host.countProcReads(strconv.Itoa(selfPID)+"/cgroup") <= callerReads {
+	if h.host.CountProcReads(strconv.Itoa(fakehost.SelfPID)+"/cgroup") <= callerReads {
 		t.Fatal("the confirm did not read the caller's cgroup from ProcFS")
 	}
 	if r := h.release(f, L, "success"); r.obj["state"] != "draining" {
 		t.Fatalf("release: %v", r)
 	}
-	mark := h.host.mark()
-	h.host.unitExits(slice, "client-a-run.service")
+	mark := h.host.Mark()
+	h.host.UnitExits(slice, "client-a-run.service")
 	h.awaitState(f, L, "released")
-	if len(h.host.cgReadsSince(mark, slicePath(slice)+"/memory.peak")) != 1 {
+	if len(h.host.CgReadsSince(mark, fakehost.SlicePath(slice)+"/memory.peak")) != 1 {
 		t.Fatal("the receipt was not read from CgroupFS once")
 	}
 	h.restart(time.Second)
-	if len(h.host.callsSince(mark, "ListUnits", "")) == 0 {
+	if len(h.host.CallsSince(mark, "ListUnits", "")) == 0 {
 		t.Fatal("phase B did not list units through the Systemd port")
 	}
-	h.host.mu.Lock()
-	v := append([]string(nil), h.host.violations...)
-	h.host.mu.Unlock()
+	v := h.host.Violations()
 	if len(v) != 0 {
 		t.Fatalf("port calls inside write transactions: %v", v)
 	}
