@@ -302,6 +302,10 @@ func (m *miniCgroupHost) ResetFailedUnit(_ context.Context, name string) error {
 	return fmt.Errorf("org.freedesktop.systemd1.NoSuchUnit: %s", name)
 }
 
+func (m *miniCgroupHost) KillUnit(_ context.Context, name, _ string, _ int32) error {
+	return fmt.Errorf("org.freedesktop.systemd1.NoSuchUnit: %s", name)
+}
+
 func (m *miniCgroupHost) ListUnits(_ context.Context) ([]UnitStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

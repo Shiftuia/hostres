@@ -138,7 +138,7 @@ A drain past `drain_alert_s` (300) SHALL raise one `lease_zombie`, and a hold pa
 - **THEN** it gets `401 unauthorized`
 
 ### Requirement: Strays end with their lease
-In cgroup mode after `reclaim_done`, the daemon SHALL stop every unit in the slice of a lease still `draining` `stray_grace_s` after its drain began, or after a start it survived, so that the lease ends by the drain rule.
+In cgroup mode after `reclaim_done`, the daemon SHALL stop every unit in the slice of a lease still `draining` `stray_grace_s` after its drain began, or after a start it survived, and SHALL kill with one `KillUnit(all, SIGKILL)` a unit that reads `inactive` or `failed` while its cgroup holds processes, so that the lease ends by the drain rule.
 
 #### Scenario: S-16 scope run strays (TestStraysOfAScopeRunAreStopped)
 - **WHEN** a `--scope` run's command exits leaving a `setsid` child
@@ -175,3 +175,24 @@ In cgroup mode after `reclaim_done`, the daemon SHALL stop every unit in the sli
 - **WHEN** a stray unit is still `deactivating` 10 s after the call
 - **THEN** it is no failure and gets no second `StopUnit`
 - **AND** systemd kills what is left at its stop timeout and the drain rule ends the lease
+
+#### Scenario: S-16 stopped unit strays (TestStraysOfAStoppedUnitAreKilled)
+- **WHEN** a draining lease's client unit reads `inactive` or `failed` while its cgroup still holds processes
+- **THEN** not before `stray_grace_s` one `strays_killed` warning commits and the unit gets one `KillUnit(all, SIGKILL)`, no `StopUnit`
+- **AND** the lease ends `released` with usage, its charge freed
+
+#### Scenario: S-16 stopped unit strays of a revoke (TestRevokeKillsStraysOfAStoppedUnit)
+- **WHEN** such a drain is revoked
+- **THEN** the same kill applies and the lease ends `revoked(operator_revoke)`
+
+#### Scenario: S-16 kill fails (TestStrayKillFailureIsLoud)
+- **WHEN** the `KillUnit` fails
+- **THEN** one `enforcement_error {operation: stop_unit}` with the lease's `lease_id` is raised per start, the lease stays `draining` charged and the 10 s pass retries
+
+#### Scenario: S-16 kill leaves survivors (TestKillSurvivorKeepsTheLeaseDraining)
+- **WHEN** the kill succeeds but a process survives it
+- **THEN** the lease stays `draining` charged until the slice is empty
+
+#### Scenario: S-16 real stopped unit (TestRealStraysOfAStoppedUnitAreKilled)
+- **WHEN** a real `KillMode=process` unit leaves a child and the lease is released
+- **THEN** the child is killed after `stray_grace_s` and the lease ends `released` with usage

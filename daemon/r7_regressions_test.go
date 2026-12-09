@@ -588,6 +588,9 @@ func (s *inactiveListingSystemd) GetUnitProperties(ctx context.Context, name str
 func (s *inactiveListingSystemd) ResetFailedUnit(ctx context.Context, name string) error {
 	return s.base.ResetFailedUnit(ctx, name)
 }
+func (s *inactiveListingSystemd) KillUnit(ctx context.Context, name, whom string, signal int32) error {
+	return s.base.KillUnit(ctx, name, whom, signal)
+}
 func (s *inactiveListingSystemd) ListUnits(ctx context.Context) ([]UnitStatus, error) {
 	units, err := s.base.ListUnits(ctx)
 	if err != nil {

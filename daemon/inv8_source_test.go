@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,9 +15,11 @@ import (
 // process, never names CPUQuota and never runs sudo. The CLI package may
 // signal the workload it launched, so it is not scanned. The one way the
 // daemon ends client processes is the user manager's StopUnit of a draining
-// lease's units after stray_grace_s; behaviour tests show a granted lease is
-// never stopped and a drain only after its grace, and this check covers the
-// rest of the rule at its source.
+// lease's units after stray_grace_s, and KillUnit of one that reads stopped
+// with its cgroup still populated; KillUnit may appear only in the port, its
+// adapter and the stray stop. Behaviour tests show a granted lease is never
+// stopped or killed and a drain only after its grace, and this check covers
+// the rest of the rule at its source.
 // INV-8
 // S-16
 func TestDaemonSourceNeverSignalsFreezesOrSetsQuota(t *testing.T) {
@@ -24,6 +27,7 @@ func TestDaemonSourceNeverSignalsFreezesOrSetsQuota(t *testing.T) {
 		"CPUQuota", ".Kill(", ".Signal(", "Tgkill", "PidfdSendSignal", "KillUnit", "FreezeUnit",
 		"cgroup.freeze", "cgroup.kill", "sudo", `"kill"`,
 	}
+	killUnitFiles := []string{"ports.go", "strays.go", "systemd.go"}
 	scanned := 0
 	for _, dir := range []string{".", "../adapters", "../store", "../policy", "../db", "../cmd/hostres"} {
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -40,6 +44,9 @@ func TestDaemonSourceNeverSignalsFreezesOrSetsQuota(t *testing.T) {
 			scanned++
 			src := withoutLivenessProbes(string(b))
 			for _, s := range forbidden {
+				if s == "KillUnit" && slices.Contains(killUnitFiles, filepath.Base(p)) {
+					continue
+				}
 				if strings.Contains(src, s) {
 					t.Errorf("%s contains %q", p, s)
 				}

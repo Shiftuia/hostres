@@ -290,6 +290,22 @@ func (f *Host) UnitExits(slice, unit string) {
 	}
 	delete(f.stopJobs, unit)
 	delete(f.stopping, unit)
+	delete(f.leftover, unit)
+	f.notifyLocked()
+}
+
+// UnitStopsLeavingProcs is a placed unit whose main process exited while its other processes live on (KillMode=
+// process or none, or a process that survives SIGKILL): the unit reads state ("inactive" or "failed") over D-Bus,
+// its cgroup keeps its processes and the slice stays populated. StopUnit then changes nothing, as for any unit
+// already stopped; only KillUnit or UnitExits empties the cgroup.
+func (f *Host) UnitStopsLeavingProcs(slice, unit, state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.dirs[SlicePath(slice)+"/"+unit] {
+		f.errorf("UnitStopsLeavingProcs(%s, %s): the unit is not placed", slice, unit)
+		return
+	}
+	f.leftover[unit] = state
 	f.notifyLocked()
 }
 

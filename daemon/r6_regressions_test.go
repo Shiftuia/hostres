@@ -390,6 +390,10 @@ func (h *r6FakeHost) ResetFailedUnit(_ context.Context, name string) error {
 	return errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
 }
 
+func (h *r6FakeHost) KillUnit(_ context.Context, name, _ string, _ int32) error {
+	return errors.New("org.freedesktop.systemd1.NoSuchUnit: " + name)
+}
+
 func (h *r6FakeHost) ListUnits(_ context.Context) ([]UnitStatus, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

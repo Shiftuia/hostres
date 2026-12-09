@@ -123,6 +123,7 @@ func testStrayStop(t *testing.T, revoke bool) {
 		t.Fatalf("metrics alerts.strays_killed = %d, want 1", n)
 	}
 	h.host.AwaitStopped(t, mark, slice)
+	h.wantNoKill(mark, "of an active unit: StopUnit stops it")
 }
 
 func TestRevokeEmptyDrain(t *testing.T) {
@@ -327,6 +328,7 @@ func TestSlowStrayStopIsNotAFailure(t *testing.T) {
 		if cs := h.host.CallsSince(0, "StopUnit", strayUnit); len(cs) != 1 {
 			t.Fatalf("%d StopUnit(%s), want one: a deactivating unit is not stopped again", len(cs), strayUnit)
 		}
+		h.wantNoKill(0, "of a deactivating unit: systemd kills what is left at its stop timeout")
 		one(t, h.strays(before, L), "strays_killed")
 	})
 	t.Run("active", func(t *testing.T) {

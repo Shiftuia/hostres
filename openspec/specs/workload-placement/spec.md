@@ -139,7 +139,11 @@ A confirm SHALL fence the lease: an expired lease answers `410 lease_expired`, a
 - **THEN** the slice drains charged, within 1 s of emptying the lease expires with usage and the waiter grants
 
 ### Requirement: No daemon preemption (INV-8)
-The daemon SHALL never preempt, kill, freeze or signal a client process, apart from stopping a draining lease's strays (S-16).
+The daemon SHALL never preempt, kill, freeze or signal a client process, apart from stopping or killing a draining lease's strays (S-16).
+
+#### Scenario: Stopped unit of a granted lease (TestStoppedUnitOfAGrantedLeaseIsNotKilled)
+- **WHEN** a granted lease's unit reads `inactive` with processes left
+- **THEN** no `KillUnit`, no `StopUnit` and no `strays_killed` happen
 
 #### Scenario: Long hold (TestDrainAndHoldAlerts)
 - **WHEN** a lease holds long

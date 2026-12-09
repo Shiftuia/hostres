@@ -9,11 +9,11 @@ import (
 
 // Call records the ledger positions when a fake Systemd call starts and returns.
 type Call struct {
-	Op      string // StartTransientUnit, StopUnit, SetUnitProperties, GetUnitProperties, ListUnits, ResetFailedUnit
+	Op      string // StartTransientUnit, StopUnit, KillUnit, SetUnitProperties, GetUnitProperties, ListUnits, ResetFailedUnit
 	Unit    string
 	At      time.Duration // boot clock at the call
 	Seq     uint64
-	Props   map[string]any
+	Props   map[string]any // the properties set; for KillUnit, "Whom" (string) and "Signal" (int32)
 	Done    bool
 	DoneSeq uint64
 	Err     error

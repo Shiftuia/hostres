@@ -36,6 +36,9 @@ type JobPlan struct {
 	// (UnitExits), and until then the unit reports this ActiveState: "deactivating" (systemd is still stopping a
 	// process slow to exit, and kills it at its stop timeout) or "active" (a stop systemd does not carry out).
 	StopPending string
+	// KillSpares (client units, S-16): KillUnit succeeds but the unit's processes survive it (a process in
+	// uninterruptible sleep), so its cgroup stays populated until UnitExits.
+	KillSpares bool
 }
 
 // InspectionGate holds one GetUnitProperties reply: Captured receives the unit name once its properties are
@@ -78,6 +81,13 @@ func (f *Host) SetFailStop(v bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failStop = v
+}
+
+// SetFailKill makes every KillUnit fail while v is true.
+func (f *Host) SetFailKill(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failKill = v
 }
 
 // Systemd is the user manager over D-Bus.
@@ -297,6 +307,16 @@ func (s Systemd) StopUnit(ctx context.Context, name, mode string, ch chan<- stri
 		return 0, err
 	}
 	if slice, ok := f.clientUnits[name]; ok && f.dirs[SlicePath(slice)+"/"+name] {
+		if _, stopped := f.leftover[name]; stopped {
+			// The unit is already stopped: its job ends "done" at once and the processes it left stay.
+			f.jobSeq++
+			job := f.jobSeq
+			f.notifyLocked()
+			f.mu.Unlock()
+			s.deliver(ch, "done", 0)
+			s.end(c, nil)
+			return job, nil
+		}
 		if plan.StopPending != "" {
 			// A stop job that outlives the call: the unit keeps its processes until UnitExits ends the job.
 			f.stopping[name] = plan.StopPending
@@ -361,6 +381,43 @@ func (s Systemd) StopUnit(ctx context.Context, name, mode string, ch chan<- stri
 	}
 	s.end(c, nil)
 	return job, nil
+}
+
+// KillUnit sends signal to the unit's processes ("all": every process of its cgroup). A placed client unit's
+// processes end unless its plan spares them: its cgroup goes and the slice is empty once no unit is left. A
+// lease slice is never a stray (INV-8, S-16), so killing one fails the test.
+func (s Systemd) KillUnit(ctx context.Context, name, whom string, signal int32) error {
+	c, err := s.begin(ctx, "KillUnit", name, []daemon.UnitProperty{{Name: "Whom", Value: whom}, {Name: "Signal", Value: signal}})
+	f := s.f
+	if err != nil {
+		s.end(c, err)
+		return err
+	}
+	f.mu.Lock()
+	plan := f.plans[name]
+	switch slice, placed := f.clientUnits[name]; {
+	case f.failKill:
+		err = errors.New("org.freedesktop.DBus.Error.Timeout: fake KillUnit failure")
+	case placed && f.dirs[SlicePath(slice)+"/"+name]:
+		if !plan.KillSpares {
+			dir := SlicePath(slice)
+			f.removeDirLocked(dir+"/"+name, true)
+			if f.dirs[dir] {
+				f.setPopulatedLocked(dir, true)
+			}
+			delete(f.leftover, name)
+			delete(f.stopping, name)
+		}
+	case f.units[name] != nil && SlicePath(name) != "":
+		f.errorf("KillUnit(%s) of a lease slice: hostres signals only a draining lease's stray units (INV-8, S-16)", name)
+		err = errors.New("refused by the test: lease slice")
+	default:
+		err = noSuchUnit(name)
+	}
+	f.notifyLocked()
+	f.mu.Unlock()
+	s.end(c, err)
+	return err
 }
 
 func (s Systemd) SetUnitProperties(ctx context.Context, name string, runtime bool, props ...daemon.UnitProperty) error {
@@ -453,8 +510,12 @@ func (s Systemd) GetUnitProperties(ctx context.Context, name string) (map[string
 	return out, nil
 }
 
-// clientStateLocked is a placed client unit's ActiveState: active, or its state while a stopPending job runs.
+// clientStateLocked is a placed client unit's ActiveState: active, its state while a stopPending job runs, or
+// inactive or failed once it stopped leaving processes behind.
 func (f *Host) clientStateLocked(unit string) string {
+	if s, ok := f.leftover[unit]; ok {
+		return s
+	}
 	if s, ok := f.stopping[unit]; ok {
 		return s
 	}

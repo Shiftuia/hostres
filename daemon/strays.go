@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/Shiftuia/hostres/contractv1/enum"
@@ -119,8 +120,8 @@ func (d *Daemon) maybeStopStrays(l store.Lease) {
 }
 
 // runStrayStop gathers the slice's units and processes outside the writer, has the writer recheck and
-// commit strays_killed once, then stops every unit the gather found (StopUnit "replace", no new kill
-// primitive). One failure is enough to raise the lease's one enforcement_error(stop_unit) this start;
+// commit strays_killed once, then stops every unit the gather found (StopUnit "replace"; KillUnit for a
+// stopped unit that still holds processes). One failure is enough to raise the lease's one enforcement_error(stop_unit) this start;
 // every unit still gets a stop attempt.
 func (d *Daemon) runStrayStop(leaseID, sliceName string) {
 	if d.lifeCtx.Err() != nil {
@@ -152,7 +153,7 @@ func (d *Daemon) runStrayStop(leaseID, sliceName string) {
 		if d.lifeCtx.Err() != nil {
 			return
 		}
-		if serr := d.stopStrayUnit(u); serr != nil && !anyFailed {
+		if serr := d.stopStrayUnit(sliceName, u); serr != nil && !anyFailed {
 			anyFailed, failedUnit, failedErr = true, u, serr.Error()
 		}
 	}
@@ -166,18 +167,25 @@ func (d *Daemon) runStrayStop(leaseID, sliceName string) {
 // strayUnitState classifies a unit's systemd state for the stray stop: deactivating (its own stop job is
 // already running), stoppedOrGone (nothing left to stop), or neither (active and in need of a StopUnit).
 func strayUnitState(props map[string]any) (deactivating, stoppedOrGone bool) {
+	deactivating, stoppedOrGone, _ = strayUnitStates(props)
+	return deactivating, stoppedOrGone
+}
+
+// strayUnitStates is strayUnitState plus whether the unit is loaded but stopped ("inactive" or "failed"): only
+// such a unit can still own a populated cgroup, which a StopUnit cannot clear.
+func strayUnitStates(props map[string]any) (deactivating, stoppedOrGone, loadedStopped bool) {
 	loadState, _ := props["LoadState"].(string)
 	activeState, _ := props["ActiveState"].(string)
 	if loadState == "not-found" {
-		return false, true
+		return false, true, false
 	}
 	switch activeState {
 	case "deactivating":
-		return true, false
+		return true, false, false
 	case "inactive", "failed":
-		return false, true
+		return false, true, true
 	default:
-		return false, false
+		return false, false, false
 	}
 }
 
@@ -198,13 +206,20 @@ func (d *Daemon) readStrayUnitState(unit string) (map[string]any, error) {
 // would only start a second wait for a job already settled or under way. A stop job still running after the
 // bound is judged by the unit's state, not by the wait timing out: systemd itself still kills what is left
 // at the unit's stop timeout, so "deactivating" (and "inactive", "failed" or gone) there is no failure, and
-// only a unit still truly active is.
-func (d *Daemon) stopStrayUnit(unit string) error {
+// only a unit still truly active is. A unit that reads inactive or failed while its cgroup is still populated
+// (KillMode=process or none left children, or a process outlived the kill) has nothing for StopUnit to do, so
+// it gets one KillUnit(all, SIGKILL) and the drain rule ends the lease once the slice is empty (S-16); it is
+// never sent for a granted lease (INV-8), whose strays are not stopped at all.
+func (d *Daemon) stopStrayUnit(sliceName, unit string) error {
 	props, err := d.readStrayUnitState(unit)
 	if err != nil {
 		return err
 	}
-	if deactivating, stoppedOrGone := strayUnitState(props); deactivating || stoppedOrGone {
+	deactivating, stoppedOrGone, loadedStopped := strayUnitStates(props)
+	if loadedStopped {
+		return d.killStoppedStrayUnit(sliceName, unit)
+	}
+	if deactivating || stoppedOrGone {
 		return nil
 	}
 
@@ -236,4 +251,20 @@ func (d *Daemon) stopStrayUnit(unit string) error {
 		}
 		return errors.New("stop job timed out")
 	}
+}
+
+// killStoppedStrayUnit sends SIGKILL to every process of a stopped unit whose cgroup still holds processes.
+func (d *Daemon) killStoppedStrayUnit(sliceName, unit string) error {
+	var pids []int
+	readCgroupProcsRecursive(d.opts.CgroupFS, sliceRelPath(sliceName)+"/"+unit, &pids)
+	if len(pids) == 0 {
+		return nil
+	}
+	killCtx, _, release := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
+	defer release()
+	err := d.opts.Systemd.KillUnit(killCtx, unit, "all", int32(syscall.SIGKILL))
+	if err != nil && errors.Is(err, ErrManagerDisconnected) {
+		d.triggerFatal(err)
+	}
+	return err
 }

@@ -76,6 +76,7 @@ type Host struct {
 	down         bool            // every call fails with ErrDBusDown
 	failStop     bool
 	failSet      bool
+	failKill     bool
 	kernelStuck  map[string]bool    // SetUnitProperties updates D-Bus but never the kernel's limit files
 	plans        map[string]JobPlan // by unit name
 	next         []JobPlan          // for the next lease-slice starts that have no plan by name, in order
@@ -84,6 +85,7 @@ type Host struct {
 	clientUnits  map[string]string // unit a client placed with Slice= → that slice; StopUnit ends it (S-16)
 	listedOnly   map[string]string // units that only ListUnits shows, by ActiveState (failed run units)
 	stopping     map[string]string // client unit → its ActiveState while a stopPending job runs
+	leftover     map[string]string // client unit → inactive or failed while its cgroup still holds processes
 	stopJobs     map[string][]chan<- string
 	clients      ClientUnits
 
@@ -156,6 +158,7 @@ func (f *Host) bootLocked(bootID string) {
 	f.units = map[string]*Unit{}
 	f.clientUnits, f.listedOnly = map[string]string{}, map[string]string{}
 	f.stopping, f.stopJobs = map[string]string{}, map[string][]chan<- string{}
+	f.leftover = map[string]string{}
 	f.omitFromList = map[string]bool{}
 	f.cg, f.dirs = map[string][]byte{}, map[string]bool{}
 	f.dirInodes = map[string]uint64{}

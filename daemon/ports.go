@@ -33,6 +33,8 @@ type Systemd interface {
 	GetUnitProperties(ctx context.Context, name string) (map[string]any, error)
 	ListUnits(ctx context.Context) ([]UnitStatus, error)
 	ResetFailedUnit(ctx context.Context, name string) error
+	// KillUnit sends signal to the unit's processes (D-Bus KillUnit; whom "all" is every process of its cgroup).
+	KillUnit(ctx context.Context, name, whom string, signal int32) error
 }
 
 // CgroupEvent is delivered by CgroupWatcher when a watched cgroup file changes or is removed.

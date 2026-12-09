@@ -155,6 +155,13 @@ func (g gatedSystemd) StopUnit(ctx context.Context, name, mode string, ch chan<-
 	return g.real.StopUnit(ctx, name, mode, ch)
 }
 
+func (g gatedSystemd) KillUnit(ctx context.Context, name, whom string, signal int32) error {
+	if g.down.Load() {
+		return errRefused
+	}
+	return g.real.KillUnit(ctx, name, whom, signal)
+}
+
 func (g gatedSystemd) SetUnitProperties(ctx context.Context, name string, runtime bool, props ...daemon.UnitProperty) error {
 	if g.down.Load() {
 		return errRefused
@@ -476,12 +483,22 @@ type unit struct {
 // running argv with the grant's HOSTRES_* variables. It waits for the unit in the background.
 func (h *harness) startUnit(l lease, argv ...string) *unit {
 	h.t.Helper()
+	return h.startUnitWith(l, nil, argv...)
+}
+
+// startUnitWith is startUnit with extra unit properties (systemd-run -p, e.g. KillMode=process).
+func (h *harness) startUnitWith(l lease, props []string, argv ...string) *unit {
+	h.t.Helper()
 	name := "hr5-" + strings.ReplaceAll(uuid.NewString(), "-", "") + ".service"
 	ownUnits[name], ownUnits[l.slice] = true, true
 	args := []string{"--user", "--wait", "--pipe", "--collect", "--quiet", "--expand-environment=no",
 		"--unit=" + name, "--slice=" + l.slice,
 		"--setenv=HOSTRES_LEASE=" + l.id, "--setenv=HOSTRES_ENDPOINT=" + h.endpoint(),
-		"--setenv=HOSTRES_CPU=8", "--setenv=HOSTRES_MEM_MIB=0", "--setenv=HOSTRES_GPU=none", "--"}
+		"--setenv=HOSTRES_CPU=8", "--setenv=HOSTRES_MEM_MIB=0", "--setenv=HOSTRES_GPU=none"}
+	for _, p := range props {
+		args = append(args, "--property="+p)
+	}
+	args = append(args, "--")
 	u := &unit{name: name, done: make(chan struct{}), out: &bytes.Buffer{}}
 	cmd := exec.Command("systemd-run", append(args, argv...)...)
 	cmd.Stdout, cmd.Stderr = u.out, u.out

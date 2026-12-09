@@ -180,6 +180,14 @@ func (c *Conn) ResetFailedUnit(ctx context.Context, name string) error {
 	return c.wrapCallErr(c.conn.ResetFailedUnitContext(ctx, name))
 }
 
+// KillUnit sends signal to the unit's processes; whom is "all", "main" or "control".
+func (c *Conn) KillUnit(ctx context.Context, name, whom string, signal int32) error {
+	if err := c.checkReady(ctx); err != nil {
+		return err
+	}
+	return c.wrapCallErr(c.conn.KillUnitWithTarget(ctx, name, sddbus.Who(whom), signal))
+}
+
 // ListUnits lists all loaded units on the user manager.
 func (c *Conn) ListUnits(ctx context.Context) ([]daemon.UnitStatus, error) {
 	if err := c.checkReady(ctx); err != nil {
