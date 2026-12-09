@@ -254,15 +254,19 @@ func (d *Daemon) stopStrayUnit(sliceName, unit string) error {
 }
 
 // killStoppedStrayUnit sends SIGKILL to every process of a stopped unit whose cgroup still holds processes.
+// Population comes from the unit's cgroup.events (the signal the drain rule uses), not from cgroup.procs,
+// whose 64 KiB read bound or a read error would otherwise hide a populated unit and leave the drain stuck.
 func (d *Daemon) killStoppedStrayUnit(sliceName, unit string) error {
-	var pids []int
-	readCgroupProcsRecursive(d.opts.CgroupFS, sliceRelPath(sliceName)+"/"+unit, &pids)
-	if len(pids) == 0 {
+	pop, err := readDirPopulation(d.opts.CgroupFS, sliceRelPath(sliceName)+"/"+unit)
+	if err != nil {
+		return err
+	}
+	if pop != popPopulated {
 		return nil
 	}
 	killCtx, _, release := withBootDeadlineCtx(d.lifeCtx, d.opts.Clock, d.opts.Clock.Boot().Milliseconds()+prepBoundMs)
 	defer release()
-	err := d.opts.Systemd.KillUnit(killCtx, unit, "all", int32(syscall.SIGKILL))
+	err = d.opts.Systemd.KillUnit(killCtx, unit, "all", int32(syscall.SIGKILL))
 	if err != nil && errors.Is(err, ErrManagerDisconnected) {
 		d.triggerFatal(err)
 	}

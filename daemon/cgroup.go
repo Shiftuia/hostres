@@ -598,6 +598,12 @@ func readSlicePopulation(cgFS fs.FS, sliceName string) (slicePopulation, error) 
 	if dir == "" || cgFS == nil {
 		return popUnknown, errors.New("invalid slice name or nil CgroupFS")
 	}
+	return readDirPopulation(cgFS, dir)
+}
+
+// readDirPopulation is readSlicePopulation for any cgroup directory (a lease slice or a unit inside it), so
+// one parser owns the kernel's populated signal.
+func readDirPopulation(cgFS fs.FS, dir string) (slicePopulation, error) {
 	data, err := readFileBounded(cgFS, dir+"/cgroup.events", maxCgroupFileBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

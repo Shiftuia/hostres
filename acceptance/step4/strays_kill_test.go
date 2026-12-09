@@ -195,3 +195,65 @@ func TestStoppedUnitOfAGrantedLeaseIsNotKilled(t *testing.T) {
 	}
 	wantState(t, h.getLease(f, str(t, held, "lease_id")), "granted", "")
 }
+
+// runawaySpawner is the process table a runaway spawner left in a stopped unit: more pids than a 64 KiB bounded
+// read of cgroup.procs can hold (10000 pids of 6 digits plus a newline each, about 70 KB).
+func runawaySpawner() map[int]string {
+	procs := make(map[int]string, 10000)
+	for pid := 200000; pid < 210000; pid++ {
+		procs[pid] = "spawn"
+	}
+	return procs
+}
+
+// TestStraysOfARunawayStoppedUnitAreKilled: a stopped unit whose cgroup holds so many processes that its
+// cgroup.procs is larger than any bounded read is still populated: the unit's own cgroup.events says so, the same
+// kernel signal the drain rule reads. Once stray_grace_s has passed the daemon kills it with one KillUnit(all,
+// SIGKILL), and the lease ends released with its charge freed instead of draining for ever.
+// S-16
+func TestStraysOfARunawayStoppedUnitAreKilled(t *testing.T) {
+	h := newHarness(t, strayGrace)
+	f := h.open("client-a", 600)
+	before := h.maxEventSeq()
+	L, slice := strayDrain(t, h, f)
+	h.host.RunProcs(slice, strayUnit, runawaySpawner())
+	if n := len(h.host.CgroupFile(slice, strayUnit+"/cgroup.procs")); n <= 64*1024 {
+		t.Fatalf("the unit's cgroup.procs holds %d bytes, want more than 64 KiB", n)
+	}
+	h.host.UnitStopsLeavingProcs(slice, strayUnit, "inactive")
+
+	mark := h.host.Mark()
+	h.clk.Advance(9 * time.Second)
+	h.wantNoKill(mark, "9 s into the drain, before stray_grace_s")
+	h.clk.Advance(time.Second)
+	wantSIGKILLAll(t, h.host.AwaitCall(t, mark, "KillUnit", strayUnit, true))
+	wantState(t, h.awaitState(f, L, "released"), "released", "client_release")
+	h.wantCapacityCharge(0, 0, nil)
+	one(t, h.strays(before, L), "strays_killed")
+	if cs := h.host.CallsSince(mark, "KillUnit", ""); len(cs) != 1 {
+		t.Fatalf("%d KillUnit calls, want one", len(cs))
+	}
+	if evs := eventsOf(h.eventsSince(before), "enforcement_error", L); len(evs) != 0 {
+		t.Fatalf("enforcement_error for a kill that worked: %s", dump(evs))
+	}
+}
+
+// TestStraysOfAStoppedUnitWithUnreadableProcsAreKilled: whether a stopped unit still holds processes is read from
+// its cgroup.events, not from its process list: with the unit's cgroup.procs failing to open and its cgroup.events
+// reading populated 1, the unit is still killed once stray_grace_s has passed and the lease ends released.
+// S-16
+func TestStraysOfAStoppedUnitWithUnreadableProcsAreKilled(t *testing.T) {
+	h := newHarness(t, strayGrace)
+	f := h.open("client-a", 600)
+	before := h.maxEventSeq()
+	L, slice := strayDrain(t, h, f)
+	h.host.UnitStopsLeavingProcs(slice, strayUnit, "failed")
+	h.host.SetUnreadable(slice, strayUnit+"/cgroup.procs")
+
+	mark := h.host.Mark()
+	h.clk.Advance(10 * time.Second)
+	wantSIGKILLAll(t, h.host.AwaitCall(t, mark, "KillUnit", strayUnit, true))
+	wantState(t, h.awaitState(f, L, "released"), "released", "client_release")
+	h.wantCapacityCharge(0, 0, nil)
+	one(t, h.strays(before, L), "strays_killed")
+}
