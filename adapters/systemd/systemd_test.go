@@ -62,6 +62,9 @@ func TestR6_8_DisconnectMapsToErrManagerDisconnected(t *testing.T) {
 	if _, err := c.GetUnitProperties(context.Background(), "res.slice"); !errors.Is(err, daemon.ErrManagerDisconnected) {
 		t.Errorf("GetUnitProperties on disconnected Conn = %v, want ErrManagerDisconnected", err)
 	}
+	if err := c.KillUnit(context.Background(), "hr-client.service", "all", int32(syscall.SIGKILL)); !errors.Is(err, daemon.ErrManagerDisconnected) {
+		t.Errorf("KillUnit on disconnected Conn = %v, want ErrManagerDisconnected", err)
+	}
 
 	// Normal transient/domain errors must NOT trigger crash-only disconnect.
 	for _, tc := range []error{
@@ -281,6 +284,9 @@ func TestSystemdAdapterHonoursCtx(t *testing.T) {
 				if _, err := c.ListUnits(ctx); !errors.Is(err, tc.wantErr) || errors.Is(err, daemon.ErrManagerDisconnected) {
 					t.Errorf("ListUnits = %v, want %v (not disconnected)", err, tc.wantErr)
 				}
+				if err := c.KillUnit(ctx, "hr-client.service", "all", int32(syscall.SIGKILL)); !errors.Is(err, tc.wantErr) || errors.Is(err, daemon.ErrManagerDisconnected) {
+					t.Errorf("KillUnit = %v, want %v (not disconnected)", err, tc.wantErr)
+				}
 				if got := sawCall.Load(); got != 0 {
 					t.Errorf("server observed %d D-Bus calls for already-ended ctx, want 0", got)
 				}
@@ -355,6 +361,9 @@ func TestSystemdAdapterHonoursCtx(t *testing.T) {
 			_, err := c.ListUnits(ctx)
 			return err
 		})
+		checkUnblocks("KillUnit", func(ctx context.Context) error {
+			return c.KillUnit(ctx, "hr-client.service", "all", int32(syscall.SIGKILL))
+		})
 
 		// Second call inside GetUnitProperties (Slice properties) also honours ctx.
 		holdAll.Store(false)
@@ -374,4 +383,47 @@ func TestSystemdAdapterHonoursCtx(t *testing.T) {
 			t.Fatalf("merged props = %v, want LoadState=loaded ActiveState=active CPUWeight=400", props)
 		}
 	})
+}
+
+// S-16: a stopped stray unit gets one KillUnit(all, SIGKILL); the adapter must put exactly that on the wire.
+func TestKillUnitSendsKillUnitWithWhomAndSignal(t *testing.T) {
+	type call struct {
+		member string
+		body   []any
+	}
+	calls := make(chan call, 8)
+	c := newMockDBusServer(t, func(member string, body []any) ([]any, bool) {
+		calls <- call{member: member, body: body}
+		return nil, false
+	})
+
+	if err := c.KillUnit(context.Background(), "hr-client.service", "all", int32(syscall.SIGKILL)); err != nil {
+		t.Fatalf("KillUnit = %v, want nil", err)
+	}
+	var got call
+	select {
+	case got = <-calls:
+	case <-livewait.After():
+		t.Fatal("server observed no D-Bus call for KillUnit")
+	}
+	if got.member != "KillUnit" {
+		t.Fatalf("D-Bus member = %q, want %q", got.member, "KillUnit")
+	}
+	if len(got.body) != 3 {
+		t.Fatalf("KillUnit body = %#v, want (name, whom, signal)", got.body)
+	}
+	if name, ok := got.body[0].(string); !ok || name != "hr-client.service" {
+		t.Errorf("KillUnit name arg = %#v, want string %q", got.body[0], "hr-client.service")
+	}
+	if whom, ok := got.body[1].(string); !ok || whom != "all" {
+		t.Errorf("KillUnit whom arg = %#v, want string %q", got.body[1], "all")
+	}
+	if sig, ok := got.body[2].(int32); !ok || sig != int32(syscall.SIGKILL) {
+		t.Errorf("KillUnit signal arg = %#v, want int32 %d (SIGKILL)", got.body[2], int32(syscall.SIGKILL))
+	}
+	select {
+	case extra := <-calls:
+		t.Errorf("KillUnit sent an extra D-Bus call %q %#v, want exactly one", extra.member, extra.body)
+	default:
+	}
 }
