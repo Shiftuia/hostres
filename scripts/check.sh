@@ -33,12 +33,12 @@ if [[ -n "$qgen_out" ]]; then
 fi
 git diff --exit-code store/
 
-DOCCHECK_VERSION=v2.0.0
+DOCCHECK_VERSION=v3.0.0
 
 # Documentation layout, budgets, references and comment rules (AGENTS.md),
 # plus every open change previewed: archived in a scratch copy and checked,
 # so a delta that would break the specs fails here and not at its merge.
-GOPRIVATE='github.com/Shiftuia/*' go run "github.com/Shiftuia/doccheck/v2@$DOCCHECK_VERSION"
+GOPRIVATE='github.com/Shiftuia/*' go run "github.com/Shiftuia/doccheck/v3@$DOCCHECK_VERSION"
 
 go vet ./...
 GOOS=darwin go build ./client/... ./clock/...
