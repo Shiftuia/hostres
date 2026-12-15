@@ -1,0 +1,23 @@
+version: 2
+services:
+  - name: hostres
+    path: ~/dev/hostres
+    status: active
+    type: systemd-user
+    port: null
+    description: |
+      Host resource broker: leases CPU tokens, memory and the exclusive GPU
+      to independent clients over same-UID UNIX sockets; one daemon, SQLite state.
+    git_remote: git@github.com:Shiftuia/hostres.git
+    last_reviewed: 2026-12-14
+    health_path: /v1/health
+    systemd_units:
+      - hostres.service
+    interface:
+      kind: rest
+      base_url: unix:$XDG_RUNTIME_DIR/hostres/hostres.sock (clients), admin.sock (operators), ui.sock (status page)
+      spec_url: contracts/v1/
+      audience: lan
+    callers:
+      - any broker client (leases CPU, memory and the GPU)
+      - operator (hostres CLI over admin.sock)
