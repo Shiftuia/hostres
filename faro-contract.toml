@@ -3,6 +3,8 @@ contract = "faro.repo-contract.v1"
 repo_id = "hostres"
 env = []
 
+model_data_use = "none"
+
 [dev]
 toolchain = "go"
 protected_paths = ["acceptance", "tools", "testdata", "contracts"]
