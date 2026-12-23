@@ -7,7 +7,6 @@ agents_bytes = 6000
 agents_lines = 100
 readme_lines = 30
 decisions_bytes = 5000
-specs_total_bytes = 56000
 requirement_chars = 500
 
 [[budgets.paths]]
