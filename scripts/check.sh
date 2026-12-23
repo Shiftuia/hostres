@@ -33,7 +33,7 @@ if [[ -n "$qgen_out" ]]; then
 fi
 git diff --exit-code store/
 
-DOCCHECK_VERSION=v3.0.0
+DOCCHECK_VERSION=v3.1.0
 
 # Documentation layout, budgets, references and comment rules (AGENTS.md),
 # plus every open change previewed: archived in a scratch copy and checked,
